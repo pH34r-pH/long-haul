@@ -43,7 +43,7 @@ from .integrity import (
 )
 
 EventType = Literal[
-    "observation", "self_report", "inference", "unknown", "request", "decision",
+    "observation", "self_report", "inference", "unknown", "request", "decision", "decision_lifecycle", "objection_lifecycle",
     "embodiment_change", "competence_update", "rupture", "repair",
     "resource_admitted", "resource_lease_renewed", "resource_disappeared",
     "work_contract_created", "work_attempt_started", "work_attempt_completed",
@@ -367,7 +367,28 @@ class EventStore:
                 ReplayDiagnostic(str(self.path), 0, 0, f"anchor update failed (the event IS committed at seq {head.seq}): {exc}")
             ) from exc
 
+    def _validated_history(self, event: Event) -> ReplayResult:
+        existing, _ = self._scan_unlocked()
+        if existing.incomplete_tail is not None:
+            raise ReplayError(existing.incomplete_tail)
+        if existing.diagnostics:
+            raise ReplayError(existing.diagnostics[0])
+        if existing.quarantined:
+            item = existing.quarantined[0]
+            raise ReplayError(ReplayDiagnostic(str(self.path), item.line, item.offset, item.reason))
+        if any(item.id == event.id for item in existing.events):
+            raise ValueError("duplicate event identity")
+        return existing
+
+    def append_validated(self, event: Event, validate: Callable[[list[Event], Event], None]) -> Event:
+        """Validate with full history under the writer lock; policy must be trusted."""
+        return self._append(event, ANY_HEAD, validate)
+
     def append(self, event: Event, *, expected: ChainCheckpoint | None | _Unconditional = ANY_HEAD) -> Event:
+        return self._append(event, expected, None)
+
+    def _append(self, event: Event, expected: ChainCheckpoint | None | _Unconditional,
+                validate: Callable[[list[Event], Event], None] | None) -> Event:
         """Durably append ``event`` and return it as stored, with its chain fields.
 
         With ``expected`` the append is conditional (compare-and-append): it commits only if the log head still is the
@@ -385,10 +406,15 @@ class EventStore:
         self._prepare(event)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with exclusive_file_lock(self.path, timeout_s=self.lock_timeout_s):
+            existing = self._validated_history(event) if validate is not None else None
             head, nonempty = self._locked_head()
             if not isinstance(expected, _Unconditional):
                 self._require_head(expected, head, nonempty)
             record, serialized = self._seal(event, head, nonempty)
+            if validate is not None:
+                validate(existing.events, record)
+                if record.model_dump_json() + "\n" != serialized:
+                    raise ValueError("validator mutated candidate event")
             data = serialized.encode("utf-8")
             if self._ends_unterminated():
                 data = b"\n" + data

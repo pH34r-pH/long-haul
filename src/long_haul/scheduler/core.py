@@ -22,6 +22,16 @@ from ..models import (
 from ..runtime import ProfileValidation, RuntimeIdentity, ValidationState
 
 
+def _validated_crew(crew: Iterable[str]) -> tuple[str, ...]:
+    if isinstance(crew, str):
+        raise TypeError("crew must be a sequence of distinct crew IDs")
+    names = tuple(crew)
+    if (len(names) > 64 or any(not isinstance(name, str) or not name.strip() for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("crew must be a bounded sequence of distinct nonempty crew IDs")
+    return names
+
+
 @dataclass(frozen=True)
 class MissionRequirements:
     id: str; required_resources: set[str] = field(default_factory=set)
@@ -31,8 +41,10 @@ class MissionRequirements:
     safety_ok: bool = True; cooperation_ok: bool = True; minimum_memory_mib: float = 0; allow_unknown_runtime: bool = False
     restartable: bool = False
     preemption_policy: Literal["allow", "prefer", "forbid"] = "allow"
+    crew: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "crew", _validated_crew(self.crew))
         if not math.isfinite(self.minimum_memory_mib) or self.minimum_memory_mib < 0:
             raise ValueError("minimum_memory_mib must be finite and nonnegative")
         if self.preemption_policy not in {"allow", "prefer", "forbid"}:
@@ -102,7 +114,8 @@ class Scheduler:
         vessels = sorted({v.id for v in self.vessels if any(r.id in resources for r in v.resources)})
         return vessels, unknown
 
-    def generate(self, profiles: Iterable[InferenceProfile]) -> list[ExecutionPlan]:
+    def generate(self, profiles: Iterable[InferenceProfile], *, crew: tuple[str, ...] = ()) -> list[ExecutionPlan]:
+        admitted_crew = _validated_crew(crew)
         output: list[ExecutionPlan] = []
         for profile in profiles:
             vessels, _ = self._derived_vessels(profile)
@@ -117,6 +130,7 @@ class Scheduler:
                     ExecutionPlan(
                         plan_id=f"{mode.value.lower()}:{profile.id}",
                         mode=mode,
+                        crew=list(admitted_crew),
                         vessels=vessels,
                         resources=profile.participating_resources,
                         inference_profile_id=profile.id,
@@ -228,6 +242,7 @@ class Scheduler:
 
     def _placement_reasons(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile) -> list[str]:
         reasons: list[str] = []
+        if tuple(plan.crew) != mission.crew: reasons.append("plan crew differs from mission requirements")
         if not mission.safety_ok: reasons.append("hard safety constraint failed")
         if not mission.cooperation_ok: reasons.append("hard cooperation-integrity constraint failed")
         if plan.mode not in mission.allow_modes: reasons.append("mode is outside mission constraints")
@@ -351,7 +366,7 @@ class Scheduler:
             earlier = profiles_by_id.setdefault(profile.id, profile)
             if earlier != profile:  # the same definition listed twice is harmless; two definitions of one id are not
                 raise ValueError(f"duplicate profile id with different definitions: {profile.id!r}")
-        candidates = [self.evaluate(mission, plan, profiles_by_id[plan.inference_profile_id]) for plan in self.generate(profiles_by_id.values())]
+        candidates = [self.evaluate(mission, plan, profiles_by_id[plan.inference_profile_id]) for plan in self.generate(profiles_by_id.values(), crew=mission.crew)]
         ranked = self.rank(candidates)
         if not any(c.eligible for c in ranked): raise ValueError("no eligible plan: " + "; ".join(r for c in ranked for r in c.reasons))
         winner = next(c for c in ranked if c.eligible)

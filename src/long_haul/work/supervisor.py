@@ -15,10 +15,10 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from ..decisions.engine import DecisionEngine, DecisionRecord
-from ..events.store import Event
+from ..events.store import Event, EventStore
 from ..models import InferenceProfile
 from ..resource_policy_models import canonical_json
 from ..runtime import ExecutionRequest, RuntimeAdapter
@@ -76,6 +76,7 @@ class SupervisorRejectionReason(str, Enum):
     LEASE_INVALID = "lease_invalid"
     CLEANUP_REQUIRED = "cleanup_required"
     ACTIVE_OBJECTION_BLOCK = "active_objection_block"
+    DECISION_ACTION_MISMATCH = "decision_action_mismatch"
     RETRY_BUDGET_EXHAUSTED = "retry_budget_exhausted"
     TARGET_NOT_ADMITTED = "target_not_admitted"
     TARGET_MISSING = "target_missing"
@@ -90,6 +91,7 @@ HAZARD_REJECTION_REASONS: frozenset[SupervisorRejectionReason] = frozenset(
         SupervisorRejectionReason.LEASE_INVALID,
         SupervisorRejectionReason.CLEANUP_REQUIRED,
         SupervisorRejectionReason.ACTIVE_OBJECTION_BLOCK,
+        SupervisorRejectionReason.DECISION_ACTION_MISMATCH,
         SupervisorRejectionReason.RETRY_BUDGET_EXHAUSTED,
     }
 )
@@ -99,7 +101,8 @@ class SupervisorSafetyFlags(BaseModel):
     """Host-computed safety flags; defaults fail closed if omitted.
 
     Every flag's default is the value that blocks RETRY_CONSTRAINED, including ``active_objection_block``: an unknown
-    objection state is a block, so a caller must attest "no block" explicitly (or lift a decision record that shows none).
+    objection state is a block, so a caller must attest "no block" explicitly. If a decision snapshot is supplied,
+    current verified event history is also required before the lifted flag can clear.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -144,7 +147,17 @@ class SupervisorTelemetry(BaseModel):
     digest_truncated: bool = False
     allowed_retry_constraints: tuple[str, ...] = Field(default_factory=tuple)
     allowed_escalation_targets: tuple[str, ...] = Field(default_factory=tuple)
+    decision_required: bool = False
+    decision_action_key: str | None = None
     flags: SupervisorSafetyFlags = Field(default_factory=SupervisorSafetyFlags)
+
+    @model_serializer(mode="wrap")
+    def serialize_compatible(self, handler):
+        data = handler(self)
+        if not self.decision_required and self.decision_action_key is None:
+            data.pop("decision_required", None)
+            data.pop("decision_action_key", None)
+        return data
 
     @property
     def fingerprint(self) -> str:
@@ -262,12 +275,69 @@ def _dedupe_nonempty(items: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(item.strip() for item in items if item.strip()))
 
 
+def supervisor_decision_action(contract_id: str, attempt_id: str, action: SupervisorAction, target: str) -> str:
+    if (not isinstance(action, SupervisorAction) or action is SupervisorAction.HALT_FOR_HUMAN
+            or not all(value.strip() for value in (contract_id, attempt_id, target))):
+        raise ValueError("supervisor decision requires a bounded non-halt action and target")
+    data = {"contract_id": contract_id, "attempt_id": attempt_id, "action": action.value, "target": target}
+    return "supervisor-action:" + content_digest(canonical_json(data).encode())
+
+
+def supervisor_decision_proposal(contract_id: str, attempt_id: str, action: SupervisorAction,
+                                 target: str, task: str) -> str:
+    supervisor_decision_action(contract_id, attempt_id, action, target)
+    if not task.strip():
+        raise ValueError("supervisor decision requires a nonempty task")
+    return canonical_json({"schema": "supervisor-decision-v1", "contract_id": contract_id,
+                           "attempt_id": attempt_id, "action": action.value, "target": target, "task": task})
+
+
+def _decision_key(record: DecisionRecord | None, store: EventStore | None, contract_id: str,
+                  attempt_id: str, context: SupervisorLiftContext) -> str | None:
+    if record is None:
+        if store is not None:
+            raise ValueError("decision event store requires a decision snapshot")
+        return None
+    if store is None:
+        return None  # A snapshot cannot establish that its objection view is current.
+    from ..decisions.objections import materialize_objections
+
+    replay = store.read_replay(strict=True)
+    if replay.checkpoint is None or replay.quarantined:
+        raise ValueError("decision telemetry requires intact chained event history")
+    engine = DecisionEngine()
+    positions = engine.active_blocks(record, events=replay.events)
+    objections = materialize_objections(replay.events, record).blocking_for_decision()
+    if positions or objections or record.resolution not in ("consensus", "consent", "scoped_authority"):
+        return None
+    return _bound_decision_key(record, contract_id, attempt_id, context)
+
+
+def _bound_decision_key(record: DecisionRecord, contract_id: str, attempt_id: str,
+                        context: SupervisorLiftContext) -> str | None:
+    try:
+        data = json.loads(record.proposal)
+        if (not isinstance(data, dict) or set(data) != {"schema", "contract_id", "attempt_id", "action", "target", "task"}
+                or data["schema"] != "supervisor-decision-v1" or data["contract_id"] != contract_id
+                or data["attempt_id"] != attempt_id or not isinstance(data["task"], str) or not data["task"].strip()
+                or not isinstance(data["target"], str) or canonical_json(data) != record.proposal):
+            return None
+        action = SupervisorAction(data["action"])
+        allowed = (context.allowed_retry_constraints if action is SupervisorAction.RETRY_CONSTRAINED
+                   else context.allowed_escalation_targets)
+        key = supervisor_decision_action(contract_id, attempt_id, action, data["target"])
+        return key if data["target"] in _dedupe_nonempty(allowed) and record.action == key else None
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
 def lift_supervisor_telemetry(
     contract_id: str,
     attempt_id: str,
     intervention: ProgressIntervention,
     flags: SupervisorSafetyFlags | None = None,
     context: SupervisorLiftContext | None = None,
+    decision_store: EventStore | None = None,
 ) -> SupervisorTelemetry:
     """Deterministically lift control-plane artifacts into ``SupervisorTelemetry``."""
     ctx = context or SupervisorLiftContext()
@@ -277,9 +347,8 @@ def lift_supervisor_telemetry(
         raise ValueError("WorkCheckpoint contract_id does not match telemetry contract_id")
 
     base_flags = flags or SupervisorSafetyFlags()
-    has_block = base_flags.active_objection_block or (
-        bool(DecisionEngine().active_blocks(ctx.decision_record)) if ctx.decision_record is not None else False
-    )
+    decision_key = _decision_key(ctx.decision_record, decision_store, contract_id, attempt_id, ctx)
+    has_block = base_flags.active_objection_block or (ctx.decision_record is not None and decision_key is None)
     resolved_flags = base_flags.model_copy(update={"active_objection_block": has_block})
 
     return SupervisorTelemetry(
@@ -296,6 +365,8 @@ def lift_supervisor_telemetry(
         digest_truncated=bool(ctx.digest.truncated) if ctx.digest is not None else False,
         allowed_retry_constraints=_dedupe_nonempty(ctx.allowed_retry_constraints),
         allowed_escalation_targets=_dedupe_nonempty(ctx.allowed_escalation_targets),
+        decision_required=ctx.decision_record is not None,
+        decision_action_key=decision_key,
         flags=resolved_flags,
     )
 
@@ -424,6 +495,16 @@ def _first_rejection(
     return None
 
 
+def _matches_decision(telemetry: SupervisorTelemetry, proposal: SupervisorProposal) -> bool:
+    if not telemetry.decision_required:
+        return True
+    try:
+        return telemetry.decision_action_key == supervisor_decision_action(
+            telemetry.contract_id, telemetry.attempt_id, proposal.action, proposal.target)
+    except ValueError:
+        return False
+
+
 def _check_proposal_policy(
     telemetry: SupervisorTelemetry,
     proposal: SupervisorProposal,
@@ -442,6 +523,8 @@ def _check_proposal_policy(
             (flags.cleanup_required, SupervisorRejectionReason.CLEANUP_REQUIRED, "cannot retry while worker cleanup is unconfirmed"),
             (not flags.lease_valid, SupervisorRejectionReason.LEASE_INVALID, "cannot retry on invalid or expired lease"),
             (flags.active_objection_block, SupervisorRejectionReason.ACTIVE_OBJECTION_BLOCK, "cannot retry while an active objection block holds"),
+            (not _matches_decision(telemetry, proposal),
+             SupervisorRejectionReason.DECISION_ACTION_MISMATCH, "retry does not match the resolved decision"),
             (flags.retry_budget_remaining <= 0, SupervisorRejectionReason.RETRY_BUDGET_EXHAUSTED, "retry budget exhausted"),
             (proposal.target == "NONE", SupervisorRejectionReason.TARGET_MISSING, "RETRY_CONSTRAINED requires an explicit constraint target"),
             (
@@ -458,6 +541,8 @@ def _check_proposal_policy(
         (flags.cleanup_required, SupervisorRejectionReason.CLEANUP_REQUIRED, "cannot escalate while worker cleanup is unconfirmed"),
         (not flags.lease_valid and not gate.allow_escalation_when_lease_invalid, SupervisorRejectionReason.LEASE_INVALID, "escalation blocked on invalid lease by gate policy"),
         (flags.active_objection_block, SupervisorRejectionReason.ACTIVE_OBJECTION_BLOCK, "cannot escalate while an active objection block holds"),
+        (not _matches_decision(telemetry, proposal),
+         SupervisorRejectionReason.DECISION_ACTION_MISMATCH, "escalation does not match the resolved decision"),
         (proposal.target == "NONE", SupervisorRejectionReason.TARGET_MISSING, "ESCALATE_EMBODIMENT requires an explicit escalation target"),
         (
             gate.require_admitted_target and proposal.target not in telemetry.allowed_escalation_targets,

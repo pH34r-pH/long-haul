@@ -42,6 +42,19 @@ def numbers(store: EventStore) -> list[int]:
     return [e.payload["n"] for e in store.events()]
 
 
+def test_validated_append_seals_the_observed_event_and_advances_compare_and_append(tmp_path: Path) -> None:
+    store = EventStore(tmp_path / "events.jsonl")
+    store.append(obs(1))
+    checkpoint = store.read_replay().checkpoint
+    seen = []
+    committed = store.append_validated(obs(2), lambda history, candidate: seen.append((history, candidate.model_copy(deep=True))))
+    assert [event.payload["n"] for event in seen[0][0]] == [1]
+    assert seen[0][1] == committed == store.events()[-1]
+    with pytest.raises(ConcurrencyConflict):
+        store.append_if(obs(3), checkpoint)
+    assert numbers(store) == [1, 2]
+
+
 # ---------------------------------------------------------------- commit marker (an unterminated but valid tail)
 @pytest.mark.parametrize("warm", [True, False], ids=["same-instance", "fresh-instance"])
 def test_append_after_unterminated_valid_tail_completes_the_record_instead_of_fusing_two_records(tmp_path: Path, warm: bool) -> None:

@@ -12,6 +12,8 @@ from long_haul.work.repository_evaluator import RepositoryEvaluationRunner
 from long_haul.work.repository_models import content_digest
 from long_haul.work.repository_sandbox import DockerGVisorSandbox
 
+pytest_plugins = ["test_mtls_sessions"]
+
 
 @pytest.fixture
 def sandbox():
@@ -71,6 +73,148 @@ def test_worker_workspace_and_candidate_cannot_see_sealed_or_control_material(tm
     assert sentinel.read_text() == "synthetic-not-a-secret"
     assert result.receipt is not None
     print(json.dumps({"qualification": "readonly-network-secrets", "receipt": result.execution_receipt.model_dump()}))
+
+
+def test_isolated_initial_contributors_cannot_see_peer_or_host_material(tmp_path, sandbox, monkeypatch):
+    from long_haul.decisions import DecisionLifecycle
+    from long_haul.decisions.engine import DecisionRecord
+    from long_haul.decisions.isolated_capture import (
+        ContributorProgram,
+        capture_isolated_initial,
+    )
+    from long_haul.events import EventStore
+
+    marker = tmp_path / "host-private"
+    marker.write_text("host-private-canary")
+    monkeypatch.setenv("LONG_HAUL_SYNTHETIC_CREDENTIAL", "must-not-enter")
+    program = (
+        "import json, os, pathlib, sys\n"
+        "task=json.load(sys.stdin)\n"
+        "assert set(task)=={'decision_id','proposal','participant'}\n"
+        "assert sorted(p.name for p in pathlib.Path('/candidate').iterdir())==['contributor.py']\n"
+        "assert not pathlib.Path('/sealed').exists()\n"
+        "assert 'LONG_HAUL_SYNTHETIC_CREDENTIAL' not in os.environ\n"
+        f"assert not pathlib.Path({str(marker)!r}).exists()\n"
+        "assert 'private-peer-answer' not in json.dumps(task)\n"
+        "print(json.dumps({'position':'support','rationale':"
+        "'private-peer-answer' if task['participant']=='A' else 'independent'}))\n"
+    ).encode()
+    record = DecisionRecord(id="d", proposal="test independent capture", participants={"A", "B"})
+    lifecycle = DecisionLifecycle.create(EventStore(tmp_path / "decision-events.jsonl"), record,
+                                         actor="A", source="trusted-fixture")
+    captures = capture_isolated_initial(lifecycle, (ContributorProgram("A", program), ContributorProgram("B", program)),
+                                        sandbox, actor="A")
+    assert [item.position.participant for item in captures] == ["A", "B"]
+    assert captures[0].position.rationale == "private-peer-answer"
+    assert captures[1].position.rationale == "independent"
+    assert captures[0].receipt.container_id != captures[1].receipt.container_id
+    assert lifecycle.record.initial_positions == tuple(item.position for item in captures)
+    assert marker.read_text() == "host-private-canary"
+
+
+def _qualified_repository_binding(tmp_path, monkeypatch, sandbox):
+    from repository_evaluator_fixture import PROGRAM, contract, profile
+    from test_repository_attempt import (
+        _fixture_candidate,
+        _frozen_task,
+        _select_context,
+    )
+
+    from long_haul.decisions.repository_evidence import RepositoryEvidenceBinding
+
+    root, _work, _profile = _frozen_task(tmp_path, monkeypatch)
+    evaluator_profile = profile(sandbox.identity)
+    work = contract(root, git(root, "rev-parse", "HEAD"), evaluator_profile)
+    session = _select_context(root, work)
+    snapshot, result, _events = _fixture_candidate(tmp_path, root, work, session, PROGRAM)
+    packet, evaluation = RepositoryEvaluationRunner(sandbox).evaluate(
+        work, snapshot, evaluator_profile, attempt_id=result.attempt.attempt_id, packet_id="decision-qualification")
+    assert evaluation.disposition.value == "ACCEPTED"
+    return RepositoryEvidenceBinding(work, evaluator_profile, result, packet, result.fingerprint, packet.fingerprint)
+
+
+def _qualified_decision_program():
+    return (
+        b"import json, sys\n"
+        b"task=json.load(sys.stdin)\n"
+        b"decision=json.loads(task['proposal'])\n"
+        b"assert decision['request']['prompt']=='bounded'\n"
+        b"result={'position':'support'}\n"
+        b"if task['participant']=='B':\n"
+        b" result={'position':'block','category':'factual','rationale':'check required',"
+        b"'objection_id':'o','authority_scope':'runtime','applicability_scope':'runtime',"
+        b"'applicability_revision':1}\n"
+        b"print(json.dumps(result))\n"
+    )
+
+
+def test_real_isolation_evidence_and_selected_plan_gate(tmp_path, sandbox, monkeypatch, certificates):
+    from test_decision_runtime_dispatch import _Adapter, _selection
+    from test_mtls_sessions import connect, paired_sessions
+
+    from long_haul.decisions import DecisionLifecycle, RaiseObjectionCommand
+    from long_haul.decisions.engine import DecisionRecord
+    from long_haul.decisions.isolated_capture import (
+        ContributorProgram,
+        capture_isolated_initial,
+    )
+    from long_haul.decisions.repository_evidence import RepositoryResolutionGrant
+    from long_haul.decisions.runtime_dispatch import (
+        DecisionRuntimeDispatcher,
+        RuntimeDispatchGrant,
+        execution_fingerprint,
+        execution_proposal,
+        plan_fingerprint,
+        read_dispatch_observation,
+        runtime_fingerprint,
+    )
+    from long_haul.decisions.transport import (
+        DecisionResolutionGrant,
+        TransportDecisionCapture,
+    )
+    from long_haul.events import EventStore
+    from long_haul.models import InferenceProfile, ModelArtifact
+    from long_haul.runtime import ExecutionRequest
+    from long_haul.scheduler.dispatch import PlanAdmission, dispatch_selected
+
+    server, sessions, client_a, client_b = paired_sessions(certificates)
+    a, ca = connect(server, client_a)
+    b, cb = connect(server, client_b)
+    try:
+        profile = InferenceProfile(id="p", artifact=ModelArtifact(foundation="fixture"), runtime_id="fixture",
+                                   strategy="resident", participating_resources=["cpu"])
+        request = ExecutionRequest(request_id="r", profile=profile, prompt="bounded")
+        adapter = _Adapter()
+        scheduler, mission, candidate, _vessel = _selection(request, adapter, ("A", "B"))
+        record = DecisionRecord(id="d", proposal=execution_proposal("consider", request, plan=candidate.plan),
+                                participants={"A", "B"}, authority_scopes={"A": {"runtime"}})
+        lifecycle = DecisionLifecycle.create(EventStore(tmp_path / "decision-events.jsonl"), record,
+                                             actor="A", source="trusted-fixture")
+        program = _qualified_decision_program()
+        capture_isolated_initial(lifecycle, (ContributorProgram("A", program), ContributorProgram("B", program)),
+                                 sandbox, actor="A")
+        grant = RuntimeDispatchGrant("d", "A", execution_fingerprint(request), runtime_fingerprint(adapter.identity()),
+                                     plan_fingerprint(candidate.plan))
+        resolution = DecisionResolutionGrant("d", "A", "consent", "runtime-execution:" + grant.request_fingerprint)
+        transport = TransportDecisionCapture(sessions, lifecycle, resolution_grant=resolution)
+        transport.raise_objection(b, RaiseObjectionCommand(objection_id="o", category="factual", claim="check required",
+                                  scope="runtime", authority_scope="runtime", resolution_predicate_id="public"))
+        with pytest.raises(ValueError, match="active objection"):
+            transport.resolve(a)
+        assert not adapter.calls
+        binding = _qualified_repository_binding(tmp_path, monkeypatch, sandbox)
+        evidence_grant = RepositoryResolutionGrant("d", "o", "A", "runtime", "public", binding)
+        TransportDecisionCapture(sessions, lifecycle, repository_grant=evidence_grant).assess_repository_objection(a, 1)
+        transport.resolve(a)
+        dispatcher = DecisionRuntimeDispatcher(lifecycle.store, sessions, adapter, grant)
+        admission = PlanAdmission(scheduler, mission, profile)
+        assert dispatch_selected(candidate, adapter, request, admission=admission, governed=dispatcher, connection=a).success
+        assert read_dispatch_observation(lifecycle.store.events(), "d").state == "succeeded"
+        assert lifecycle.record.resolved_objection_ids == ("o",)
+        assert next(p for p in lifecycle.record.initial_positions if p.participant == "B").position.value == "block"
+    finally:
+        for sock in (a, ca, b, cb):
+            sock.close()
 
 
 @pytest.mark.parametrize("program,outcome", [
