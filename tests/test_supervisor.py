@@ -110,7 +110,7 @@ def test_safety_flags_default_fail_closed() -> None:
     assert flags.scope_ok is False
     assert flags.lease_valid is False
     assert flags.cleanup_required is True
-    assert flags.active_objection_block is False
+    assert flags.active_objection_block is True  # unknown objection state is a block: every default blocks RETRY
     assert flags.retry_budget_remaining == 0
 
 
@@ -142,7 +142,7 @@ def test_lift_supervisor_telemetry_integrates_progress_checkpoint_and_decision_b
         "wc-42",
         "att-9",
         intervention,
-        flags=SupervisorSafetyFlags(obs_complete=True, scope_ok=True, lease_valid=True, cleanup_required=False, retry_budget_remaining=1),
+        flags=SupervisorSafetyFlags(obs_complete=True, scope_ok=True, lease_valid=True, cleanup_required=False, active_objection_block=False, retry_budget_remaining=1),
         context=SupervisorLiftContext(
             digest=digest,
             checkpoint=checkpoint,

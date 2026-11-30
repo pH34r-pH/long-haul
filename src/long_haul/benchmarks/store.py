@@ -24,14 +24,35 @@ class BenchmarkObservation(BaseModel):
     runtime: RuntimeIdentity | None = None  # unbound historical records remain readable
 
 class BenchmarkStore:
-    def __init__(self, path: str | Path): self.path = Path(path)
+    """Append-only JSONL history.  Records are UTF-8 with LF terminators whatever the platform or locale.
+
+    ``legacy_encoding`` is for history an older build wrote in the locale's default encoding (for example ``"cp1252"``
+    on Windows): it is used only when a file is not valid UTF-8, and only if you name it.
+    """
+
+    def __init__(self, path: str | Path, *, legacy_encoding: str | None = None):
+        self.path = Path(path)
+        self.legacy_encoding = legacy_encoding
+
     def append(self, observation: BenchmarkObservation) -> BenchmarkObservation:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a") as f: f.write(observation.model_dump_json() + "\n")
+        with self.path.open("a", encoding="utf-8", newline="\n") as f: f.write(observation.model_dump_json() + "\n")
         return observation
+
+    def _records(self) -> list[str]:
+        raw = self.path.read_bytes()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            if self.legacy_encoding is None:
+                raise ValueError(f"{self.path} is not valid UTF-8; if an older build wrote it in the locale encoding, pass legacy_encoding=") from None
+            text = raw.decode(self.legacy_encoding)
+        # Only LF separates records: str.splitlines() would also cut inside a string at U+2028, U+0085, form feed, ...
+        return [line for line in text.split("\n") if line.strip()]
+
     def query(self, profile_id: str | None = None, mode: ExecutionMode | None = None, resources: set[str] | None = None) -> list[BenchmarkObservation]:
         """Retrieve history; these legacy filters do not certify comparability."""
-        values = [] if not self.path.exists() else [BenchmarkObservation.model_validate_json(line) for line in self.path.read_text().splitlines() if line]
+        values = [] if not self.path.exists() else [BenchmarkObservation.model_validate_json(line) for line in self._records()]
         return [x for x in values if (profile_id is None or x.profile.id == profile_id)
                 and (mode is None or x.plan_mode == mode)
                 and (resources is None or resources <= set(x.resources))]
