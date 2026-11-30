@@ -1,4 +1,10 @@
-from .engine import DecisionEngine, DecisionRecord, replay_decisions
+from .engine import (
+    DecisionConflict,
+    DecisionEngine,
+    DecisionRecord,
+    replay_decision_history,
+    replay_decisions,
+)
 from .lifecycle import DecisionLifecycle, DecisionLifecycleEvent, materialize_decision
 from .objections import (
     AssessObjectionCommand,
@@ -15,6 +21,7 @@ from .objections import (
 
 __all__ = [
     "AssessObjectionCommand",
+    "DecisionConflict",
     "DecisionEngine",
     "DecisionLifecycle",
     "DecisionLifecycleEvent",
@@ -29,5 +36,6 @@ __all__ = [
     "ReopenObjectionCommand",
     "materialize_decision",
     "materialize_objections",
+    "replay_decision_history",
     "replay_decisions",
 ]

@@ -4,7 +4,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from ..events.store import Event, EventStore
 from ..models import DecisionPosition, Position
@@ -87,6 +94,19 @@ class DecisionRecord(BaseModel):
     # Derived only while replaying canonical objection events; direct resolution ignores caller values.
     resolved_objection_ids: tuple[str, ...] = Field(default_factory=tuple)
 
+    @field_serializer("participants", when_used="json")
+    def serialize_participants(self, value: frozenset[str]) -> list[str]:
+        # A frozenset of strings iterates in hash-seed order; the logged payload (and its digest) must not.
+        return sorted(value)
+
+    @field_validator("final_positions", mode="after")
+    @classmethod
+    def canonical_final_order(cls, value: tuple[DecisionPosition, ...]) -> tuple[DecisionPosition, ...]:
+        # A participant has at most one final position (a later one replaces it), so the order they were recorded in is
+        # only recency and carries no meaning; a representation that depended on it would give one decision state many
+        # digests.  ``initial_positions`` keep capture order: that is provenance, and callers address it by index.
+        return tuple(sorted(value, key=lambda position: position.participant))
+
     @field_validator("authority_scopes", mode="before")
     @classmethod
     def normalize_authority_scopes(cls, value: object) -> object:
@@ -164,7 +184,22 @@ class DecisionEngine:
         return _updated(record, final_positions=(*record.final_positions, position))
 
     def record_final(self, record: DecisionRecord, position: DecisionPosition) -> DecisionRecord:
+        _require_withdrawal_rationale(record, position)
+        previous = next((p for p in record.final_positions if p.participant == position.participant), None)
+        if previous is not None:
+            if previous.objection_id is not None and previous.objection_id == position.objection_id and previous != position:
+                raise ValueError("objection identity cannot bind a different position")
+            record = _updated(record, final_positions=tuple(p for p in record.final_positions if p.participant != position.participant))
         return self.capture_final(record, position)
+
+    @staticmethod
+    def effective_positions(record: DecisionRecord) -> dict[str, DecisionPosition]:
+        current = {p.participant: p.model_copy(deep=True) for p in record.initial_positions}
+        current.update({p.participant: p.model_copy(deep=True) for p in record.final_positions})
+        return current
+
+    def active_blocks(self, record: DecisionRecord) -> list[DecisionPosition]:
+        return [p for p in self.effective_positions(record).values() if p.position is Position.BLOCK]
 
     def resolve(
         self,
@@ -174,14 +209,25 @@ class DecisionEngine:
         authority_holder: str | None = None,
         *,
         event_store: EventStore | None = None,
+        supersedes: str | None = None,
     ) -> DecisionRecord:
+        """Resolve ``record``.  To replace an earlier resolution of the same decision id, pass the id of the decision
+        event it replaces as ``supersedes``: history is never rewritten, only extended (see ``replay_decisions``)."""
+        if record.resolution is not None:
+            raise ValueError("decision is already resolved")
         if not action or not action.strip():
             raise ValueError("decision resolution requires a nonempty action")
         self._validate_resolution(record, resolution, authority_holder, frozenset())
         resolved = _updated(record, resolution=resolution, action=action, authority_holder=authority_holder, resolved_objection_ids=())
         if event_store is not None:
-            event_store.append(Event(event_type="decision", actor=authority_holder, source="decision_engine",
-                                     payload={"record": resolved.model_dump(mode="json")}))
+            event_store.append(
+                Event(
+                    event_type="decision",
+                    actor=authority_holder,
+                    source="decision_engine",
+                    payload={"record": resolved.model_dump(mode="json"), **({"supersedes": supersedes} if supersedes else {})},
+                )
+            )
         return resolved
 
     def resolve_with_events(
@@ -224,17 +270,6 @@ class DecisionEngine:
 
 def _updated(record: DecisionRecord, **changes: object) -> DecisionRecord:
     return DecisionRecord.model_validate({**record.model_dump(), **changes})
-
-
-def replay_decisions(events: Sequence[Event]) -> dict[str, DecisionRecord]:
-    decisions = {}
-    for event in events:
-        if event.event_type == "decision" and isinstance(event.payload.get("record"), dict):
-            record = DecisionRecord.model_validate(event.payload["record"])
-            if record.resolved_objection_ids:
-                raise ValueError("legacy decision snapshot cannot establish objection dispositions")
-            decisions[record.id] = record
-    return decisions
 
 
 def _validate_position_objection_links(record: DecisionRecord, projection: ObjectionProjection) -> None:
@@ -306,3 +341,47 @@ def _validate_authority_resolution(
     valid_scope = record.authority_scope and record.authority_scope in record.scopes_for(authority_holder or "")
     if resolution == "scoped_authority" and not (valid_holder and valid_scope):
         raise ValueError("scoped authority requires a participating holder with the declared scope")
+
+class DecisionConflict(ValueError):
+    """Two decision events resolve one decision id differently and the later one does not supersede the earlier."""
+
+
+def replay_decision_history(events: list[Event]) -> dict[str, list[tuple[str, DecisionRecord]]]:
+    """Every resolution of every decision id, in log order, as ``(event id, record)`` chains.
+
+    A second event for an id is accepted only as (a) an identical re-delivery, which is ignored, or (b) an explicit
+    supersession (``payload["supersedes"]`` names the current head of the chain), which extends the chain.  Anything else
+    would silently let a later event rewrite a recorded decision and raises ``DecisionConflict``.
+    """
+    chains: dict[str, list[tuple[str, DecisionRecord]]] = {}
+    for event in events:
+        if event.event_type != "decision":
+            continue
+        raw = event.payload.get("record")
+        if not isinstance(raw, dict):
+            continue
+        record = DecisionRecord.model_validate(raw)
+        if record.resolved_objection_ids:
+            raise ValueError("legacy decision snapshot cannot establish objection dispositions")
+        supersedes = event.payload.get("supersedes")
+        chain = chains.setdefault(record.id, [])
+        if not chain:
+            if supersedes is not None:
+                raise DecisionConflict(f"decision {record.id!r}: event {event.id} supersedes {supersedes!r}, which is not an earlier decision of this id")
+            chain.append((event.id, record))
+            continue
+        head_event, head_record = chain[-1]
+        if supersedes is None and record == head_record:
+            continue  # identical re-delivery
+        if supersedes != head_event:
+            raise DecisionConflict(
+                f"decision {record.id!r} was resolved by event {head_event} and again by event {event.id} "
+                f"without superseding it (supersedes={supersedes!r})"
+            )
+        chain.append((event.id, record))
+    return chains
+
+
+def replay_decisions(events: list[Event]) -> dict[str, DecisionRecord]:
+    """Reconstruct the current resolved DecisionRecord per id from authoritative decision events."""
+    return {decision_id: chain[-1][1] for decision_id, chain in replay_decision_history(events).items()}

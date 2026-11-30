@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -20,19 +22,24 @@ from ..ephemeral import (
     ResourceLease,
     WorkAttempt,
 )
-from ..models import CrewMember, Embodiment, Vessel
+from ..models import Competence, CrewMember, Embodiment, Vessel
+from .anchors import AnchorError, AnchorSink
 from .integrity import (
     SUPPORTED_SCHEMA_VERSION,
     ChainCheckpoint,
+    ConcurrencyConflict,
+    MalformedPayload,
     QuarantinedRecord,
     ReplayDiagnostic,
     ReplayError,
     ReplayResult,
+    StaleCheckpoint,
     compute_event_hash,
     exclusive_file_lock,
     genesis_hash,
-    iter_raw_jsonl_lines,
+    iter_jsonl_spans,
     verify_chain_records,
+    verify_chain_suffix,
 )
 
 EventType = Literal[
@@ -45,6 +52,7 @@ EventType = Literal[
     "work_failure", "work_failure_resolved", "work_artifact_verified", "work_repository_context",
     "evaluation_started", "evaluation_evidence", "evaluation_regression",
     "work_progress_intervention", "work_attempt_handed_back",
+    "work_supervisor_decision",
 ]
 KNOWN_EVENT_TYPES: frozenset[str] = frozenset(get_args(EventType))
 
@@ -61,16 +69,6 @@ class Event(BaseModel):
     seq: int | None = None
     prev_hash: str | None = None
     event_hash: str | None = None
-
-
-def _validate_append_history(path: Path, existing: ReplayResult, event: Event) -> None:
-    if existing.diagnostics:
-        raise ReplayError(existing.diagnostics[0])
-    if existing.quarantined:
-        item = existing.quarantined[0]
-        raise ReplayError(ReplayDiagnostic(str(path), item.line, item.offset, item.reason))
-    if any(item.id == event.id for item in existing.events):
-        raise ValueError("duplicate event identity")
 
 
 def _classify_parsed_record(
@@ -92,24 +90,94 @@ def _classify_parsed_record(
         reason = f"unknown event_type: {raw_type!r}"
         return None, QuarantinedRecord(line_no, offset, text, parsed, reason)
     try:
-        return Event.model_validate(parsed), None
+        event = Event.model_validate(parsed)
     except ValidationError as exc:
         raise ReplayError(
             ReplayDiagnostic(str(path), line_no, offset, f"invalid event record: {exc.errors()[0]['msg']}", event_id, raw_type, schema_version)
         ) from exc
+    # A record the fold can never apply would make every later replay fail and cannot be rewritten (the log is
+    # append-only), so it is preserved under the chain but given no authority, like an unknown event type.
+    reason = unapplicable_reason(event)
+    if reason is not None:
+        return None, QuarantinedRecord(line_no, offset, text, parsed, f"unapplicable payload for {event.event_type}: {reason}")
+    return event, None
+
+
+def _lossy_reason(value: Any, where: str = "payload") -> str | None:
+    """Why JSON would silently change ``value`` (NaN/Infinity become null, non-string keys become strings)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"{where} holds a non-finite float, which JSON cannot represent"
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                return f"{where} has the non-string key {key!r}, which JSON would rewrite as text"
+            reason = _lossy_reason(item, f"{where}.{key}")
+            if reason is not None:
+                return reason
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            reason = _lossy_reason(item, f"{where}[{index}]")
+            if reason is not None:
+                return reason
+    return None
+
+
+@dataclass(frozen=True)
+class _Head:
+    """What a verified prefix of a hash-chained log reduces to: all an appender needs to know about the past."""
+
+    size: int  # bytes of the log covered by the verification
+    seq: int
+    head_hash: str
+    log_id: str
+
+    def checkpoint(self) -> ChainCheckpoint:
+        return ChainCheckpoint(self.log_id, self.seq, self.head_hash, self.seq, self.size)
+
+
+class _Unconditional:
+    """Marks ``append`` as unconditional (as opposed to compare-and-append with ``expected=None`` meaning "empty")."""
+
+    def __repr__(self) -> str:
+        return "ANY_HEAD"
+
+
+ANY_HEAD = _Unconditional()
 
 
 class EventStore:
-    def __init__(self, path: str | Path, *, lock_timeout_s: float = 5.0, chain_integrity: bool = True) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        lock_timeout_s: float = 5.0,
+        chain_integrity: bool = True,
+        anchor_sink: AnchorSink | None = None,
+    ) -> None:
         self.path = Path(path)
         self.lock_timeout_s = lock_timeout_s
         self.chain_integrity = chain_integrity
+        self.anchor_sink = anchor_sink
+        # The verified head carried between appends.  It is read and written only while holding the file lock, and it
+        # is an optimisation, never an authority: anything that does not match it falls back to a full verification.
+        self._head: _Head | None = None
+        #: Where the most recent ``recover_torn_tail`` preserved the original bytes.
+        self.last_recovery_backup: Path | None = None
 
-    def _scan_unlocked(self, *, anchor: ChainCheckpoint | None = None) -> tuple[ReplayResult, list[tuple[int, int, dict[str, Any]]]]:
-        result = ReplayResult()
+    # ------------------------------------------------------------------ scanning
+    def _consume(
+        self, lines: Iterable[tuple[int, int, int, str, bool, bool]], result: ReplayResult
+    ) -> tuple[list[tuple[int, int, dict[str, Any]]], int | None]:
+        """Parse and classify records into ``result``.
+
+        Returns the parsed records and the byte offset just past the last line consumed (``None`` when there was none).
+        An unterminated final line that is not JSON is recorded as ``result.incomplete_tail`` and is not consumed.
+        """
         parsed_records: list[tuple[int, int, dict[str, Any]]] = []
-        for line_no, offset, text, ended_with_nl, is_last in iter_raw_jsonl_lines(self.path):
+        end_offset: int | None = None
+        for line_no, offset, end, text, ended_with_nl, is_last in lines:
             if not text.strip():
+                end_offset = end
                 continue
             try:
                 parsed = json.loads(text)
@@ -135,71 +203,238 @@ class EventStore:
                 )
             elif event is not None:
                 result.events.append(event)
+            end_offset = end
+        return parsed_records, end_offset
+
+    def _scan_unlocked(self, *, anchor: ChainCheckpoint | None = None) -> tuple[ReplayResult, list[tuple[int, int, dict[str, Any]]]]:
+        result = ReplayResult()
+        parsed_records, end_offset = self._consume(iter_jsonl_spans(self.path), result)
+        if anchor is None and self.anchor_sink is not None:
+            anchor = self.anchor_sink.latest()
         status, checkpoint = verify_chain_records(self.path, parsed_records, anchor=anchor)
         result.integrity_status = status
+        if checkpoint is not None and parsed_records and end_offset is not None:
+            checkpoint = replace(checkpoint, offset=end_offset)
         result.checkpoint = checkpoint
         return result, parsed_records
 
-    def append(self, event: Event) -> Event:
-        return self._append(event, None)
+    def _read_record_ending_at(self, end: int) -> dict[str, Any] | None:
+        """Parse the record whose line ends at byte ``end`` (its terminator is optional), or None if it cannot be read."""
+        if end <= 0:
+            return None
+        try:
+            with self.path.open("rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                position = min(end, handle.tell())
+                buffer = b""
+                body = b""
+                while position > 0:
+                    step = min(65536, position)
+                    position -= step
+                    handle.seek(position)
+                    buffer = handle.read(step) + buffer
+                    body = buffer.rstrip(b"\r\n")
+                    newline = body.rfind(b"\n")
+                    if newline >= 0:
+                        body = body[newline + 1:]
+                        break
+            record = json.loads(body.decode("utf-8"))
+        except (OSError, ValueError):
+            return None
+        return record if isinstance(record, dict) else None
+
+    def _is_head_record(self, rec_end: int, seq: int, head_hash: str, log_id: str) -> bool:
+        record = self._read_record_ending_at(rec_end)
+        return (
+            record is not None
+            and record.get("seq") == seq
+            and record.get("log_id") == log_id
+            and record.get("event_hash") == head_hash
+            and compute_event_hash(record) == head_hash
+        )
+
+    def _warm_head(self, head: _Head) -> _Head | None:
+        """Re-establish ``head`` in time proportional to what was appended since, or None if that is not safe.
+
+        Safe means: the file did not shrink, the head record is byte-for-byte what was verified, and every record after
+        it extends the chain.  The prefix before the head record is *assumed* unchanged since it was verified (see
+        ``verify_chain`` for a full check).  Any doubt returns None and the caller does the full scan, which raises
+        the authoritative, correctly numbered diagnostic.
+        """
+        try:
+            size = self.path.stat().st_size
+            if size < head.size or not self._is_head_record(head.size, head.seq, head.head_hash, head.log_id):
+                return None
+            if size == head.size:
+                return head
+            result = ReplayResult()
+            records, end_offset = self._consume(iter_jsonl_spans(self.path, start_offset=head.size), result)
+            if result.incomplete_tail is not None or end_offset is None:
+                return None
+            if not records:  # only blank lines were added
+                return replace(head, size=end_offset)
+            checkpoint = verify_chain_suffix(self.path, records, head.checkpoint())
+            return _Head(end_offset, checkpoint.seq, checkpoint.head_hash, checkpoint.log_id)
+        except (ReplayError, OSError):
+            return None
+
+    def _locked_head(self) -> tuple[_Head | None, bool]:
+        """The verified head of the log and whether the log has any record.  The caller holds the file lock.
+
+        A log with records but no head is a legacy unchained log.  Raises ``ReplayError`` for corruption and for a
+        torn tail (which only ``recover_torn_tail`` may remove).
+        """
+        if self.chain_integrity and self._head is not None:
+            warm = self._warm_head(self._head)
+            if warm is not None:
+                self._head = warm
+                return warm, True
+        existing, parsed_records = self._scan_unlocked()
+        if existing.incomplete_tail is not None:
+            raise ReplayError(existing.incomplete_tail)
+        checkpoint = existing.checkpoint
+        head: _Head | None = None
+        if self.chain_integrity and checkpoint is not None and parsed_records and checkpoint.offset is not None:
+            head = _Head(checkpoint.offset, checkpoint.seq, checkpoint.head_hash, checkpoint.log_id)
+        self._head = head
+        return head, bool(parsed_records)
+
+    # ------------------------------------------------------------------ appending
+    def _prepare(self, event: Event) -> None:
+        """Refuse an event that could not be stored faithfully or that the fold could never apply."""
+        problem = _lossy_reason(event.payload)
+        if problem is None:
+            try:
+                replayed = Event.model_validate(json.loads(event.model_dump_json()))
+            except Exception as exc:
+                raise ReplayError(
+                    ReplayDiagnostic(str(self.path), 0, 0, f"unserialisable event: {type(exc).__name__}", event.id, event.event_type, event.schema_version)
+                ) from exc
+            problem = unapplicable_reason(replayed)
+            if problem is not None:
+                problem = f"unapplicable payload for {event.event_type}: {problem}"
+        if problem is not None:
+            raise MalformedPayload(
+                ReplayDiagnostic(str(self.path), 0, 0, problem, event.id, event.event_type, event.schema_version)
+            )
+
+    def _seal(self, event: Event, head: _Head | None, nonempty: bool) -> tuple[Event, str]:
+        record = event.model_copy(deep=True)
+        if self.chain_integrity and (head is not None or not nonempty):
+            if head is not None:
+                log_id, next_seq, prev_hash = head.log_id, head.seq + 1, head.head_hash
+            else:
+                log_id = str(uuid4())
+                next_seq, prev_hash = 1, genesis_hash(log_id)
+            record.log_id = log_id
+            record.seq = next_seq
+            record.prev_hash = prev_hash
+            record.event_hash = None
+            record.event_hash = compute_event_hash(json.loads(record.model_dump_json()))
+        # else: an existing legacy unchained log keeps its compatibility; history is never rewritten.
+        return record, record.model_dump_json() + "\n"
+
+    def _ends_unterminated(self) -> bool:
+        try:
+            with self.path.open("rb") as handle:
+                if handle.seek(0, os.SEEK_END) == 0:
+                    return False
+                handle.seek(-1, os.SEEK_END)
+                return handle.read(1) != b"\n"
+        except FileNotFoundError:
+            return False
+
+    def _require_head(self, expected: ChainCheckpoint | None, head: _Head | None, nonempty: bool) -> None:
+        if not self.chain_integrity or (nonempty and head is None):
+            raise ReplayError(ReplayDiagnostic(str(self.path), 0, 0, "compare-and-append requires a hash-chained log"))
+        have = None if head is None else (head.seq, head.head_hash)
+        want = None if expected is None else (expected.seq, expected.head_hash)
+        if have != want:
+            raise ConcurrencyConflict(
+                ReplayDiagnostic(
+                    str(self.path), 0, 0,
+                    f"log head moved: expected seq {None if want is None else want[0]}, found seq {None if have is None else have[0]}",
+                )
+            )
+
+    def _anchor(self, head: _Head) -> None:
+        if self.anchor_sink is None:
+            return
+        try:
+            self.anchor_sink.record(head.checkpoint())
+        except Exception as exc:
+            raise AnchorError(
+                ReplayDiagnostic(str(self.path), 0, 0, f"anchor update failed (the event IS committed at seq {head.seq}): {exc}")
+            ) from exc
 
     def append_validated(self, event: Event, validate: Callable[[list[Event], Event], None]) -> Event:
-        """Validate under the writer lock; the caller must provide trusted policy.
+        """Validate with full history under the writer lock; policy must be trusted."""
+        return self._append(event, ANY_HEAD, validate)
 
-        This serializes cooperative writers but does not authenticate a validator
-        or prevent raw writes, file modification, or a caller-supplied no-op.
+    def append(self, event: Event, *, expected: ChainCheckpoint | None | _Unconditional = ANY_HEAD) -> Event:
+        return self._append(event, expected, None)
+
+    def _append(self, event: Event, expected: ChainCheckpoint | None | _Unconditional,
+                validate: Callable[[list[Event], Event], None] | None) -> Event:
+        """Durably append ``event`` and return it as stored, with its chain fields.
+
+        With ``expected`` the append is conditional (compare-and-append): it commits only if the log head still is the
+        checkpoint the caller observed (``None`` meaning an empty log) and otherwise raises ``ConcurrencyConflict``.
+        That is the primitive that makes a read-validate-append command atomic with respect to other writers.
+
+        A record is committed when its terminating newline is written.  If a crash or an editor left a complete,
+        verifying final record without its terminator, that record is committed by this append (a newline is written
+        before the new record), never fused with it.  A torn (non-JSON) tail still fails closed.
         """
-        return self._append(event, validate)
-
-    def _append(self, event: Event, validate: Callable[[list[Event], Event], None] | None) -> Event:
         if event.schema_version != SUPPORTED_SCHEMA_VERSION:
             raise ReplayError(
                 ReplayDiagnostic(str(self.path), 0, 0, f"cannot append unsupported schema_version {event.schema_version}", event.id)
             )
+        self._prepare(event)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with exclusive_file_lock(self.path, timeout_s=self.lock_timeout_s):
-            existing, parsed_records = self._scan_unlocked()
-            if existing.incomplete_tail is not None:
-                raise ReplayError(existing.incomplete_tail)
             if validate is not None:
-                _validate_append_history(self.path, existing, event)
-            record = event.model_copy(deep=True)
-            if self.chain_integrity:
-                if existing.checkpoint is not None:
-                    log_id = existing.checkpoint.log_id
-                    next_seq = existing.checkpoint.seq + 1
-                    prev_hash = existing.checkpoint.head_hash
-                elif parsed_records:
-                    # Existing legacy unchained log: preserve compatibility without rewriting history.
-                    log_id = None
-                    next_seq = None
-                    prev_hash = None
-                else:
-                    log_id = str(uuid4())
-                    next_seq = 1
-                    prev_hash = genesis_hash(log_id)
-                if log_id is not None and next_seq is not None and prev_hash is not None:
-                    record.log_id = log_id
-                    record.seq = next_seq
-                    record.prev_hash = prev_hash
-                    record.event_hash = None
-                    dumped = json.loads(record.model_dump_json())
-                    record.event_hash = compute_event_hash(dumped)
+                existing, _ = self._scan_unlocked()
+                if existing.incomplete_tail is not None:
+                    raise ReplayError(existing.incomplete_tail)
+                if existing.diagnostics:
+                    raise ReplayError(existing.diagnostics[0])
+                if existing.quarantined:
+                    item = existing.quarantined[0]
+                    raise ReplayError(ReplayDiagnostic(str(self.path), item.line, item.offset, item.reason))
+                if any(item.id == event.id for item in existing.events):
+                    raise ValueError("duplicate event identity")
+            head, nonempty = self._locked_head()
+            if not isinstance(expected, _Unconditional):
+                self._require_head(expected, head, nonempty)
+            record, serialized = self._seal(event, head, nonempty)
             if validate is not None:
-                validated_bytes = record.model_dump_json()
                 validate(existing.events, record)
-                if record.model_dump_json() != validated_bytes:
+                if record.model_dump_json() + "\n" != serialized:
                     raise ValueError("validator mutated candidate event")
-            serialized = record.model_dump_json() + "\n"
+            data = serialized.encode("utf-8")
+            if self._ends_unterminated():
+                data = b"\n" + data
             try:
-                with self.path.open("a", encoding="utf-8", newline="\n") as out:
-                    out.write(serialized)
+                with self.path.open("ab") as out:
+                    out.write(data)
                     out.flush()
                     os.fsync(out.fileno())
+                    size = os.fstat(out.fileno()).st_size
             except OSError as exc:
                 raise ReplayError(ReplayDiagnostic(str(self.path), 0, 0, f"durable append failed: {exc}", record.id)) from exc
+            if record.event_hash is not None and record.log_id is not None and record.seq is not None:
+                self._head = _Head(size, record.seq, record.event_hash, record.log_id)
+                self._anchor(self._head)
+            else:
+                self._head = None
             return record
 
+    def append_if(self, event: Event, expected: ChainCheckpoint | None) -> Event:
+        """Compare-and-append: ``append(event, expected=expected)``."""
+        return self.append(event, expected=expected)
+
+    # ------------------------------------------------------------------ reading
     def read_replay(self, *, strict: bool = False, anchor: ChainCheckpoint | None = None) -> ReplayResult:
         """Stream and verify the log without mutating it.
 
@@ -214,34 +449,112 @@ class EventStore:
                 raise ReplayError(result.diagnostics[0])
         return result
 
+    def read_since(self, since: ChainCheckpoint | None, *, strict: bool = True) -> ReplayResult:
+        """The events after ``since``, verified to extend it, in time proportional to how many there are.
+
+        ``since=None`` reads the whole log.  ``result.checkpoint`` is the new head to pass next time.  Raises
+        ``StaleCheckpoint`` when ``since`` is not a prefix of the log (it was truncated, rewritten or replaced), and
+        ``ReplayError`` for corruption, exactly as ``read_replay`` does.
+        """
+        if since is None:
+            return self.read_replay(strict=strict)
+        result = self._read_since_fast(since)
+        if result is None:
+            result = self._read_since_full(since)
+        if strict:
+            if result.incomplete_tail is not None:
+                raise ReplayError(result.incomplete_tail)
+            if result.diagnostics:
+                raise ReplayError(result.diagnostics[0])
+        return result
+
+    def _read_since_fast(self, since: ChainCheckpoint) -> ReplayResult | None:
+        if since.offset is None:
+            return None
+        try:
+            if self.path.stat().st_size < since.offset:
+                return None
+            if not self._is_head_record(since.offset, since.seq, since.head_hash, since.log_id):
+                return None
+            result = ReplayResult(integrity_status="locally_consistent_unanchored")
+            records, end_offset = self._consume(iter_jsonl_spans(self.path, start_offset=since.offset), result)
+            end = since.offset if end_offset is None else max(end_offset, since.offset)
+            if records:
+                result.checkpoint = replace(verify_chain_suffix(self.path, records, since), offset=end)
+            else:
+                result.checkpoint = replace(since, offset=end)
+            return result
+        except (ReplayError, OSError):
+            return None
+
+    def _read_since_full(self, since: ChainCheckpoint) -> ReplayResult:
+        full, parsed_records = self._scan_unlocked()
+        try:
+            verify_chain_records(self.path, parsed_records, anchor=since)
+        except ReplayError as exc:  # the chain itself verified above, so this is "since is not a prefix"
+            raise StaleCheckpoint(exc.diagnostic) from exc
+        newer = {q.offset for q in full.quarantined if (q.parsed.get("seq") or 0) > since.seq}
+        return ReplayResult(
+            events=[e for e in full.events if (e.seq or 0) > since.seq],
+            quarantined=[q for q in full.quarantined if q.offset in newer],
+            incomplete_tail=full.incomplete_tail,
+            diagnostics=[d for d in full.diagnostics if d.offset in newer],
+            integrity_status=full.integrity_status,
+            checkpoint=full.checkpoint,
+        )
+
     def verify_chain(self, *, anchor: ChainCheckpoint | None = None) -> ReplayResult:
         return self.read_replay(strict=False, anchor=anchor)
 
     def checkpoint(self) -> ChainCheckpoint | None:
         return self.read_replay(strict=False).checkpoint
 
+    def _preserve_bytes(self, requested: Path) -> Path:
+        """Copy the log to ``requested``, or to the first free numbered sibling; never overwrite evidence."""
+        number = 0
+        while True:
+            target = requested if number == 0 else requested.with_name(f"{requested.name}.{number}")
+            try:
+                with target.open("xb") as backup, self.path.open("rb") as source:
+                    shutil.copyfileobj(source, backup)
+                    backup.flush()
+                    os.fsync(backup.fileno())  # the evidence is durable before the log's own bytes are removed
+                return target
+            except FileExistsError:
+                number += 1
+
     def recover_torn_tail(self, *, backup_path: Path | None = None) -> ReplayDiagnostic | None:
-        """Explicitly truncate an unterminated torn trailing fragment after preserving original bytes."""
+        """Explicitly truncate an unterminated torn trailing fragment after preserving original bytes.
+
+        The backup is never overwritten: a second incident, or one that reuses ``backup_path``, is kept under a numbered
+        name and ``last_recovery_backup`` names where this one went.
+        """
         with exclusive_file_lock(self.path, timeout_s=self.lock_timeout_s):
             result, _ = self._scan_unlocked()
             if result.incomplete_tail is None:
                 return None
-            backup = backup_path or self.path.with_suffix(self.path.suffix + ".damaged")
-            shutil.copy2(self.path, backup)
+            backup = self._preserve_bytes(backup_path or self.path.with_suffix(self.path.suffix + ".damaged"))
             with self.path.open("r+b") as handle:
                 handle.truncate(result.incomplete_tail.offset)
                 handle.flush()
                 os.fsync(handle.fileno())
+            self._head = None
+            self.last_recovery_backup = backup
             return result.incomplete_tail
 
     def events(self, *, strict: bool = True) -> list[Event]:
         return list(self.read_replay(strict=strict).events)
 
     def export_jsonl(self) -> str:
+        """The committed records exactly as stored and in log order, so the export verifies like the log itself."""
         replay = self.read_replay(strict=False)
-        lines = [e.model_dump_json() for e in replay.events]
-        lines.extend(q.raw_line for q in replay.quarantined)
-        return "".join(line + "\n" for line in lines)
+        lines: list[str] = []
+        for _line_no, _offset, _end, text, ended_with_nl, is_last in iter_jsonl_spans(self.path):
+            if not text.strip() or (is_last and not ended_with_nl and replay.incomplete_tail is not None):
+                continue  # blank, or a torn fragment that was never committed
+            lines.append(text + "\n")
+        return "".join(lines)
+
 
 class FleetState(BaseModel):
     crew: dict[str, CrewMember] = Field(default_factory=dict)
@@ -270,11 +583,42 @@ def _mission(state: FleetState, mission_id: str) -> MissionRun:
     return state.missions[mission_id]
 
 
+def _diagnostic(event: Event, reason: str) -> ReplayDiagnostic:
+    return ReplayDiagnostic("<replay>", 0, 0, f"{event.event_type} payload cannot be applied: {reason}", event.id, event.event_type, event.schema_version)
+
+
+def _crew_id(state: FleetState, event: Event) -> str:
+    """The crew member an event refers to.  An id that is not text is a defect of the record; a text id that the
+    history does not contain is contextual (it may be in the caller's initial crew), so it is a plain ReplayError."""
+    crew_id = event.payload.get("crew_id")
+    reason = f"{event.event_type} references unknown crew member: {crew_id!r}"
+    diagnostic = ReplayDiagnostic("<replay>", 0, 0, reason, event.id, event.event_type, event.schema_version)
+    if not isinstance(crew_id, str):
+        raise MalformedPayload(diagnostic)
+    if crew_id not in state.crew:
+        raise ReplayError(diagnostic)
+    return crew_id
+
+
 def _interruption_reason(value: str) -> AttemptTermination:
     reason = AttemptTermination(value)
     if reason is AttemptTermination.EXECUTION_TIMEOUT:
         raise ValueError("execution timeouts require a work_attempt_timed_out event")
     return reason
+
+
+def _mission_status(state: FleetState, mission: MissionRun) -> MissionRunStatus:
+    """A function of the *set* of the mission's attempt outcomes, not of the order they ended in.
+
+    ACTIVE while any attempt runs; otherwise COMPLETED once any attempt completed (completion is not forgotten because
+    a different attempt was lost afterwards); otherwise REPLAN_REQUIRED.
+    """
+    attempts = [state.attempts[attempt_id] for attempt_id in mission.attempt_ids if attempt_id in state.attempts]
+    if any(attempt.status is AttemptStatus.RUNNING for attempt in attempts):
+        return MissionRunStatus.ACTIVE
+    if any(attempt.status is AttemptStatus.COMPLETED for attempt in attempts):
+        return MissionRunStatus.COMPLETED
+    return MissionRunStatus.REPLAN_REQUIRED
 
 
 def _end_attempt(
@@ -294,32 +638,23 @@ def _end_attempt(
     attempt.end_event_id = event.id
     mission = _mission(state, attempt.mission_id)
     mission.active_attempt_ids = [value for value in mission.active_attempt_ids if value != attempt_id]
-    if mission.active_attempt_ids:
-        mission.status = MissionRunStatus.ACTIVE
-    elif status is AttemptStatus.COMPLETED:
-        mission.status = MissionRunStatus.COMPLETED
-    else:
-        mission.status = MissionRunStatus.REPLAN_REQUIRED
+    mission.status = _mission_status(state, mission)
 
 
 def _apply_embodiment_change(state: FleetState, event: Event) -> None:
-    crew_id = event.payload.get("crew_id")
-    if not isinstance(crew_id, str) or crew_id not in state.crew:
-        raise ReplayError(
-            ReplayDiagnostic("<replay>", 0, 0, f"embodiment_change references unknown crew member: {crew_id!r}", event.id, event.event_type, event.schema_version)
-        )
+    crew_id = _crew_id(state, event)
     member = state.crew[crew_id]
-    member.embodiment = Embodiment.model_validate(event.payload["embodiment"])
-    member.generation = event.payload.get("generation", member.generation + 1)
+    embodiment = Embodiment.model_validate(event.payload["embodiment"])
+    generation = event.payload.get("generation", member.generation + 1)
+    if isinstance(generation, bool) or not isinstance(generation, int):
+        raise MalformedPayload(_diagnostic(event, f"generation must be an integer, got {type(generation).__name__}"))
+    member.embodiment = embodiment
+    member.generation = generation
 
 
 def _apply_competence_update(state: FleetState, event: Event) -> None:
-    crew_id = event.payload.get("crew_id")
-    if not isinstance(crew_id, str) or crew_id not in state.crew:
-        raise ReplayError(
-            ReplayDiagnostic("<replay>", 0, 0, f"competence_update references unknown crew member: {crew_id!r}", event.id, event.event_type, event.schema_version)
-        )
-    state.crew[crew_id].competence = event.payload["competence"]
+    crew_id = _crew_id(state, event)
+    state.crew[crew_id].competence = [Competence.model_validate(item) for item in event.payload["competence"]]
 
 
 def _apply_rupture(state: FleetState, event: Event) -> None:
@@ -367,11 +702,22 @@ def _apply_work_attempt_started(state: FleetState, event: Event) -> None:
         started_at=event.timestamp,
         start_event_id=event.id,
     )
+    earlier = state.attempts.get(attempt.attempt_id)
+    if earlier is not None:
+        same = (earlier.mission_id, earlier.vessel_id, earlier.lease_id, earlier.restartable) == (
+            attempt.mission_id, attempt.vessel_id, attempt.lease_id, attempt.restartable,
+        )
+        if not same:
+            raise ReplayError(ReplayDiagnostic(
+                "<replay>", 0, 0, f"work_attempt_started reuses attempt id {attempt.attempt_id!r} with different content",
+                event.id, event.event_type, event.schema_version,
+            ))
+        return  # the same start delivered twice (or raced): the first stands, so replaying twice equals replaying once
     state.attempts[attempt.attempt_id] = attempt
     mission = _mission(state, attempt.mission_id)
-    mission.status = MissionRunStatus.ACTIVE
     mission.attempt_ids.append(attempt.attempt_id)
     mission.active_attempt_ids.append(attempt.attempt_id)
+    mission.status = _mission_status(state, mission)
 
 
 def _apply_work_attempt_interrupted(state: FleetState, event: Event) -> None:
@@ -431,8 +777,24 @@ def _apply_event(state: FleetState, event: Event) -> None:
             )
         )
     handler = _EVENT_HANDLERS.get(event.event_type)
-    if handler is not None:
+    if handler is None:
+        return
+    try:
         handler(state, event)
+    except ReplayError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:  # pydantic's ValidationError is a ValueError
+        raise MalformedPayload(_diagnostic(event, f"{type(exc).__name__}: {exc}")) from exc
+
+
+def extend_state(state: FleetState, events: Iterable[Event]) -> None:
+    """Fold ``events`` into ``state`` in place: ``materialize(a + b)`` equals ``extend_state(materialize(a), b)``.
+
+    This is the incremental-maintenance law the lease controller relies on to avoid re-reading the whole log.  If an
+    event cannot be applied, ``state`` is left partially updated and must be discarded.
+    """
+    for event in events:
+        _apply_event(state, event)
 
 
 def materialize(
@@ -446,6 +808,33 @@ def materialize(
         crew={member.crew_id: member.model_copy(deep=True) for member in initial_crew},
         vessels={vessel.id: vessel.model_copy(deep=True) for vessel in initial_vessels},
     )
-    for event in events:
-        _apply_event(state, event)
+    extend_state(state, events)
     return state
+
+
+def _scaffold_state(event: Event) -> FleetState:
+    """A scratch state in which the history-dependent preconditions of ``event`` hold, so only its own defects can fail."""
+    state = FleetState()
+    payload = event.payload
+    crew_id = payload.get("crew_id")
+    if event.event_type in ("embodiment_change", "competence_update") and isinstance(crew_id, str):
+        state.crew[crew_id] = CrewMember(crew_id=crew_id, callsign="-", primary_role="-")
+    vessel_id = payload.get("vessel_id")
+    if event.event_type == "resource_lease_renewed" and isinstance(vessel_id, str):
+        state.vessels[vessel_id] = Vessel(id=vessel_id, name="-", class_name="station")
+    return state
+
+
+def unapplicable_reason(event: Event) -> str | None:
+    """Why the fold can never apply ``event`` whatever history precedes it, or None.
+
+    This runs the real handler on a scratch state, so it cannot drift from the fold.  A failure that depends on the
+    history (an unknown crew member) is not a defect of the record and does not count.
+    """
+    try:
+        _apply_event(_scaffold_state(event), event)
+    except MalformedPayload as exc:
+        return exc.diagnostic.reason
+    except ReplayError:
+        return None
+    return None

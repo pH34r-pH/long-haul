@@ -48,6 +48,22 @@ class ReplayError(ValueError):
         )
 
 
+class ConcurrencyConflict(ReplayError):
+    """A conditional append lost a race: the log head is no longer the one the caller observed."""
+
+
+class StaleCheckpoint(ReplayError):
+    """A checkpoint is not a prefix of the log (it was rolled back, rewritten or replaced)."""
+
+
+class MalformedPayload(ReplayError):
+    """An event's payload can never be applied to fleet state, whatever history precedes it.
+
+    Unlike a missing crew member (which depends on the history and on caller-supplied initial state), this is a defect
+    of the record itself.  ``EventStore.append`` refuses such events and replay quarantines any that predate that check.
+    """
+
+
 @dataclass(frozen=True)
 class QuarantinedRecord:
     """Unknown event type or unsupported schema version preserved without authority."""
@@ -67,6 +83,9 @@ class ChainCheckpoint:
     seq: int
     head_hash: str
     event_count: int
+    # Byte offset just past the head record in the log the checkpoint was read from. It is a locator
+    # for incremental reads, not part of the checkpoint's identity: anchors held outside the log have none.
+    offset: int | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -177,23 +196,37 @@ def exclusive_file_lock(target: Path, *, timeout_s: float = 5.0) -> Iterator[Non
         tlock.release()
 
 
-def iter_raw_jsonl_lines(path: Path) -> Iterator[tuple[int, int, str, bool, bool]]:
-    """Yield ``(line_no, byte_offset, text, ended_with_newline, is_last)`` line-by-line."""
+def iter_jsonl_spans(
+    path: Path, *, start_offset: int = 0, start_line: int = 0
+) -> Iterator[tuple[int, int, int, str, bool, bool]]:
+    """Yield ``(line_no, offset, end_offset, text, ended_with_newline, is_last)`` from ``start_offset``.
+
+    ``end_offset`` is the byte offset just past the line (including its terminator, if any), so a caller can
+    resume exactly where it stopped.  ``start_line`` is the number of physical lines before ``start_offset``.
+    """
     if not path.exists():
         return
     file_size = path.stat().st_size
     with path.open("rb") as handle:
-        line_no = 0
+        handle.seek(start_offset)
+        line_no = start_line
         while True:
             offset = handle.tell()
             raw = handle.readline()
             if not raw:
                 break
             line_no += 1
-            is_last = handle.tell() >= file_size
+            end_offset = handle.tell()
+            is_last = end_offset >= file_size
             ended_with_newline = raw.endswith(b"\n")
             text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-            yield line_no, offset, text, ended_with_newline, is_last
+            yield line_no, offset, end_offset, text, ended_with_newline, is_last
+
+
+def iter_raw_jsonl_lines(path: Path) -> Iterator[tuple[int, int, str, bool, bool]]:
+    """Yield ``(line_no, byte_offset, text, ended_with_newline, is_last)`` line-by-line."""
+    for line_no, offset, _end, text, ended_with_newline, is_last in iter_jsonl_spans(path):
+        yield line_no, offset, text, ended_with_newline, is_last
 
 
 def _verify_anchor(
@@ -248,6 +281,24 @@ def _verify_one_chained_record(
             ReplayDiagnostic(str(path), line_no, offset, f"event_hash mismatch at seq {expected_seq}: expected {actual_hash}, got {rec.get('event_hash')}", event_id)
         )
     return log_id, actual_hash
+
+
+def verify_chain_suffix(
+    path: Path,
+    records: list[tuple[int, int, dict[str, Any]]],
+    start: ChainCheckpoint,
+) -> ChainCheckpoint:
+    """Continue a chain whose first ``start.seq`` records were already verified (cost O(len(records)))."""
+    log_id: str = start.log_id
+    expected_prev: str = start.head_hash
+    last_hash: str = start.head_hash
+    for seq, (line_no, offset, rec) in enumerate(records, start=start.seq + 1):
+        log_id, last_hash = _verify_one_chained_record(
+            path, line_no, offset, rec, expected_log_id=log_id, expected_seq=seq, expected_prev=expected_prev,
+        )
+        expected_prev = last_hash
+    count = start.seq + len(records)
+    return ChainCheckpoint(log_id=log_id, seq=count, head_hash=last_hash, event_count=count)
 
 
 def verify_chain_records(
