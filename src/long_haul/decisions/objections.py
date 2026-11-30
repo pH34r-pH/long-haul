@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from time import perf_counter_ns
 from typing import TYPE_CHECKING, Literal
 
@@ -326,6 +326,7 @@ class ObjectionLifecycle:
         *,
         actor: str,
         source: str,
+        precommit: Callable[[], None] | None = None,
     ) -> ObjectionProjection:
         return self._append(
             ObjectionTransition(
@@ -341,7 +342,7 @@ class ObjectionLifecycle:
                 evidence_refs=command.evidence_refs,
             ),
             actor,
-            source,
+            source, precommit,
         )
 
     def narrow(
@@ -350,6 +351,7 @@ class ObjectionLifecycle:
         *,
         actor: str,
         source: str,
+        precommit: Callable[[], None] | None = None,
     ) -> ObjectionProjection:
         return self._append(
             ObjectionTransition(
@@ -365,7 +367,7 @@ class ObjectionLifecycle:
                 evidence_refs=command.evidence_refs,
             ),
             actor,
-            source,
+            source, precommit,
         )
 
     def assess_evidence(
@@ -483,7 +485,8 @@ class ObjectionLifecycle:
             source,
         )
 
-    def _append(self, transition: ObjectionTransition, actor: str, source: str) -> ObjectionProjection:
+    def _append(self, transition: ObjectionTransition, actor: str, source: str,
+                precommit: Callable[[], None] | None = None) -> ObjectionProjection:
         started_ns = perf_counter_ns()
         event = Event(
             event_type="objection_lifecycle",
@@ -498,6 +501,8 @@ class ObjectionLifecycle:
             if current.resolution is not None:
                 raise ValueError("objection event follows terminal decision resolution")
             projected.append(materialize_objections((*history, candidate), current))
+            if precommit is not None:
+                precommit()
 
         self.store.append_validated(event, validate)
         self.last_update_elapsed_ns = perf_counter_ns() - started_ns

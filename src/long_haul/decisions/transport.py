@@ -21,12 +21,17 @@ class TransportDecisionCapture:
         self._sessions = sessions
         self._lifecycle = lifecycle
 
+    def _recheck(self, connection: ssl.SSLSocket, identity: SessionIdentity) -> None:
+        if self._sessions.authenticate(connection) != identity:
+            raise ValueError("authenticated session changed before commit")
+
     def capture_initial(self, connection: ssl.SSLSocket, position: DecisionPosition) -> None:
         def capture(identity: SessionIdentity) -> None:
             if position.participant != identity.crew_id:
                 raise ValueError("position participant does not match authenticated session")
             self._lifecycle.capture_initial(
-                position, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}"
+                position, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}",
+                precommit=lambda: self._recheck(connection, identity)
             )
 
         self._sessions.run_authenticated(connection, capture)
@@ -36,7 +41,8 @@ class TransportDecisionCapture:
             if position.participant != identity.crew_id:
                 raise ValueError("position participant does not match authenticated session")
             self._lifecycle.capture_final(
-                position, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}"
+                position, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}",
+                precommit=lambda: self._recheck(connection, identity)
             )
 
         self._sessions.run_authenticated(connection, capture)
@@ -56,7 +62,8 @@ class TransportDecisionCapture:
             if identity.crew_id not in record.participants:
                 raise ValueError("authenticated session is not a decision participant")
             ObjectionLifecycle(self._lifecycle.store, record).raise_objection(
-                command, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}"
+                command, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}",
+                precommit=lambda: self._recheck(connection, identity)
             )
 
         self._sessions.run_authenticated(connection, raise_for_session)
@@ -69,6 +76,7 @@ class TransportDecisionCapture:
             ledger = ObjectionLifecycle(self._lifecycle.store, record)
             if ledger.projection.get(command.objection_id).raised_by != identity.crew_id:
                 raise ValueError("only the authenticated raiser may narrow an objection")
-            ledger.narrow(command, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}")
+            ledger.narrow(command, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}",
+                          precommit=lambda: self._recheck(connection, identity))
 
         self._sessions.run_authenticated(connection, narrow_for_session)

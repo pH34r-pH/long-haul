@@ -173,6 +173,34 @@ def test_revocation_is_serialized_with_authenticated_operation(certificates):
         client_sock.close()
 
 
+def test_capture_rechecks_session_inside_append_validation(certificates, tmp_path):
+    server, client = contexts(certificates, "a")
+    sessions = MutualTLSSessions(server)
+    now = datetime.now(UTC)
+    sessions.activate(SessionIdentity("crew-a", "session-a", "embodiment-a", now + timedelta(minutes=5)),
+                      fingerprint(certificates, "a"), now - timedelta(seconds=1))
+    store = EventStore(tmp_path / "events.jsonl")
+    lifecycle = DecisionLifecycle.create(store, DecisionRecord(id="d", proposal="p", participants={"crew-a"}),
+                                         actor="crew-a", source="trusted-fixture")
+    adapter = TransportDecisionCapture(sessions, lifecycle)
+    server_sock, client_sock = connect(server, client)
+    authenticate = sessions.authenticate
+    calls = []
+    def expiring(connection):
+        calls.append(connection)
+        if len(calls) == 2:
+            raise ValueError("session expired during write")
+        return authenticate(connection)
+    try:
+        with patch.object(sessions, "authenticate", side_effect=expiring), pytest.raises(ValueError, match="expired during write"):
+            adapter.capture_initial(server_sock, DecisionPosition(participant="crew-a", position=Position.SUPPORT))
+        assert len(calls) == 2
+        assert len(store.events()) == 1
+    finally:
+        server_sock.close()
+        client_sock.close()
+
+
 def test_transport_reveal_requires_complete_capture_and_authenticated_participant(certificates, tmp_path):
     server, client_a = contexts(certificates, "a")
     _, client_b = contexts(certificates, "b")

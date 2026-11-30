@@ -1,7 +1,7 @@
 """Event-backed decision positions using the existing append-only EventStore."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -228,7 +228,8 @@ class DecisionLifecycle:
     def record(self) -> DecisionRecord:
         return materialize_decision(self.store.events(), self.decision_id)
 
-    def capture_initial(self, position: DecisionPosition, *, actor: str, source: str) -> DecisionRecord:
+    def capture_initial(self, position: DecisionPosition, *, actor: str, source: str,
+                        precommit: Callable[[], None] | None = None) -> DecisionRecord:
         if actor != position.participant:
             raise ValueError("initial position must be captured by its participant")
         return self._append(
@@ -236,10 +237,11 @@ class DecisionLifecycle:
                 operation="initial_captured", decision_id=self.decision_id, position=position
             ),
             actor,
-            source,
+            source, precommit,
         )
 
-    def capture_final(self, position: DecisionPosition, *, actor: str, source: str) -> DecisionRecord:
+    def capture_final(self, position: DecisionPosition, *, actor: str, source: str,
+                      precommit: Callable[[], None] | None = None) -> DecisionRecord:
         if actor != position.participant:
             raise ValueError("final position must be captured by its participant")
         return self._append(
@@ -247,7 +249,7 @@ class DecisionLifecycle:
                 operation="final_captured", decision_id=self.decision_id, position=position
             ),
             actor,
-            source,
+            source, precommit,
         )
 
     def resolve(
@@ -271,11 +273,14 @@ class DecisionLifecycle:
             source,
         )
 
-    def _append(self, transition: DecisionLifecycleEvent, actor: str, source: str) -> DecisionRecord:
+    def _append(self, transition: DecisionLifecycleEvent, actor: str, source: str,
+                precommit: Callable[[], None] | None = None) -> DecisionRecord:
         projected: list[DecisionRecord] = []
 
         def validate(history: list[Event], candidate: Event) -> None:
             projected.append(materialize_decision((*history, candidate), self.decision_id))
+            if precommit is not None:
+                precommit()
 
         self.store.append_validated(
             Event(
