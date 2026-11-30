@@ -26,7 +26,7 @@ def _validated_crew(crew: Iterable[str]) -> tuple[str, ...]:
     if isinstance(crew, str):
         raise TypeError("crew must be a sequence of distinct crew IDs")
     names = tuple(crew)
-    if (len(names) > 32 or any(not isinstance(name, str) or not name.strip() for name in names)
+    if (len(names) > 64 or any(not isinstance(name, str) or not name.strip() for name in names)
             or len(set(names)) != len(names)):
         raise ValueError("crew must be a bounded sequence of distinct nonempty crew IDs")
     return names

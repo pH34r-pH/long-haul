@@ -24,7 +24,7 @@ class RevealException(BaseModel):
     recipient: str = Field(min_length=1, max_length=128)
     session_id: str = Field(min_length=1, max_length=128)
     embodiment_id: str = Field(min_length=1, max_length=128)
-    peers: tuple[str, ...] = Field(min_length=1, max_length=32)
+    peers: tuple[str, ...] = Field(min_length=1, max_length=64)
     reason: str = Field(min_length=1, max_length=512)
     issued_at: datetime
     expires_at: datetime
@@ -48,7 +48,7 @@ class DecisionLifecycleEvent(BaseModel):
     decision_id: str
     record: DecisionRecord | None = None
     position: DecisionPosition | None = None
-    batch: tuple[IsolatedPosition, ...] | None = None
+    batch: tuple[IsolatedPosition, ...] | None = Field(default=None, max_length=64)
     reveal_exception: RevealException | None = None
     resolution: Resolution | None = None
     action: str | None = None

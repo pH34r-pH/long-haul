@@ -74,6 +74,30 @@ def test_missing_duplicate_or_partial_participants_are_rejected_before_execution
     assert not seen
 
 
+def test_contributor_count_and_aggregate_program_size_are_bounded(monkeypatch):
+    sandbox, seen = _sandbox(monkeypatch, lambda _task, _index: b'{"position":"support"}')
+    names = [f"p{index}" for index in range(65)]
+    record = DecisionRecord(id="d", proposal="p", participants=set(names))
+    with pytest.raises(ValueError, match="exact participant coverage"):
+        collect_isolated_initial(record, tuple(ContributorProgram(name, b"x") for name in names), sandbox)
+    names = names[:5]
+    record = DecisionRecord(id="d", proposal="p", participants=set(names))
+    with pytest.raises(ValueError, match="bounded nonempty"):
+        collect_isolated_initial(record, tuple(ContributorProgram(name, b"x" * 1048576) for name in names), sandbox)
+    assert not seen
+
+
+def test_oversized_position_writes_no_partial_batch(monkeypatch, tmp_path):
+    sandbox, _seen = _sandbox(monkeypatch, lambda _task, _index: b"x" * 16385)
+    store = EventStore(tmp_path / "events.jsonl")
+    lifecycle = DecisionLifecycle.create(store, DecisionRecord(id="d", proposal="p", participants={"A"}),
+                                         actor="A", source="fixture")
+    before = store.events()
+    with pytest.raises(ValueError, match="position exceeds"):
+        capture_isolated_initial(lifecycle, (ContributorProgram("A", b"a"),), sandbox, actor="A")
+    assert store.events() == before
+
+
 def test_invalid_receipt_cannot_return_a_partial_batch(monkeypatch):
     sandbox, seen = _sandbox(monkeypatch, lambda _task, _index: b'{"position":"support"}')
     execute = sandbox.execute

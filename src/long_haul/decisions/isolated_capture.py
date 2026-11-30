@@ -22,6 +22,11 @@ from ..work.repository_models import FrozenProjection, content_digest
 from ..work.repository_sandbox import DockerGVisorSandbox, SandboxResult
 from .engine import DecisionRecord
 
+MAX_INITIAL_PARTICIPANTS = 64
+MAX_PROGRAM_BYTES = 1048576
+MAX_BATCH_PROGRAM_BYTES = 4194304
+MAX_POSITION_BYTES = 16384
+
 
 @dataclass(frozen=True)
 class ContributorProgram:
@@ -51,6 +56,8 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def _position(participant: str, output: bytes) -> DecisionPosition:
+    if len(output) > MAX_POSITION_BYTES:
+        raise ValueError("contributor position exceeds the byte limit")
     try:
         data = json.loads(output.decode("utf-8"), object_pairs_hook=_unique_fields)
     except (UnicodeError, ValueError, RecursionError) as exc:
@@ -88,6 +95,17 @@ def _output_matches(result: SandboxResult, receipt: SandboxExecutionReceipt) -> 
             and result.receipt.reference == "urn:long-haul:sandbox:" + receipt.container_id)
 
 
+def _validate_batch_inputs(record: DecisionRecord, contributors: tuple[ContributorProgram, ...]) -> None:
+    names = [item.participant for item in contributors]
+    if (not 0 < len(names) <= MAX_INITIAL_PARTICIPANTS
+            or record.resolution is not None or record.initial_positions or record.final_positions
+            or len(names) != len(set(names)) or set(names) != record.participants):
+        raise ValueError("initial capture needs an empty decision and exact participant coverage")
+    if (any(not isinstance(item.program, bytes) or not 0 < len(item.program) <= MAX_PROGRAM_BYTES for item in contributors)
+            or sum(len(item.program) for item in contributors) > MAX_BATCH_PROGRAM_BYTES):
+        raise ValueError("contributor program must be bounded nonempty bytes")
+
+
 def collect_isolated_initial(record: DecisionRecord, contributors: tuple[ContributorProgram, ...],
                              sandbox: DockerGVisorSandbox) -> tuple[IsolatedPosition, ...]:
     """Return no positions unless every separately contained contributor succeeds.
@@ -97,12 +115,7 @@ def collect_isolated_initial(record: DecisionRecord, contributors: tuple[Contrib
     """
     if type(sandbox) is not DockerGVisorSandbox:
         raise ValueError("initial capture requires the trusted gVisor executor")
-    names = [item.participant for item in contributors]
-    if (record.resolution is not None or record.initial_positions or record.final_positions
-            or len(names) != len(set(names)) or set(names) != record.participants):
-        raise ValueError("initial capture needs an empty decision and exact participant coverage")
-    if any(not isinstance(item.program, bytes) or not 0 < len(item.program) <= 1048576 for item in contributors):
-        raise ValueError("contributor program must be bounded nonempty bytes")
+    _validate_batch_inputs(record, contributors)
     frozen = tuple(ContributorProgram(item.participant, bytes(item.program)) for item in contributors)
     captures = []
     for item in frozen:

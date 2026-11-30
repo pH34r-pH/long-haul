@@ -39,10 +39,15 @@ def test_scheduler_binds_explicit_crew_without_changing_evidence_selection():
     assert scheduler.select(mission, [profile]).plan.crew == []
 
 
-@pytest.mark.parametrize("crew", [("A", "A"), ("A", " "), tuple(str(n) for n in range(33))])
+@pytest.mark.parametrize("crew", [("A", "A"), ("A", " "), tuple(str(n) for n in range(65))])
 def test_invalid_mission_crew_is_rejected(crew):
     with pytest.raises(ValueError, match="crew"):
         MissionRequirements(id="m", crew=crew)
+
+
+def test_optional_33_member_mission_remains_representable():
+    crew = tuple(f"crew-{n}" for n in range(33))
+    assert MissionRequirements(id="m", crew=crew).crew == crew
 
 
 def evaluate(observations=None, *, update_profile=None, update_runtime=None, update_mission=None, update_validation=None):
