@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event as ThreadEvent
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -18,10 +19,15 @@ from long_haul.decisions import (
     NarrowObjectionCommand,
     RaiseObjectionCommand,
 )
+from long_haul.decisions.repository_evidence import (
+    RepositoryEvidenceBinding,
+    RepositoryResolutionGrant,
+)
 from long_haul.decisions.transport import TransportDecisionCapture
 from long_haul.events import EventStore
 from long_haul.mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
 from long_haul.models import DecisionPosition, Position
+from long_haul.work.contracts import EvidenceState, WorkDisposition
 
 
 @pytest.fixture(scope="module")
@@ -322,6 +328,52 @@ def test_transport_reveal_requires_complete_capture_and_authenticated_participan
         for pair in connections:
             for sock in pair:
                 sock.close()
+
+
+def test_transport_assessment_uses_only_host_grant_and_rechecks_readback(certificates, tmp_path):
+    server, client_a = contexts(certificates, "a")
+    _, client_b = contexts(certificates, "b")
+    sessions = MutualTLSSessions(server)
+    now = datetime.now(UTC)
+    for crew, session, cert in (("A", "a", "a"), ("B", "b", "b")):
+        sessions.activate(SessionIdentity(crew, session, "embodiment", now + timedelta(minutes=5)),
+                          fingerprint(certificates, cert), now - timedelta(seconds=1))
+    store = EventStore(tmp_path / "events.jsonl")
+    record = DecisionRecord(id="d", proposal="p", participants={"A", "B"}, authority_scopes={"A": {"runtime"}})
+    lifecycle = DecisionLifecycle.create(store, record, actor="A", source="trusted-fixture")
+    binding = RepositoryEvidenceBinding(SimpleNamespace(success_predicates=[SimpleNamespace(predicate_id="verified")]),
+                                        None, None, None, "result-pin", "packet-pin")
+    grant = RepositoryResolutionGrant("d", "o", "A", "runtime", "verified", binding)
+    adapter = TransportDecisionCapture(sessions, lifecycle, repository_grant=grant)
+    a, ca = connect(server, client_a)
+    b, cb = connect(server, client_b)
+    evaluation = SimpleNamespace(disposition=WorkDisposition.ACCEPTED,
+                                 evidence=[SimpleNamespace(predicate_id="verified", state=EvidenceState.PASS)])
+    try:
+        for sock, crew in ((a, "A"), (b, "B")):
+            adapter.capture_initial(sock, DecisionPosition(participant=crew, position=Position.SUPPORT))
+        adapter.raise_objection(b, RaiseObjectionCommand(objection_id="o", category="factual", claim="unverified",
+                                  scope="runtime", authority_scope="runtime", resolution_predicate_id="verified"))
+        before = store.events()
+        with patch("long_haul.decisions.repository_evidence.readback_repository_attempt",
+                   side_effect=[evaluation, ValueError("evidence pin changed")]), pytest.raises(ValueError, match="pin changed"):
+            adapter.assess_repository_objection(a, 1)
+        assert store.events() == before
+        with patch("long_haul.decisions.repository_evidence.readback_repository_attempt", return_value=evaluation) as readback:
+            with pytest.raises(ValueError, match="no repository resolution grant"):
+                adapter.assess_repository_objection(b, 1)
+            assert store.events() == before
+            with pytest.raises(ValueError, match="stale"):
+                adapter.assess_repository_objection(a, 2)
+            assert store.events() == before
+            adapter.assess_repository_objection(a, 1)
+            assert readback.call_count == 3
+        assert store.events()[-1].actor == "A"
+        assert store.events()[-1].payload["assessment"] == "satisfied"
+        assert store.events()[-1].payload["evidence_ref"] == "repository-evidence:packet-pin"
+    finally:
+        for sock in (a, ca, b, cb):
+            sock.close()
 
 
 def test_real_tls_sessions_are_distinct_revocable_and_replaceable(certificates):

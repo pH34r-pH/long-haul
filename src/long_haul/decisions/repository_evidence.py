@@ -27,6 +27,17 @@ class RepositoryEvidenceBinding:
     expected_packet_fingerprint: str
 
 
+@dataclass(frozen=True)
+class RepositoryResolutionGrant:
+    """Trusted-host configuration; never construct from model-controlled inputs."""
+    decision_id: str
+    objection_id: str
+    resolver_crew_id: str
+    authority_scope: str
+    predicate_id: str
+    evidence: RepositoryEvidenceBinding
+
+
 def repository_assessment(
     binding: RepositoryEvidenceBinding,
     *,

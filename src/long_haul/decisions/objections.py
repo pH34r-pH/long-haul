@@ -376,6 +376,7 @@ class ObjectionLifecycle:
         *,
         actor: str,
         source: str,
+        precommit: Callable[[], None] | None = None,
     ) -> ObjectionProjection:
         return self._append(
             ObjectionTransition(
@@ -388,7 +389,7 @@ class ObjectionLifecycle:
                 assessment=command.outcome,
             ),
             actor,
-            source,
+            source, precommit,
         )
 
     def resolve(

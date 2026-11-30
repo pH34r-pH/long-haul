@@ -4,6 +4,7 @@ The host must isolate the event store and this adapter from untrusted workers.
 This does not authorize consequential dispatch or establish durable identity.
 """
 import ssl
+from copy import deepcopy
 
 from ..mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
 from ..models import DecisionPosition
@@ -14,12 +15,15 @@ from .objections import (
     ObjectionLifecycle,
     RaiseObjectionCommand,
 )
+from .repository_evidence import RepositoryResolutionGrant, repository_assessment
 
 
 class TransportDecisionCapture:
-    def __init__(self, sessions: MutualTLSSessions, lifecycle: DecisionLifecycle) -> None:
+    def __init__(self, sessions: MutualTLSSessions, lifecycle: DecisionLifecycle,
+                 *, repository_grant: RepositoryResolutionGrant | None = None) -> None:
         self._sessions = sessions
         self._lifecycle = lifecycle
+        self._repository_grant = deepcopy(repository_grant)
 
     def _recheck(self, connection: ssl.SSLSocket, identity: SessionIdentity) -> None:
         if self._sessions.authenticate(connection) != identity:
@@ -82,3 +86,30 @@ class TransportDecisionCapture:
                           precommit=lambda: self._recheck(connection, identity))
 
         self._sessions.run_authenticated(connection, narrow_for_session)
+
+    def assess_repository_objection(self, connection: ssl.SSLSocket, expected_revision: int) -> None:
+        """Use only the host-configured evidence and resolver; callers cannot choose pins."""
+        def assess(identity: SessionIdentity) -> None:
+            grant = self._repository_grant
+            if grant is None or grant.resolver_crew_id != identity.crew_id:
+                raise ValueError("no repository resolution grant for authenticated session")
+            record = self._lifecycle.record
+            if record.id != grant.decision_id or grant.authority_scope not in record.scopes_for(identity.crew_id):
+                raise ValueError("repository resolution grant does not match decision authority")
+            ledger = ObjectionLifecycle(self._lifecycle.store, record)
+            objection = ledger.projection.get(grant.objection_id)
+            if (objection.authority_scope != grant.authority_scope or
+                    objection.resolution_predicate_id != grant.predicate_id):
+                raise ValueError("repository resolution grant does not match objection")
+            def assessment():
+                return repository_assessment(grant.evidence, objection_id=grant.objection_id,
+                                             expected_revision=expected_revision, predicate_id=grant.predicate_id)
+            command = assessment()
+            def precommit() -> None:
+                self._recheck(connection, identity)
+                if assessment() != command:
+                    raise ValueError("repository assessment changed before commit")
+            ledger.assess_evidence(command, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}",
+                                   precommit=precommit)
+
+        self._sessions.run_authenticated(connection, assess)
