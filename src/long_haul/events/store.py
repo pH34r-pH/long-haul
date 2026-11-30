@@ -584,6 +584,20 @@ def _interruption_reason(value: str) -> AttemptTermination:
     return reason
 
 
+def _mission_status(state: FleetState, mission: MissionRun) -> MissionRunStatus:
+    """A function of the *set* of the mission's attempt outcomes, not of the order they ended in.
+
+    ACTIVE while any attempt runs; otherwise COMPLETED once any attempt completed (completion is not forgotten because
+    a different attempt was lost afterwards); otherwise REPLAN_REQUIRED.
+    """
+    attempts = [state.attempts[attempt_id] for attempt_id in mission.attempt_ids if attempt_id in state.attempts]
+    if any(attempt.status is AttemptStatus.RUNNING for attempt in attempts):
+        return MissionRunStatus.ACTIVE
+    if any(attempt.status is AttemptStatus.COMPLETED for attempt in attempts):
+        return MissionRunStatus.COMPLETED
+    return MissionRunStatus.REPLAN_REQUIRED
+
+
 def _end_attempt(
     state: FleetState,
     attempt_id: str,
@@ -601,12 +615,7 @@ def _end_attempt(
     attempt.end_event_id = event.id
     mission = _mission(state, attempt.mission_id)
     mission.active_attempt_ids = [value for value in mission.active_attempt_ids if value != attempt_id]
-    if mission.active_attempt_ids:
-        mission.status = MissionRunStatus.ACTIVE
-    elif status is AttemptStatus.COMPLETED:
-        mission.status = MissionRunStatus.COMPLETED
-    else:
-        mission.status = MissionRunStatus.REPLAN_REQUIRED
+    mission.status = _mission_status(state, mission)
 
 
 def _apply_embodiment_change(state: FleetState, event: Event) -> None:
@@ -670,11 +679,22 @@ def _apply_work_attempt_started(state: FleetState, event: Event) -> None:
         started_at=event.timestamp,
         start_event_id=event.id,
     )
+    earlier = state.attempts.get(attempt.attempt_id)
+    if earlier is not None:
+        same = (earlier.mission_id, earlier.vessel_id, earlier.lease_id, earlier.restartable) == (
+            attempt.mission_id, attempt.vessel_id, attempt.lease_id, attempt.restartable,
+        )
+        if not same:
+            raise ReplayError(ReplayDiagnostic(
+                "<replay>", 0, 0, f"work_attempt_started reuses attempt id {attempt.attempt_id!r} with different content",
+                event.id, event.event_type, event.schema_version,
+            ))
+        return  # the same start delivered twice (or raced): the first stands, so replaying twice equals replaying once
     state.attempts[attempt.attempt_id] = attempt
     mission = _mission(state, attempt.mission_id)
-    mission.status = MissionRunStatus.ACTIVE
     mission.attempt_ids.append(attempt.attempt_id)
     mission.active_attempt_ids.append(attempt.attempt_id)
+    mission.status = _mission_status(state, mission)
 
 
 def _apply_work_attempt_interrupted(state: FleetState, event: Event) -> None:

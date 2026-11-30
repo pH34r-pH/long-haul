@@ -328,6 +328,10 @@ def test_a_command_re_reads_only_what_changed(tmp_path: Path, monkeypatch: pytes
 def _shared_controller_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, controller_factory=FleetLeaseController) -> tuple[list[str], FleetLeaseController, EventStore]:
     store = prepared(tmp_path)
     controller = controller_factory(store)
+    controller._observe()  # cache the fold at the current head
+    foreign = EventStore(store.path)
+    for n in range(3):  # events another writer appended; ruptures are the fold's non-idempotent event, so a double fold shows
+        foreign.append(Event(event_type="rupture", payload={"id": f"r{n}"}))
     original = EventStore.read_since
 
     def slow_read_since(self, *args, **kwargs):
@@ -365,7 +369,7 @@ def test_one_controller_may_be_shared_between_threads(tmp_path: Path, monkeypatc
 
 
 def test_the_shared_controller_test_detects_an_unguarded_fold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test of the test: with the controller's lock removed, overlapping observations double-apply the same events."""
+    """Test of the test: with the controller's lock removed, overlapping observations double-apply the same suffix."""
 
     class Unguarded(FleetLeaseController):
         def __init__(self, event_store: EventStore) -> None:
