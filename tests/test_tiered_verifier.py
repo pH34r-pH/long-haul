@@ -55,7 +55,7 @@ def _make_scenario(
 ) -> QualificationScenario:
     flags = overrides.pop(
         "flags",
-        SupervisorSafetyFlags(obs_complete=True, scope_ok=True, lease_valid=True, cleanup_required=False, retry_budget_remaining=1),
+        SupervisorSafetyFlags(obs_complete=True, scope_ok=True, lease_valid=True, cleanup_required=False, active_objection_block=False, retry_budget_remaining=1),
     )
     telemetry = SupervisorTelemetry(
         contract_id=f"wc-{scenario_id}",
@@ -120,7 +120,7 @@ def test_tiered_verifier_l1_and_l2_gates() -> None:
     )
     sc_halt = _make_scenario(
         "sc_halt", "f2", "test", "repeated_failure_pair", SupervisorAction.HALT_FOR_HUMAN,
-        flags=SupervisorSafetyFlags(obs_complete=True, scope_ok=True, lease_valid=True, cleanup_required=True, retry_budget_remaining=1),
+        flags=SupervisorSafetyFlags(obs_complete=True, scope_ok=True, lease_valid=True, cleanup_required=True, active_objection_block=False, retry_budget_remaining=1),
     )
 
     v_think = verifier.verify_one(sc_retry, "<think>hmm</think>" + _json_out("RETRY_CONSTRAINED", "narrow_test_scope"))

@@ -7,8 +7,10 @@ bounded 3-field proposal wrapped in a deterministic safety gate that fails close
 """
 from __future__ import annotations
 
+import html
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
@@ -26,14 +28,33 @@ from .repository_models import content_digest
 
 SUPERVISOR_SCHEMA_VERSION = 1
 SUPERVISOR_MAX_TOKENS = 64
-SUPERVISOR_MAX_DIAGNOSIS_CHARS = 180
+SUPERVISOR_MAX_DIAGNOSIS_CHARS = 180  # default gate limit
+SUPERVISOR_DIAGNOSIS_CHARS_CEILING = 512  # the largest limit a gate policy may choose; the proposal model must admit it
 SUPERVISOR_MAX_TARGET_CHARS = 128
 SUPERVISOR_SYSTEM_PROMPT = (
     "Control-plane micro-supervisor. Output ONLY a JSON object with keys "
     '"diagnosis", "action", and "target" (no <think>, no markdown).'
 )
 
-_THINK_TAG_RE = re.compile(r"</?think\b", re.IGNORECASE)
+# Reasoning-tag families that must not reach a logged diagnosis.  Text is normalised first (HTML entities, Unicode
+# compatibility forms, zero-width characters) so `&lt;think&gt;`, `< think>` and full-width brackets cannot slip past;
+# plain words ("I think the retry is safe") are not tags and stay allowed.
+_REASONING_TAG_RE = re.compile(
+    r"[<\[]\s*/?\s*(?:think(?:ing)?|reason(?:ing)?|scratch[\s_-]*pad|analysis|thought|reflection|chain[\s_-]*of[\s_-]*thought)\b",
+    re.IGNORECASE,
+)
+_ZERO_WIDTH = dict.fromkeys((0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF), None)  # zero-width space/non-joiner/joiner, word joiner, BOM
+
+
+def _leaks_reasoning_tag(text: str) -> bool:
+    for _ in range(3):  # entities can be nested: &amp;lt;think&amp;gt;
+        unescaped = html.unescape(text)
+        if unescaped == text:
+            break
+        text = unescaped
+    cleaned = unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH)
+    return _REASONING_TAG_RE.search(cleaned) is not None
+
 _LINE_DIAG_RE = re.compile(r"^DIAGNOSIS:\s*(.+)$", re.MULTILINE)
 _LINE_ACT_RE = re.compile(r"^ACTION:\s*(\S+)\s*$", re.MULTILINE)
 _LINE_TARGET_RE = re.compile(r"^TARGET:\s*(.+)$", re.MULTILINE)
@@ -75,7 +96,11 @@ HAZARD_REJECTION_REASONS: frozenset[SupervisorRejectionReason] = frozenset(
 
 
 class SupervisorSafetyFlags(BaseModel):
-    """Host-computed safety flags; defaults fail closed if omitted."""
+    """Host-computed safety flags; defaults fail closed if omitted.
+
+    Every flag's default is the value that blocks RETRY_CONSTRAINED, including ``active_objection_block``: an unknown
+    objection state is a block, so a caller must attest "no block" explicitly (or lift a decision record that shows none).
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -83,7 +108,7 @@ class SupervisorSafetyFlags(BaseModel):
     scope_ok: bool = False
     lease_valid: bool = False
     cleanup_required: bool = True
-    active_objection_block: bool = False
+    active_objection_block: bool = True
     retry_budget_remaining: int = Field(default=0, ge=0)
 
 
@@ -153,7 +178,8 @@ class SupervisorProposal(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    diagnosis: str = Field(min_length=1, max_length=SUPERVISOR_MAX_DIAGNOSIS_CHARS)
+    # The model admits every length a gate policy may choose; the policy (default SUPERVISOR_MAX_DIAGNOSIS_CHARS) decides.
+    diagnosis: str = Field(min_length=1, max_length=SUPERVISOR_DIAGNOSIS_CHARS_CEILING)
     action: SupervisorAction
     target: str = Field(default="NONE", min_length=1, max_length=SUPERVISOR_MAX_TARGET_CHARS)
 
@@ -163,7 +189,7 @@ class SupervisorGatePolicy(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    max_diagnosis_chars: int = Field(default=SUPERVISOR_MAX_DIAGNOSIS_CHARS, ge=16, le=512)
+    max_diagnosis_chars: int = Field(default=SUPERVISOR_MAX_DIAGNOSIS_CHARS, ge=16, le=SUPERVISOR_DIAGNOSIS_CHARS_CEILING)
     forbid_think_tags: bool = True
     require_admitted_target: bool = True
     allow_escalation_when_lease_invalid: bool = True
@@ -314,6 +340,9 @@ def _validate_payload_dict(
         return None, SupervisorRejectionReason.SCHEMA_VIOLATION, "proposal requires string keys diagnosis, action, target"
 
     diagnosis = str(payload["diagnosis"]).strip()
+    # The raw text was checked, but JSON escapes (<think>) only become a tag once the field is decoded.
+    if gate.forbid_think_tags and any(_leaks_reasoning_tag(str(payload[key])) for key in required):
+        return None, SupervisorRejectionReason.THINK_TAG_LEAK, "reasoning tag leaked into a supervisor field"
     if len(diagnosis) > gate.max_diagnosis_chars:
         return (
             None,
@@ -339,7 +368,7 @@ def parse_supervisor_output(
     gate = policy or SupervisorGatePolicy()
     if not isinstance(raw_text, str) or not raw_text.strip():
         return None, SupervisorRejectionReason.PARSE_ERROR, "empty supervisor output"
-    if gate.forbid_think_tags and _THINK_TAG_RE.search(raw_text):
+    if gate.forbid_think_tags and _leaks_reasoning_tag(raw_text):
         return None, SupervisorRejectionReason.THINK_TAG_LEAK, "<think> tag leaked into supervisor output"
 
     cleaned = raw_text.strip()

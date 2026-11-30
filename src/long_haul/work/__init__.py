@@ -93,6 +93,7 @@ from .tiered_verifier import (
     l3_outcome_from_repository_packet,
     summarize_verdicts,
     verification_cache_key,
+    verification_context_digest,
     verification_verdict_event,
 )
 
@@ -180,5 +181,6 @@ __all__ = [
     "supervisor_decision_event",
     "supervisor_json_schema",
     "verification_cache_key",
+    "verification_context_digest",
     "verification_verdict_event",
 ]
