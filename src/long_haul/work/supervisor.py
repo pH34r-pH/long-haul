@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from ..decisions.engine import DecisionEngine, DecisionRecord
 from ..events.store import Event, EventStore
@@ -150,6 +150,14 @@ class SupervisorTelemetry(BaseModel):
     decision_required: bool = False
     decision_action_key: str | None = None
     flags: SupervisorSafetyFlags = Field(default_factory=SupervisorSafetyFlags)
+
+    @model_serializer(mode="wrap")
+    def serialize_compatible(self, handler):
+        data = handler(self)
+        if not self.decision_required and self.decision_action_key is None:
+            data.pop("decision_required", None)
+            data.pop("decision_action_key", None)
+        return data
 
     @property
     def fingerprint(self) -> str:

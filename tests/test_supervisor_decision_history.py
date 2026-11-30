@@ -17,6 +17,7 @@ from long_haul.work.supervisor import (
     SupervisorLiftContext,
     SupervisorRejectionReason,
     SupervisorSafetyFlags,
+    SupervisorTelemetry,
     evaluate_supervisor_proposal,
     lift_supervisor_telemetry,
     supervisor_decision_action,
@@ -74,6 +75,9 @@ def test_supportive_final_position_does_not_clear_block_without_evidence(tmp_pat
     lifecycle.resolve("consent", action, actor="A", source="fixture")
     approved = _telemetry(lifecycle.record, store)
     assert _retry(approved).effective_action is SupervisorAction.RETRY_CONSTRAINED
+    restored = SupervisorTelemetry.model_validate(approved.model_dump(mode="json"))
+    assert restored.decision_required and restored.decision_action_key == approved.decision_action_key
+    assert restored.fingerprint == approved.fingerprint
     assert _retry(approved, "other").rejection_reason is SupervisorRejectionReason.DECISION_ACTION_MISMATCH
     assert SupervisorRejectionReason.DECISION_ACTION_MISMATCH in HAZARD_REJECTION_REASONS
     assert _retry(approved.model_copy(update={"attempt_id": "other-attempt"})).rejection_reason is (
