@@ -55,7 +55,10 @@ def _position(participant: str, output: bytes) -> DecisionPosition:
         data = json.loads(output.decode("utf-8"), object_pairs_hook=_unique_fields)
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise ValueError("invalid contributor output") from exc
-    allowed = {"position", "category", "rationale", "evidence"}
+    # Links are claims, not authority: resolution replays a separately raised
+    # authenticated objection and checks its owner, scope and revision.
+    allowed = {"position", "category", "rationale", "evidence", "objection_id", "authority_scope",
+               "applicability_scope", "applicability_revision"}
     if not isinstance(data, dict) or "position" not in data or not data.keys() <= allowed:
         raise ValueError("contributor output contains unsupported fields")
     return DecisionPosition.model_validate({**data, "participant": participant})

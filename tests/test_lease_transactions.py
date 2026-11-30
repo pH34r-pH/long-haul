@@ -348,6 +348,8 @@ def _shared_controller_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cont
             result = "accepted"
         except LeaseLifecycleError as exc:
             result = f"refused: {exc}"
+        except (ReplayError, OSError, ValueError) as exc:
+            result = f"unexpected: {type(exc).__name__}: {exc}"
         with guard:
             outcomes.append(result)
 
@@ -364,6 +366,7 @@ def test_one_controller_may_be_shared_between_threads(tmp_path: Path, monkeypatc
     """The controller used to be stateless; its cached fold must not make sharing one instance unsafe."""
     outcomes, controller, store = _shared_controller_run(tmp_path, monkeypatch)
     assert accepted(outcomes) == 5 and len(outcomes) == 20, outcomes
+    assert all(not outcome.startswith("unexpected:") for outcome in outcomes), outcomes
     assert sorted(a.attempt_id for a in materialize(events(store)).attempts.values()) == [f"a{i}" for i in range(5)]
     assert controller._observe()[0].model_dump() == materialize(events(store)).model_dump()
 
@@ -386,7 +389,9 @@ def test_the_shared_controller_test_detects_an_unguarded_fold(tmp_path: Path, mo
 
     outcomes, controller, store = _shared_controller_run(tmp_path, monkeypatch, Unguarded)
     corrupted = (
-        accepted(outcomes) != 5
+        len(outcomes) != 20
+        or any(outcome.startswith("unexpected:") for outcome in outcomes)
+        or accepted(outcomes) != 5
         or controller._observe()[0].model_dump() != materialize(events(store)).model_dump()
     )
     assert corrupted, "the overlap was not forced: this test cannot tell a guarded fold from an unguarded one"

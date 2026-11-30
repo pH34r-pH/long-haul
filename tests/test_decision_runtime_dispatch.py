@@ -1,15 +1,25 @@
 """Real TLS plus controlled sandbox/runtime doubles; no production authority claim."""
 import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from test_decision_isolation import _sandbox
-from test_mtls_sessions import connect, paired_sessions
+from test_mtls_sessions import connect, contexts, fingerprint, paired_sessions
 
-from long_haul.decisions import DecisionLifecycle, RaiseObjectionCommand
+from long_haul.decisions import (
+    DecisionLifecycle,
+    RaiseObjectionCommand,
+    materialize_decision,
+)
 from long_haul.decisions.engine import DecisionRecord
 from long_haul.decisions.isolated_capture import (
     ContributorProgram,
     capture_isolated_initial,
+)
+from long_haul.decisions.repository_evidence import (
+    RepositoryEvidenceBinding,
+    RepositoryResolutionGrant,
 )
 from long_haul.decisions.runtime_dispatch import (
     DecisionRuntimeDispatcher,
@@ -24,6 +34,7 @@ from long_haul.decisions.transport import (
     TransportDecisionCapture,
 )
 from long_haul.events import EventStore
+from long_haul.mcp.mtls_sessions import SessionIdentity
 from long_haul.models import InferenceProfile, ModelArtifact
 from long_haul.resource_policy_models import canonical_json
 from long_haul.runtime import (
@@ -33,6 +44,7 @@ from long_haul.runtime import (
     RuntimeIdentity,
     ValidationState,
 )
+from long_haul.work.contracts import EvidenceState, WorkDisposition
 
 pytest_plugins = ["test_mtls_sessions"]
 
@@ -57,28 +69,32 @@ class _Adapter:
 
 
 @pytest.fixture
-def governed(certificates, tmp_path, monkeypatch):
+def governed(certificates, tmp_path, monkeypatch, request):
     server, sessions, client_a, client_b = paired_sessions(certificates)
     a, ca = connect(server, client_a)
     b, cb = connect(server, client_b)
     store = EventStore(tmp_path / "events.jsonl")
     profile = InferenceProfile(id="p", artifact=ModelArtifact(foundation="fixture"), runtime_id="fixture",
                                strategy="resident", participating_resources=["cpu"])
-    request = ExecutionRequest(request_id="r", profile=profile, prompt="bounded")
-    record = DecisionRecord(id="d", proposal=execution_proposal("consider execution", request),
+    work_request = ExecutionRequest(request_id="r", profile=profile, prompt="bounded")
+    record = DecisionRecord(id="d", proposal=execution_proposal("consider execution", work_request),
                             participants={"A", "B"}, authority_scopes={"A": {"runtime"}})
     lifecycle = DecisionLifecycle.create(store, record, actor="A", source="trusted-host")
     def contribute(task, _index):
-        assert json.loads(task["proposal"])["request"] == request.model_dump(mode="json")
+        assert json.loads(task["proposal"])["request"] == work_request.model_dump(mode="json")
+        if getattr(request, "param", False) and task["participant"] == "B":
+            return json.dumps({"position": "block", "category": "factual", "rationale": "requires check",
+                               "objection_id": "o", "authority_scope": "runtime", "applicability_scope": "runtime",
+                               "applicability_revision": 1}).encode()
         return b'{"position":"support"}'
     sandbox, _ = _sandbox(monkeypatch, contribute)
     capture_isolated_initial(lifecycle, (ContributorProgram("A", b"a"), ContributorProgram("B", b"b")), sandbox, actor="A")
     adapter = _Adapter()
-    grant = RuntimeDispatchGrant("d", "A", execution_fingerprint(request), runtime_fingerprint(adapter.identity()))
+    grant = RuntimeDispatchGrant("d", "A", execution_fingerprint(work_request), runtime_fingerprint(adapter.identity()))
     resolver = TransportDecisionCapture(sessions, lifecycle, resolution_grant=DecisionResolutionGrant(
         "d", "A", "consent", "runtime-execution:" + grant.request_fingerprint))
     dispatcher = DecisionRuntimeDispatcher(store, sessions, adapter, grant)
-    yield lifecycle, resolver, dispatcher, request, adapter, a, b
+    yield lifecycle, resolver, dispatcher, work_request, adapter, a, b
     for sock in (a, ca, b, cb):
         sock.close()
 
@@ -165,3 +181,44 @@ def test_decision_proposal_binds_full_request_with_exact_json_types(governed):
     proposal["request"]["allow_unknown_runtime"] = 0
     with pytest.raises(ValueError, match="exact runtime request"):
         _validate_proposal(canonical_json(proposal), request)
+
+
+@pytest.mark.parametrize("governed", [True], indirect=True)
+def test_initial_block_survives_replacement_and_resolves_with_evidence(governed, certificates, monkeypatch):
+    lifecycle, resolver, dispatcher, request, adapter, a, b = governed
+    with pytest.raises(ValueError, match="absent from decision history"):
+        resolver.resolve(a)
+    resolver.raise_objection(b, RaiseObjectionCommand(objection_id="o", category="factual", claim="requires check",
+                              scope="runtime", authority_scope="runtime", resolution_predicate_id="verified"))
+    prefix = lifecycle.store.read_replay(strict=True)
+    with pytest.raises(ValueError, match="active objection"):
+        resolver.resolve(a)
+    with pytest.raises(ValueError, match="no execution-eligible resolution"):
+        dispatcher.execute(a, request)
+    assert not adapter.calls
+    sessions = dispatcher._sessions
+    _, replacement_client = contexts(certificates, "next")
+    now = datetime.now(UTC)
+    sessions.activate(SessionIdentity("B", "replacement", "new-embodiment", now + timedelta(minutes=5)),
+                      fingerprint(certificates, "next"), now - timedelta(seconds=1), replaces="b")
+    replacement, peer = connect(sessions._context, replacement_client)
+    try:
+        assert sessions.authenticate(replacement).crew_id == "B"
+        contract = SimpleNamespace(success_predicates=[SimpleNamespace(predicate_id="verified")])
+        binding = RepositoryEvidenceBinding(contract, None, None, None, "result-pin", "packet-pin")
+        grant = RepositoryResolutionGrant("d", "o", "A", "runtime", "verified", binding)
+        evidence = TransportDecisionCapture(sessions, lifecycle, repository_grant=grant)
+        outcome = SimpleNamespace(disposition=WorkDisposition.ACCEPTED,
+                                  evidence=[SimpleNamespace(predicate_id="verified", state=EvidenceState.PASS)])
+        monkeypatch.setattr("long_haul.decisions.repository_evidence.readback_repository_attempt", lambda *a, **k: outcome)
+        evidence.assess_repository_objection(a, 1)
+        resolver.resolve(a)
+        assert dispatcher.execute(a, request).success
+        suffix = lifecycle.store.read_since(prefix.checkpoint)
+        replayed = materialize_decision([*prefix.events, *suffix.events], "d")
+        assert replayed == lifecycle.record
+        assert replayed.resolved_objection_ids == ("o",)
+        assert next(p for p in replayed.initial_positions if p.participant == "B").position.value == "block"
+    finally:
+        replacement.close()
+        peer.close()
