@@ -201,6 +201,47 @@ def test_capture_rechecks_session_inside_append_validation(certificates, tmp_pat
         client_sock.close()
 
 
+@pytest.mark.parametrize("operation", ["final", "raise", "narrow"])
+def test_other_writes_recheck_session_before_commit(certificates, tmp_path, operation):
+    server, client = contexts(certificates, "a")
+    sessions = MutualTLSSessions(server)
+    now = datetime.now(UTC)
+    sessions.activate(SessionIdentity("A", "a", "embodiment", now + timedelta(minutes=5)),
+                      fingerprint(certificates, "a"), now - timedelta(seconds=1))
+    store = EventStore(tmp_path / "events.jsonl")
+    record = DecisionRecord(id="d", proposal="p", participants={"A"}, authority_scopes={"A": {"runtime"}})
+    lifecycle = DecisionLifecycle.create(store, record, actor="A", source="fixture")
+    adapter = TransportDecisionCapture(sessions, lifecycle)
+    server_sock, client_sock = connect(server, client)
+    objection = RaiseObjectionCommand(objection_id="o", category="factual", claim="unverified",
+                                      scope="runtime", authority_scope="runtime", resolution_predicate_id="verified")
+    try:
+        adapter.capture_initial(server_sock, DecisionPosition(participant="A", position=Position.SUPPORT))
+        if operation == "narrow":
+            adapter.raise_objection(server_sock, objection)
+        before = store.events()
+        authenticate = sessions.authenticate
+        calls = []
+        def expiring(connection):
+            calls.append(connection)
+            if len(calls) == 2:
+                raise ValueError("session expired during write")
+            return authenticate(connection)
+        with patch.object(sessions, "authenticate", side_effect=expiring), pytest.raises(ValueError, match="expired during write"):
+            if operation == "final":
+                adapter.capture_final(server_sock, DecisionPosition(participant="A", position=Position.SUPPORT))
+            elif operation == "raise":
+                adapter.raise_objection(server_sock, objection)
+            else:
+                adapter.narrow_own_objection(server_sock, NarrowObjectionCommand(
+                    objection_id="o", expected_revision=1, scope="bounded", reason="clarification", evidence_refs=("evidence:1",)))
+        assert len(calls) == 2
+        assert store.events() == before
+    finally:
+        server_sock.close()
+        client_sock.close()
+
+
 def test_transport_reveal_requires_complete_capture_and_authenticated_participant(certificates, tmp_path):
     server, client_a = contexts(certificates, "a")
     _, client_b = contexts(certificates, "b")
