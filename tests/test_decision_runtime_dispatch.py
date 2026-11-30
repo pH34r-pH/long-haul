@@ -44,6 +44,7 @@ from long_haul.decisions.transport import (
     DecisionResolutionGrant,
     TransportDecisionCapture,
 )
+from long_haul.ephemeral import ResourceLease
 from long_haul.events import EventStore
 from long_haul.mcp.mtls_sessions import SessionIdentity
 from long_haul.models import (
@@ -51,6 +52,8 @@ from long_haul.models import (
     ExecutionPlan,
     InferenceProfile,
     ModelArtifact,
+    Resource,
+    Vessel,
 )
 from long_haul.resource_policy_models import canonical_json
 from long_haul.runtime import (
@@ -60,8 +63,8 @@ from long_haul.runtime import (
     RuntimeIdentity,
     ValidationState,
 )
-from long_haul.scheduler import CandidateResult
-from long_haul.scheduler.dispatch import dispatch_selected
+from long_haul.scheduler import CandidateResult, MissionRequirements, Scheduler
+from long_haul.scheduler.dispatch import PlanAdmission, dispatch_selected
 from long_haul.work.contracts import EvidenceState, WorkDisposition
 from long_haul.work.repository_evaluator import RepositoryEvaluationRunner
 
@@ -87,6 +90,13 @@ class _Adapter:
         return ExecutionResult(request_id=request.request_id, runtime=self.identity(), success=True, output="ok")
 
 
+def _selection(request, adapter, crew=()):
+    vessel = Vessel(id="v", name="v", class_name="station", resources=[Resource(id="cpu", kind="cpu")])
+    scheduler = Scheduler([vessel], validations=[adapter.validate(request.profile)], current_runtimes=[adapter.identity()])
+    mission = MissionRequirements(id="m", allow_modes={ExecutionMode.LOCAL}, crew=crew)
+    return scheduler, mission, scheduler.select(mission, [request.profile]), vessel
+
+
 @pytest.fixture
 def governed(certificates, tmp_path, monkeypatch, request):
     server, sessions, client_a, client_b = paired_sessions(certificates)
@@ -96,8 +106,9 @@ def governed(certificates, tmp_path, monkeypatch, request):
     profile = InferenceProfile(id="p", artifact=ModelArtifact(foundation="fixture"), runtime_id="fixture",
                                strategy="resident", participating_resources=["cpu"])
     work_request = ExecutionRequest(request_id="r", profile=profile, prompt="bounded")
-    plan = (ExecutionPlan(plan_id="plan", mode=ExecutionMode.LOCAL, crew=["A", "B"], resources=["cpu"],
-                          inference_profile_id="p") if getattr(request, "param", None) == "plan" else None)
+    adapter = _Adapter()
+    plan = (_selection(work_request, adapter, ("A", "B"))[2].plan
+            if getattr(request, "param", None) == "plan" else None)
     record = DecisionRecord(id="d", proposal=execution_proposal("consider execution", work_request, plan=plan),
                             participants={"A", "B"}, authority_scopes={"A": {"runtime"}})
     lifecycle = DecisionLifecycle.create(store, record, actor="A", source="trusted-host")
@@ -110,7 +121,6 @@ def governed(certificates, tmp_path, monkeypatch, request):
         return b'{"position":"support"}'
     sandbox, _ = _sandbox(monkeypatch, contribute)
     capture_isolated_initial(lifecycle, (ContributorProgram("A", b"a"), ContributorProgram("B", b"b")), sandbox, actor="A")
-    adapter = _Adapter()
     grant = RuntimeDispatchGrant("d", "A", execution_fingerprint(work_request), runtime_fingerprint(adapter.identity()),
                                  plan_fingerprint(plan) if plan else None)
     resolver = TransportDecisionCapture(sessions, lifecycle, resolution_grant=DecisionResolutionGrant(
@@ -209,59 +219,83 @@ def test_decision_proposal_binds_full_request_with_exact_json_types(governed):
 def test_selected_crew_plan_requires_exact_decision_and_executes_once(governed):
     lifecycle, resolver, dispatcher, request, adapter, a, _b = governed
     plan = ExecutionPlan.model_validate(json.loads(lifecycle.record.proposal)["plan"])
-    candidate = CandidateResult(plan=plan, eligible=True, reasons=[])
+    scheduler, mission, candidate, _vessel = _selection(request, adapter, ("A", "B"))
+    assert candidate.plan == plan
+    kwargs = {"admission": PlanAdmission(scheduler, mission, request.profile)}
     with pytest.raises(ValueError, match="requires its exact"):
-        dispatch_selected(candidate, adapter, request, admitted_profile=request.profile)
+        dispatch_selected(candidate, adapter, request, **kwargs)
     with pytest.raises(ValueError, match="selected-plan dispatch seam"):
         dispatcher.execute(a, request)
     with pytest.raises(ValueError, match="no execution-eligible resolution"):
-        dispatch_selected(candidate, adapter, request, admitted_profile=request.profile, governed=dispatcher, connection=a)
+        dispatch_selected(candidate, adapter, request, **kwargs, governed=dispatcher, connection=a)
+    stripped = CandidateResult(plan=plan.model_copy(update={"crew": []}), eligible=True, reasons=[])
+    with pytest.raises(ValueError, match="scheduler admission"):
+        dispatch_selected(stripped, adapter, request, **kwargs)
     resolver.resolve(a)
     changed = CandidateResult(plan=plan.model_copy(update={"plan_id": "other"}), eligible=True, reasons=[])
     with pytest.raises(ValueError, match="requires its exact"):
-        dispatch_selected(changed, adapter, request, admitted_profile=request.profile, governed=dispatcher, connection=a)
+        dispatch_selected(changed, adapter, request, **kwargs, governed=dispatcher, connection=a)
     assert not adapter.calls
-    assert dispatch_selected(candidate, adapter, request, admitted_profile=request.profile, governed=dispatcher, connection=a).success
+    assert dispatch_selected(candidate, adapter, request, **kwargs, governed=dispatcher, connection=a).success
     with pytest.raises(ValueError, match="already dispatched"):
-        dispatch_selected(candidate, adapter, request, admitted_profile=request.profile, governed=dispatcher, connection=a)
+        dispatch_selected(candidate, adapter, request, **kwargs, governed=dispatcher, connection=a)
 
 
 def test_selected_noncrew_plan_is_explicit_and_rejects_mismatches(governed):
     _lifecycle, _resolver, dispatcher, request, adapter, a, _b = governed
-    plan = ExecutionPlan(plan_id="deterministic", mode=ExecutionMode.LOCAL, resources=["cpu"], inference_profile_id="p")
-    candidate = CandidateResult(plan=plan, eligible=True, reasons=[])
+    scheduler, mission, candidate, _vessel = _selection(request, adapter)
+    plan = candidate.plan
+    kwargs = {"admission": PlanAdmission(scheduler, mission, request.profile)}
     with pytest.raises(ValueError, match="non-crew plan"):
-        dispatch_selected(candidate, adapter, request, admitted_profile=request.profile, governed=dispatcher, connection=a)
+        dispatch_selected(candidate, adapter, request, **kwargs, governed=dispatcher, connection=a)
     with pytest.raises(ValueError, match="ineligible"):
-        dispatch_selected(CandidateResult(plan=plan, eligible=False, reasons=[]), adapter, request, admitted_profile=request.profile)
+        dispatch_selected(CandidateResult(plan=plan, eligible=False, reasons=[]), adapter, request, **kwargs)
     substituted = request.model_copy(update={"profile": request.profile.model_copy(update={"options": {"other": True}})})
     with pytest.raises(ValueError, match="does not match"):
-        dispatch_selected(candidate, adapter, substituted, admitted_profile=request.profile)
-    assert dispatch_selected(candidate, adapter, request, admitted_profile=request.profile).success
+        dispatch_selected(candidate, adapter, substituted, **kwargs)
+    denied = MissionRequirements(id="m", allow_modes={ExecutionMode.LOCAL}, safety_ok=False)
+    with pytest.raises(ValueError, match="scheduler admission"):
+        dispatch_selected(candidate, adapter, request, admission=PlanAdmission(scheduler, denied, request.profile))
+    assert dispatch_selected(candidate, adapter, request, **kwargs).success
+
+
+def test_selected_plan_is_rechecked_against_current_runtime_and_lease(governed, monkeypatch):
+    _lifecycle, _resolver, _dispatcher, request, adapter, _a, _b = governed
+    now = datetime.now(UTC)
+    lease = ResourceLease(id="l", acquired_at=now - timedelta(minutes=3), expires_at=now - timedelta(minutes=1))
+    vessel = Vessel(id="v", name="v", class_name="station", lifecycle="ephemeral", lease=lease,
+                    resources=[Resource(id="cpu", kind="cpu")])
+    scheduler = Scheduler([vessel], validations=[adapter.validate(request.profile)], current_runtimes=[adapter.identity()],
+                          now=now - timedelta(minutes=2))
+    mission = MissionRequirements(id="m", allow_modes={ExecutionMode.LOCAL})
+    candidate = scheduler.select(mission, [request.profile])
+    with pytest.raises(ValueError, match="scheduler admission"):
+        dispatch_selected(candidate, adapter, request, admission=PlanAdmission(scheduler, mission, request.profile))
+    scheduler, mission, candidate, _vessel = _selection(request, adapter)
+    monkeypatch.setattr(adapter, "identity", lambda: RuntimeIdentity(runtime_id="fixture", version="changed"))
+    with pytest.raises(ValueError, match="scheduler admission"):
+        dispatch_selected(candidate, adapter, request, admission=PlanAdmission(scheduler, mission, request.profile))
+    assert not adapter.calls
 
 
 @pytest.mark.parametrize("governed", ["plan"], indirect=True)
-def test_reference_runner_routes_crew_plan_through_decision_gate(governed, tmp_path, monkeypatch):
+def test_reference_runner_routes_crew_plan_through_decision_gate(governed, tmp_path):
     from long_haul import reference
 
     lifecycle, resolver, dispatcher, request, adapter, a, _b = governed
     plan = ExecutionPlan.model_validate(json.loads(lifecycle.record.proposal)["plan"])
-    candidate = CandidateResult(plan=plan, eligible=True, reasons=[])
-    class FixtureScheduler:
-        def __init__(self, *_args, **_kwargs):
-            pass
-        def select(self, *_args):
-            return candidate
-    monkeypatch.setattr(reference, "Scheduler", FixtureScheduler)
+    _scheduler, mission, candidate, vessel = _selection(request, adapter, ("A", "B"))
+    assert candidate.plan == plan
     options = reference._Options("unused", "unused", str(tmp_path / "reference"), 10, "v", "v", None)
     runner = reference._ReferenceRun(options)
     runner.adapter, runner.profile = adapter, request.profile
+    runner.vessel, runner.validation = vessel, adapter.validate(request.profile)
     store = SimpleNamespace(query=lambda _profile: [])
     with pytest.raises(ValueError, match="requires its exact"):
-        runner.scheduled(store, request=request)
+        runner.scheduled(store, request=request, mission=mission)
     assert not adapter.calls
     resolver.resolve(a)
-    assert runner.scheduled(store, request=request, governed=dispatcher, connection=a)
+    assert runner.scheduled(store, request=request, governed=dispatcher, connection=a, mission=mission)
     assert len(adapter.calls) == 1
 
 

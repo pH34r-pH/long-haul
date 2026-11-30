@@ -15,7 +15,7 @@ from .events import Event, EventStore, materialize
 from .models import ExecutionMode, InferenceProfile, ModelArtifact, ResourceKind
 from .runtime import ExecutionRequest, ValidationDepth, ValidationState
 from .scheduler import MissionRequirements, Scheduler
-from .scheduler.dispatch import dispatch_selected
+from .scheduler.dispatch import PlanAdmission, dispatch_selected
 from .validation import LayerState, ReferenceReport
 
 
@@ -164,17 +164,16 @@ class _ReferenceRun:
         return store
 
     def scheduled(self, store: BenchmarkStore, *, request: ExecutionRequest | None = None,
-                  governed: DecisionRuntimeDispatcher | None = None, connection: ssl.SSLSocket | None = None) -> bool:
+                  governed: DecisionRuntimeDispatcher | None = None, connection: ssl.SSLSocket | None = None,
+                  mission: MissionRequirements | None = None) -> bool:
         scheduler = Scheduler(
             [self.vessel],
             benchmarks=store.query(self.profile.id),
             validations=[self.validation],
             current_runtimes=[self.adapter.identity()],
         )
-        selected = scheduler.select(
-            MissionRequirements(id="reference", allow_modes={ExecutionMode.LOCAL}),
-            [self.profile],
-        )
+        mission = mission or MissionRequirements(id="reference", allow_modes={ExecutionMode.LOCAL})
+        selected = scheduler.select(mission, [self.profile])
         self.report.artifact["selected_plan"] = selected.plan.model_dump()
         self.report.record(7, LayerState.PASS, "scheduler selected validated LOCAL resident plan")
         if request is None:
@@ -190,7 +189,8 @@ class _ReferenceRun:
             self.events.append(Event(event_type="request", source="reference", payload={"request_id": request.request_id, "state": "started"}))
         self.report.record(8, LayerState.UNKNOWN, "scheduled execution is in progress")
         self.checkpoint()
-        result = dispatch_selected(selected, self.adapter, request, admitted_profile=self.profile,
+        admission = PlanAdmission(scheduler, mission, self.profile)
+        result = dispatch_selected(selected, self.adapter, request, admission=admission,
                                    governed=governed, connection=connection)
         if not result.success:
             self.report.set_layer(8, _failure_state(result), result.error_detail or "scheduled execution failed")

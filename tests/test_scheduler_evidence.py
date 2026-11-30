@@ -26,6 +26,25 @@ def fixture():
     return profile, runtime, validation, mission, observation, vessel
 
 
+def test_scheduler_binds_explicit_crew_without_changing_evidence_selection():
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    scheduler = Scheduler([vessel], benchmarks=[observation], validations=[validation], current_runtimes=[runtime])
+    crew_mission = MissionRequirements(id=mission.id, workload=mission.workload,
+                                       evidence_not_before=mission.evidence_not_before, crew=("A", "B"))
+    selected = scheduler.select(crew_mission, [profile])
+    assert selected.plan.crew == ["A", "B"]
+    assert selected.evidence == observation
+    stripped = selected.plan.model_copy(update={"crew": []})
+    assert not scheduler.evaluate(crew_mission, stripped, profile).eligible
+    assert scheduler.select(mission, [profile]).plan.crew == []
+
+
+@pytest.mark.parametrize("crew", [("A", "A"), ("A", " "), tuple(str(n) for n in range(33))])
+def test_invalid_mission_crew_is_rejected(crew):
+    with pytest.raises(ValueError, match="crew"):
+        MissionRequirements(id="m", crew=crew)
+
+
 def evaluate(observations=None, *, update_profile=None, update_runtime=None, update_mission=None, update_validation=None):
     profile, runtime, validation, mission, observation, vessel = fixture()
     if update_profile:
