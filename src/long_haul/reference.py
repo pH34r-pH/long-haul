@@ -3,16 +3,19 @@ from __future__ import annotations
 
 import os
 import platform
+import ssl
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from .adapters.llama_cpp import LlamaCppAdapter
 from .benchmarks import BenchmarkObservation, BenchmarkStore, Workload
+from .decisions.runtime_dispatch import DecisionRuntimeDispatcher
 from .events import Event, EventStore, materialize
 from .models import ExecutionMode, InferenceProfile, ModelArtifact, ResourceKind
 from .runtime import ExecutionRequest, ValidationDepth, ValidationState
 from .scheduler import MissionRequirements, Scheduler
+from .scheduler.dispatch import dispatch_selected
 from .validation import LayerState, ReferenceReport
 
 
@@ -160,7 +163,8 @@ class _ReferenceRun:
         self.report.record(6, LayerState.PASS, "measured benchmark persisted and queried")
         return store
 
-    def scheduled(self, store: BenchmarkStore) -> bool:
+    def scheduled(self, store: BenchmarkStore, *, request: ExecutionRequest | None = None,
+                  governed: DecisionRuntimeDispatcher | None = None, connection: ssl.SSLSocket | None = None) -> bool:
         scheduler = Scheduler(
             [self.vessel],
             benchmarks=store.query(self.profile.id),
@@ -173,18 +177,21 @@ class _ReferenceRun:
         )
         self.report.artifact["selected_plan"] = selected.plan.model_dump()
         self.report.record(7, LayerState.PASS, "scheduler selected validated LOCAL resident plan")
-        request = ExecutionRequest(
-            request_id=str(uuid4()),
-            profile=self.profile,
-            prompt="Say hello.",
-            max_tokens=8,
-            timeout_seconds=self.options.timeout_seconds,
-        )
+        if request is None:
+            request = ExecutionRequest(
+                request_id=str(uuid4()),
+                profile=self.profile,
+                prompt="Say hello.",
+                max_tokens=8,
+                timeout_seconds=self.options.timeout_seconds,
+            )
         self.events.append(Event(event_type="decision", source="scheduler", payload={"plan_id": selected.plan.plan_id}))
-        self.events.append(Event(event_type="request", source="reference", payload={"request_id": request.request_id, "state": "started"}))
+        if not selected.plan.crew:
+            self.events.append(Event(event_type="request", source="reference", payload={"request_id": request.request_id, "state": "started"}))
         self.report.record(8, LayerState.UNKNOWN, "scheduled execution is in progress")
         self.checkpoint()
-        result = self.adapter.execute(request)
+        result = dispatch_selected(selected, self.adapter, request, admitted_profile=self.profile,
+                                   governed=governed, connection=connection)
         if not result.success:
             self.report.set_layer(8, _failure_state(result), result.error_detail or "scheduled execution failed")
             self.report.artifact["execution_result"] = result.model_dump(mode="json")

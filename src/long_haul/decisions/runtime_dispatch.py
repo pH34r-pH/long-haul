@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from ..events.store import Event, EventStore
 from ..mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
+from ..models import ExecutionPlan
 from ..resource_policy_models import canonical_json
 from ..runtime import (
     ExecutionRequest,
@@ -34,6 +35,7 @@ class RuntimeDispatchGrant:
     resolver_crew_id: str
     request_fingerprint: str
     runtime_fingerprint: str
+    plan_fingerprint: str | None = None
 
 
 def execution_fingerprint(request: ExecutionRequest) -> str:
@@ -44,7 +46,11 @@ def runtime_fingerprint(runtime: RuntimeIdentity) -> str:
     return content_digest(canonical_json(runtime.model_dump(mode="json")).encode())
 
 
-def execution_proposal(task: str, request: ExecutionRequest) -> str:
+def plan_fingerprint(plan: ExecutionPlan) -> str:
+    return content_digest(canonical_json(plan.model_dump(mode="json")).encode())
+
+
+def execution_proposal(task: str, request: ExecutionRequest, *, plan: ExecutionPlan | None = None) -> str:
     """Freeze the complete request into the participant-visible decision task.
 
     The trusted host must admit the request for disclosure to contributors and
@@ -52,19 +58,30 @@ def execution_proposal(task: str, request: ExecutionRequest) -> str:
     """
     if not task.strip():
         raise ValueError("execution proposal needs a nonempty task")
-    return canonical_json({"schema": "runtime-decision-v1", "task": task,
-                           "request": request.model_dump(mode="json")})
+    data = {"schema": "runtime-decision-v1", "task": task, "request": request.model_dump(mode="json")}
+    if plan is not None:
+        data.update(schema="runtime-plan-decision-v1", plan=plan.model_dump(mode="json"))
+    return canonical_json(data)
 
 
-def _validate_proposal(proposal: str, request: ExecutionRequest) -> None:
+def _validate_proposal(proposal: str, request: ExecutionRequest, expected_plan: str | None = None) -> ExecutionPlan | None:
     try:
         data = json.loads(proposal)
-        if (not isinstance(data, dict) or set(data) != {"schema", "task", "request"}
-                or data["schema"] != "runtime-decision-v1" or not isinstance(data["task"], str)
+        keys = {"schema", "task", "request"} | ({"plan"} if expected_plan is not None else set())
+        schema = "runtime-plan-decision-v1" if expected_plan is not None else "runtime-decision-v1"
+        if (not isinstance(data, dict) or set(data) != keys
+                or data["schema"] != schema or not isinstance(data["task"], str)
                 or not data["task"].strip()
                 or canonical_json(data["request"]) != canonical_json(request.model_dump(mode="json"))
                 or canonical_json(data) != proposal):
             raise ValueError("proposal mismatch")
+        if expected_plan is not None:
+            plan = ExecutionPlan.model_validate(data["plan"])
+            if (canonical_json(plan.model_dump(mode="json")) != canonical_json(data["plan"])
+                    or plan_fingerprint(plan) != expected_plan):
+                raise ValueError("plan mismatch")
+            return plan
+        return None
     except (ValueError, TypeError, RecursionError) as exc:
         raise ValueError("decision proposal does not bind the exact runtime request") from exc
 
@@ -72,7 +89,10 @@ def _validate_proposal(proposal: str, request: ExecutionRequest) -> None:
 def _validate_history(history: list[Event], grant: RuntimeDispatchGrant, identity: SessionIdentity,
                       request: ExecutionRequest) -> None:
     record = materialize_decision(history, grant.decision_id)
-    _validate_proposal(record.proposal, request)
+    plan = _validate_proposal(record.proposal, request, grant.plan_fingerprint)
+    if plan is not None and (not plan.crew or len(set(plan.crew)) != len(plan.crew)
+                             or set(plan.crew) != record.participants):
+        raise ValueError("decision participants do not match the admitted plan crew")
     if record.resolution not in ("consensus", "consent", "scoped_authority"):
         raise ValueError("decision has no execution-eligible resolution")
     if record.action != "runtime-execution:" + grant.request_fingerprint:
@@ -112,6 +132,17 @@ class DecisionRuntimeDispatcher:
         self._store, self._sessions, self._adapter, self._grant = store, sessions, adapter, grant
 
     def execute(self, connection: ssl.SSLSocket, request: ExecutionRequest) -> ExecutionResult:
+        if self._grant.plan_fingerprint is not None:
+            raise ValueError("plan-bound grant requires the selected-plan dispatch seam")
+        return self._execute(connection, request)
+
+    def _execute_selected(self, connection: ssl.SSLSocket, request: ExecutionRequest,
+                          plan: ExecutionPlan) -> ExecutionResult:
+        if self._grant.plan_fingerprint is None or plan_fingerprint(plan) != self._grant.plan_fingerprint:
+            raise ValueError("selected plan differs from the runtime grant")
+        return self._execute(connection, request)
+
+    def _execute(self, connection: ssl.SSLSocket, request: ExecutionRequest) -> ExecutionResult:
         snapshot = ExecutionRequest.model_validate(request.model_dump(mode="json"))
         grant = self._grant
         if (snapshot.allow_unknown_runtime or execution_fingerprint(snapshot) != grant.request_fingerprint
