@@ -11,10 +11,32 @@ from long_haul.decisions import (
     ObjectionLifecycle,
     ObjectionTransition,
     RaiseObjectionCommand,
+    materialize_decision,
     replay_decisions,
 )
 from long_haul.events import Event, EventStore
 from long_haul.models import DecisionPosition, Position
+
+
+def test_scoped_authority_cannot_be_claimed_by_a_different_actor(tmp_path):
+    store = EventStore(tmp_path / "events.jsonl")
+    record = DecisionRecord(id="scoped", proposal="test", participants={"ENG", "NAV"},
+                            authority_scope="release", authority_scopes={"ENG": {"release"}})
+    lifecycle = DecisionLifecycle.create(store, record, actor="ENG", source="fixture")
+    for participant in ("ENG", "NAV"):
+        lifecycle.capture_initial(DecisionPosition(participant=participant, position=Position.SUPPORT),
+                                  actor=participant, source="fixture")
+    before = store.events()
+    with pytest.raises(ValueError, match="actor must match"):
+        lifecycle.resolve("scoped_authority", "proceed", actor="NAV", source="fixture", authority_holder="ENG")
+    assert store.events() == before
+    transition = {"schema_version": 1, "operation": "resolved", "decision_id": "scoped", "record": None,
+                  "position": None, "resolution": "scoped_authority", "action": "proceed", "authority_holder": "ENG"}
+    forged = Event(event_type="decision_lifecycle", actor="NAV", source="fixture", payload=transition)
+    with pytest.raises(ValueError, match="actor must match"):
+        materialize_decision([*before, forged], "scoped")
+    assert lifecycle.resolve("scoped_authority", "proceed", actor="ENG", source="fixture",
+                             authority_holder="ENG").resolution == "scoped_authority"
 
 
 def test_legacy_snapshot_cannot_claim_objection_dispositions():

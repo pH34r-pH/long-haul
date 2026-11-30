@@ -132,6 +132,8 @@ def _advance_decision(
         raise ValueError("decision event follows its terminal resolution")
     if transition.operation in ("initial_captured", "final_captured"):
         return _capture_position(record, event, transition, engine)
+    if transition.resolution == "scoped_authority" and transition.authority_holder != event.actor:
+        raise ValueError("scoped authority resolution actor must match its authority holder")
     return _resolve_decision(record, transition, history, engine)
 
 
