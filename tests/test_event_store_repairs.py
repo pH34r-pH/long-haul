@@ -5,6 +5,7 @@ Each test names the failure it kills.  Complexity is asserted by counting the re
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import random
@@ -24,6 +25,7 @@ from long_haul.events import (
     FileAnchorSink,
     MalformedPayload,
     ReplayError,
+    ReplayResult,
     StaleCheckpoint,
     materialize,
     unapplicable_reason,
@@ -579,6 +581,42 @@ def test_a_warm_store_still_fails_closed_on_a_torn_tail_that_another_writer_left
     assert numbers(store) == [1, 2, 5]
 
 
+def test_a_warm_store_refuses_after_another_writers_records_when_the_last_of_them_is_torn(tmp_path: Path) -> None:
+    path = tmp_path / "log.jsonl"
+    warm = EventStore(path)
+    warm.append(obs(1))
+    other = EventStore(path)  # a second process commits two more records and dies while writing a third
+    other.append(obs(2))
+    other.append(obs(3))
+    with path.open("ab") as handle:
+        handle.write(obs(4).model_dump_json().encode()[:40])
+    before = path.read_bytes()
+    with pytest.raises(ReplayError):
+        warm.append(obs(5))
+    assert path.read_bytes() == before, "the warm path must not skip over a torn fragment it can see"
+    assert warm.recover_torn_tail() is not None
+    warm.append(obs(6))
+    assert numbers(warm) == [1, 2, 3, 6]
+
+
+def test_the_stored_record_is_a_snapshot_not_an_alias_of_the_callers_event(tmp_path: Path) -> None:
+    store = EventStore(tmp_path / "log.jsonl")
+    event = Event(event_type="observation", payload={"n": 1, "nested": {"k": [1]}})
+    stored = store.append(event)
+    event.payload["nested"]["k"].append(2)  # the caller keeps using its own object
+    assert stored.payload == {"n": 1, "nested": {"k": [1]}}
+    assert store.events()[0].payload == {"n": 1, "nested": {"k": [1]}}
+
+
+def test_the_cached_head_cannot_be_mutated_in_place(tmp_path: Path) -> None:
+    store = EventStore(tmp_path / "log.jsonl")
+    store.append(obs(1))
+    head = store._head
+    assert head is not None
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        head.size = 0  # type: ignore[misc]
+
+
 def test_appending_to_an_existing_empty_or_blank_file_starts_a_chain(tmp_path: Path) -> None:
     for content in (b"", b"\n", b"\n\n  \n"):
         path = tmp_path / f"blank-{len(content)}.jsonl"
@@ -586,6 +624,8 @@ def test_appending_to_an_existing_empty_or_blank_file_starts_a_chain(tmp_path: P
         store = EventStore(path)
         first = store.append(obs(1))
         assert first.seq == 1
+        if not content:
+            assert path.read_bytes().startswith(b"{"), "an empty file gets no leading blank line"
         store.append(obs(2))
         assert store.read_replay(strict=True).checkpoint.seq == 2 and numbers(store) == [1, 2]
         assert store.append_if(obs(3), store.checkpoint()).seq == 3
@@ -631,20 +671,30 @@ def test_read_since_is_strict_by_default_and_reports_what_it_found_when_asked(tm
     assert lenient.checkpoint.seq == 3, "the chain covers the quarantined record"
 
 
-def test_read_since_a_checkpoint_without_a_locator_filters_the_full_scan_by_sequence(tmp_path: Path) -> None:
+def _log_with_a_quarantined_record(tmp_path: Path) -> tuple[EventStore, ChainCheckpoint, ReplayResult]:
+    """Records 1-3, an unapplicable record 4 (quarantined, but part of the chain), and record 5."""
     path = tmp_path / "log.jsonl"
     store = EventStore(path)
     for n in (1, 2, 3):
         store.append(obs(n))
     at_three = store.checkpoint()
-    _chained_poison(path, at_three)  # seq 4 is quarantined
+    _chained_poison(path, at_three)
     store.append(obs(5))
-    full = store.read_replay(strict=False)
+    return store, at_three, store.read_replay(strict=False)
+
+
+def _without_a_locator(log_id: str, seq: int, head_hash: str) -> ChainCheckpoint:
+    """A checkpoint as an external sink would hand it over: no byte offset."""
+    return ChainCheckpoint(log_id=log_id, seq=seq, head_hash=head_hash, event_count=seq)
+
+
+def test_read_since_a_checkpoint_without_a_locator_filters_the_full_scan_by_sequence(tmp_path: Path) -> None:
+    store, at_three, full = _log_with_a_quarantined_record(tmp_path)
     assert [e.seq for e in full.events] == [1, 2, 3, 5] and [q.parsed["seq"] for q in full.quarantined] == [4]
     hashes = {e.seq: e.event_hash for e in full.events}
 
-    def anchor(seq: int) -> ChainCheckpoint:  # as an external sink would hand it over: no offset
-        return ChainCheckpoint(log_id=at_three.log_id, seq=seq, head_hash=hashes[seq], event_count=seq)
+    def anchor(seq: int) -> ChainCheckpoint:
+        return _without_a_locator(at_three.log_id, seq, hashes[seq])
 
     after_two = store.read_since(anchor(2), strict=False)
     assert [e.seq for e in after_two.events] == [3, 5]
@@ -656,6 +706,13 @@ def test_read_since_a_checkpoint_without_a_locator_filters_the_full_scan_by_sequ
     assert after_five.events == [] and after_five.quarantined == [] and after_five.diagnostics == []
     with pytest.raises(ReplayError, match="unapplicable payload"):
         store.read_since(anchor(2))  # strict by default
+
+
+def test_a_checkpoint_may_sit_on_a_quarantined_record_which_is_then_not_reported_again(tmp_path: Path) -> None:
+    store, at_three, full = _log_with_a_quarantined_record(tmp_path)
+    on_the_quarantined_one = _without_a_locator(at_three.log_id, 4, full.quarantined[0].parsed["event_hash"])
+    after_four = store.read_since(on_the_quarantined_one, strict=False)
+    assert [e.seq for e in after_four.events] == [5] and after_four.quarantined == [] and after_four.diagnostics == []
 
 
 def test_a_conflict_names_both_heads_in_its_message(tmp_path: Path) -> None:

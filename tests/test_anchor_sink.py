@@ -88,6 +88,12 @@ def test_the_mac_authenticates_exactly_the_documented_bytes(tmp_path: Path) -> N
     assert json.loads((tmp_path / "head.json").read_text())["mac"] == KNOWN_MAC
 
 
+def test_the_authenticated_bytes_are_ascii_and_a_non_finite_number_cannot_be_authenticated() -> None:
+    assert anchors_module._canonical({"seq": 1, "log_id": "é"}) == b'{"log_id":"\\u00e9","seq":1}'
+    with pytest.raises(ValueError):
+        anchors_module._canonical({"x": float("nan")})
+
+
 def test_a_keyed_sink_refuses_every_way_the_tag_can_be_wrong(tmp_path: Path) -> None:
     path = tmp_path / "head.json"
     FileAnchorSink(path, key=KEY).record(checkpoint())
@@ -136,22 +142,17 @@ def test_the_temporary_file_is_synced_before_it_is_published_and_the_directory_a
 def test_the_directory_handle_is_closed_even_when_the_sync_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[int] = []
     closed: list[int] = []
-    real_open, real_close, real_fsync = os.open, os.close, os.fsync
+    real_open, real_close = os.open, os.close
     monkeypatch.setattr(os, "open", lambda *a, **k: opened.append(real_open(*a, **k)) or opened[-1])
     monkeypatch.setattr(os, "close", lambda fd: (closed.append(fd), real_close(fd))[1])
-    calls = {"n": 0}
 
     def fsync(fd: int) -> None:
-        calls["n"] += 1
-        if calls["n"] == 2:  # the directory sync
-            raise OSError("injected")
-        real_fsync(fd)
+        raise OSError("injected")  # the directory sync is the only fsync of this call
 
     monkeypatch.setattr(os, "fsync", fsync)
     with pytest.raises(OSError, match="injected"):
         anchors_module._fsync_directory(tmp_path)
-    calls["n"] = 1
-    assert opened and closed == opened[-1:], "the directory handle must not leak"
+    assert len(opened) == 1 and closed == opened, "the directory handle is opened once and must not leak"
 
 
 def test_a_failed_publish_leaves_no_temporary_file_and_propagates_the_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
