@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from long_haul.decisions import DecisionLifecycle, DecisionRecord
+from long_haul.decisions import DecisionLifecycle, DecisionRecord, RaiseObjectionCommand
 from long_haul.decisions.transport import TransportDecisionCapture
 from long_haul.events import EventStore
 from long_haul.mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
@@ -178,7 +178,8 @@ def test_transport_reveal_requires_complete_capture_and_authenticated_participan
         sessions.activate(SessionIdentity(crew, session, "embodiment", now + timedelta(minutes=5)),
                           fingerprint(certificates, cert), now - timedelta(seconds=1))
     store = EventStore(tmp_path / "events.jsonl")
-    lifecycle = DecisionLifecycle.create(store, DecisionRecord(id="d", proposal="p", participants={"A", "B"}),
+    lifecycle = DecisionLifecycle.create(store, DecisionRecord(id="d", proposal="p", participants={"A", "B"},
+                                                                authority_scopes={"A": {"runtime"}}),
                                          actor="A", source="trusted-fixture")
     adapter = TransportDecisionCapture(sessions, lifecycle)
     connections = [connect(server, peer) for peer in (client_a, client_b, client_other)]
@@ -193,10 +194,19 @@ def test_transport_reveal_requires_complete_capture_and_authenticated_participan
             adapter.capture_final(a, DecisionPosition(participant="B", position=Position.SUPPORT))
         adapter.capture_initial(b, DecisionPosition(participant="B", position=Position.CONSENT))
         assert {position.participant for position in adapter.reveal_initial(a)} == {"A", "B"}
+        objection = RaiseObjectionCommand(objection_id="objection", category="factual", claim="unverified",
+                                          scope="runtime", authority_scope="runtime", resolution_predicate_id="verified")
+        with pytest.raises(ValueError, match="not a decision participant"):
+            adapter.raise_objection(other, objection)
+        assert adapter.raise_objection(b, objection) is None
+        assert store.events()[-1].actor == "B"
+        assert store.events()[-1].source == "mtls-session:b"
         assert adapter.capture_final(b, DecisionPosition(participant="B", position=Position.SUPPORT)) is None
         sessions.revoke("b")
         with pytest.raises(ValueError, match="revoked"):
             adapter.reveal_initial(b)
+        with pytest.raises(ValueError, match="revoked"):
+            adapter.raise_objection(b, objection)
     finally:
         for pair in connections:
             for sock in pair:

@@ -9,6 +9,7 @@ from ..mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
 from ..models import DecisionPosition
 from .engine import DecisionEngine
 from .lifecycle import DecisionLifecycle
+from .objections import ObjectionLifecycle, RaiseObjectionCommand
 
 
 class TransportDecisionCapture:
@@ -44,3 +45,14 @@ class TransportDecisionCapture:
             return DecisionEngine().reveal_initial_positions(record)
 
         return self._sessions.run_authenticated(connection, reveal)
+
+    def raise_objection(self, connection: ssl.SSLSocket, command: RaiseObjectionCommand) -> None:
+        def raise_for_session(identity: SessionIdentity) -> None:
+            record = self._lifecycle.record
+            if identity.crew_id not in record.participants:
+                raise ValueError("authenticated session is not a decision participant")
+            ObjectionLifecycle(self._lifecycle.store, record).raise_objection(
+                command, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}"
+            )
+
+        self._sessions.run_authenticated(connection, raise_for_session)
