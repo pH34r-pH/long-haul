@@ -6,11 +6,12 @@ This does not authorize consequential dispatch or establish durable identity.
 import ssl
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from ..mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
 from ..models import DecisionPosition
 from .engine import DecisionEngine, Resolution
-from .lifecycle import DecisionLifecycle, DecisionLifecycleEvent
+from .lifecycle import DecisionLifecycle, DecisionLifecycleEvent, RevealException
 from .objections import (
     NarrowObjectionCommand,
     ObjectionLifecycle,
@@ -39,11 +40,13 @@ class DecisionResolutionGrant:
 class TransportDecisionCapture:
     def __init__(self, sessions: MutualTLSSessions, lifecycle: DecisionLifecycle,
                  *, repository_grant: RepositoryResolutionGrant | None = None,
-                 resolution_grant: DecisionResolutionGrant | None = None) -> None:
+                 resolution_grant: DecisionResolutionGrant | None = None,
+                 reveal_grant: RevealException | None = None) -> None:
         self._sessions = sessions
         self._lifecycle = lifecycle
         self._repository_grant = deepcopy(repository_grant)
         self._resolution_grant = deepcopy(resolution_grant)
+        self._reveal_grant = deepcopy(reveal_grant)
 
     def _recheck(self, connection: ssl.SSLSocket, identity: SessionIdentity) -> None:
         if self._sessions.authenticate(connection) != identity:
@@ -92,6 +95,28 @@ class TransportDecisionCapture:
             positions = DecisionEngine().reveal_initial_positions(record)
             self._recheck(connection, identity)
             return positions
+
+        return self._sessions.run_authenticated(connection, reveal)
+
+    def reveal_initial_exception(self, connection: ssl.SSLSocket) -> tuple[DecisionPosition, ...]:
+        """Record one host-granted early disclosure before returning its peer positions."""
+        def reveal(identity: SessionIdentity) -> tuple[DecisionPosition, ...]:
+            grant = self._reveal_grant
+            if (grant is None or grant.recipient != identity.crew_id or grant.session_id != identity.session_id
+                    or grant.embodiment_id != identity.embodiment_id or grant.decision_id != self._lifecycle.decision_id):
+                raise ValueError("no reveal exception grant for authenticated session")
+
+            def recheck() -> None:
+                self._recheck(connection, identity)
+                if not grant.issued_at <= datetime.now(UTC) < grant.expires_at:
+                    raise ValueError("reveal exception is not currently valid")
+
+            recheck()
+            record = self._lifecycle.record_reveal_exception(
+                grant, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}", precommit=recheck)
+            recheck()
+            positions = {position.participant: position for position in record.initial_positions}
+            return tuple(positions[peer] for peer in grant.peers)
 
         return self._sessions.run_authenticated(connection, reveal)
 

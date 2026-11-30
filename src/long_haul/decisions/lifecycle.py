@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..events.store import Event, EventStore
 from ..models import DecisionPosition
@@ -14,15 +15,41 @@ from .isolated_capture import IsolatedPosition, task_input
 from .objections import ObjectionTransition, materialize_objections
 
 
+class RevealException(BaseModel):
+    """Host-granted, single-use early disclosure of specific captured peers."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    exception_id: str = Field(min_length=1, max_length=128)
+    decision_id: str = Field(min_length=1, max_length=128)
+    recipient: str = Field(min_length=1, max_length=128)
+    session_id: str = Field(min_length=1, max_length=128)
+    embodiment_id: str = Field(min_length=1, max_length=128)
+    peers: tuple[str, ...] = Field(min_length=1, max_length=32)
+    reason: str = Field(min_length=1, max_length=512)
+    issued_at: datetime
+    expires_at: datetime
+
+    @model_validator(mode="after")
+    def validate_bound(self) -> RevealException:
+        if (self.issued_at.utcoffset() is None or self.expires_at.utcoffset() is None
+                or not timedelta(0) < self.expires_at - self.issued_at <= timedelta(minutes=5)):
+            raise ValueError("reveal exception requires a timezone-aware lifetime of at most five minutes")
+        if (len(set(self.peers)) != len(self.peers) or self.recipient in self.peers
+                or not self.reason.strip() or any(not peer.strip() for peer in self.peers)):
+            raise ValueError("reveal exception needs distinct peers and a nonempty reason")
+        return self
+
+
 class DecisionLifecycleEvent(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     schema_version: Literal[1] = 1
-    operation: Literal["created", "initial_captured", "initial_batch_captured", "final_captured", "resolved"]
+    operation: Literal["created", "initial_captured", "initial_batch_captured", "reveal_exception", "final_captured", "resolved"]
     decision_id: str
     record: DecisionRecord | None = None
     position: DecisionPosition | None = None
     batch: tuple[IsolatedPosition, ...] | None = None
+    reveal_exception: RevealException | None = None
     resolution: Resolution | None = None
     action: str | None = None
     authority_holder: str | None = None
@@ -35,6 +62,8 @@ class DecisionLifecycleEvent(BaseModel):
             _validate_position_payload(self)
         elif self.operation == "initial_batch_captured":
             _validate_batch_payload(self)
+        elif self.operation == "reveal_exception":
+            _validate_exception_payload(self)
         else:
             _validate_resolution_payload(self)
         return self
@@ -53,7 +82,7 @@ def _validate_creation_payload(event: DecisionLifecycleEvent) -> None:
     )
     extra_payload = any(
         value is not None
-        for value in (event.position, event.batch, event.resolution, event.action, event.authority_holder)
+        for value in (event.position, event.batch, event.reveal_exception, event.resolution, event.action, event.authority_holder)
     )
     if invalid_record or extra_payload:
         raise ValueError("decision creation needs a matching unresolved empty record")
@@ -63,21 +92,29 @@ def _validate_position_payload(event: DecisionLifecycleEvent) -> None:
     position_missing = event.position is None
     extra_payload = any(
         value is not None
-        for value in (event.record, event.batch, event.resolution, event.action, event.authority_holder)
+        for value in (event.record, event.batch, event.reveal_exception, event.resolution, event.action, event.authority_holder)
     )
     if position_missing or extra_payload:
         raise ValueError("position event needs only its typed position")
 
 
 def _validate_batch_payload(event: DecisionLifecycleEvent) -> None:
-    extra = (event.record, event.position, event.resolution, event.action, event.authority_holder)
+    extra = (event.record, event.position, event.reveal_exception, event.resolution, event.action, event.authority_holder)
     if not event.batch or any(value is not None for value in extra):
         raise ValueError("initial batch event needs only its captured positions")
 
 
+def _validate_exception_payload(event: DecisionLifecycleEvent) -> None:
+    extra = (event.record, event.position, event.batch, event.resolution, event.action, event.authority_holder)
+    if event.reveal_exception is None or any(value is not None for value in extra):
+        raise ValueError("reveal exception event needs only its typed grant")
+    if event.reveal_exception.decision_id != event.decision_id:
+        raise ValueError("reveal exception does not match decision")
+
+
 def _validate_resolution_payload(event: DecisionLifecycleEvent) -> None:
     invalid_action = not event.action or not event.action.strip()
-    extra_payload = event.record is not None or event.position is not None or event.batch is not None
+    extra_payload = any(value is not None for value in (event.record, event.position, event.batch, event.reveal_exception))
     if event.resolution is None or invalid_action or extra_payload:
         raise ValueError("resolution event needs a resolution and nonempty action")
 
@@ -143,6 +180,9 @@ def _advance_decision(
         raise ValueError("decision transition precedes its creation event")
     if record.resolution is not None:
         raise ValueError("decision event follows its terminal resolution")
+    if transition.operation == "reveal_exception":
+        _validate_reveal_exception(record, event, transition, history)
+        return record
     if transition.operation == "initial_batch_captured":
         return _capture_batch(record, event, transition, engine)
     if transition.operation in ("initial_captured", "final_captured"):
@@ -193,6 +233,23 @@ def _capture_batch(record: DecisionRecord, event: Event, transition: DecisionLif
             raise ValueError("isolated batch has invalid task or runtime provenance")
         record = engine.capture_initial(record, item.position)
     return record
+
+
+def _validate_reveal_exception(record: DecisionRecord, event: Event, transition: DecisionLifecycleEvent,
+                               history: Sequence[Event]) -> None:
+    grant = transition.reveal_exception
+    assert grant is not None
+    captured = {position.participant for position in record.initial_positions}
+    if (event.actor != grant.recipient or event.source != "mtls-session:" + grant.session_id
+            or event.timestamp.utcoffset() is None or not grant.issued_at <= event.timestamp < grant.expires_at
+            or grant.recipient not in captured or captured == record.participants
+            or not set(grant.peers) <= captured):
+        raise ValueError("reveal exception is not valid for the current capture and session")
+    for previous in history:
+        if previous.event_type == "decision_lifecycle" and previous.payload.get("operation") == "reveal_exception":
+            prior = DecisionLifecycleEvent.model_validate(previous.payload).reveal_exception
+            if prior is not None and prior.exception_id == grant.exception_id:
+                raise ValueError("reveal exception was already used")
 
 
 def _valid_capture_receipt(item: IsolatedPosition) -> bool:
@@ -305,6 +362,12 @@ class DecisionLifecycle:
 
         self.store.append_validated(event, validate)
         return projected[0]
+
+    def record_reveal_exception(self, grant: RevealException, *, actor: str, source: str,
+                                precommit: Callable[[], None]) -> DecisionRecord:
+        transition = DecisionLifecycleEvent(operation="reveal_exception", decision_id=self.decision_id,
+                                            reveal_exception=grant)
+        return self._append(transition, actor, source, precommit)
 
     def resolve(
         self,
