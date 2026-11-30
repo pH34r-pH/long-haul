@@ -276,6 +276,16 @@ def test_reveal_rechecks_session_after_reading_history(certificates, tmp_path):
         client_sock.close()
 
 
+def _check_initial_view(adapter, a, b, other):
+    view = adapter.initial_capture_view(b)
+    assert (view.decision_id, view.proposal, view.participant) == ("d", "p", "B")
+    assert "private-peer-canary" not in repr(view)
+    with pytest.raises(ValueError, match="no longer available"):
+        adapter.initial_capture_view(a)
+    with pytest.raises(ValueError, match="not a decision participant"):
+        adapter.initial_capture_view(other)
+
+
 def test_transport_reveal_requires_complete_capture_and_authenticated_participant(certificates, tmp_path):
     server, client_a = contexts(certificates, "a")
     _, client_b = contexts(certificates, "b")
@@ -295,13 +305,7 @@ def test_transport_reveal_requires_complete_capture_and_authenticated_participan
         a, b, other = (pair[0] for pair in connections)
         adapter.capture_initial(a, DecisionPosition(participant="A", position=Position.CONCERN,
                                                     category="factual", rationale="private-peer-canary"))
-        view = adapter.initial_capture_view(b)
-        assert (view.decision_id, view.proposal, view.participant) == ("d", "p", "B")
-        assert "private-peer-canary" not in repr(view)
-        with pytest.raises(ValueError, match="no longer available"):
-            adapter.initial_capture_view(a)
-        with pytest.raises(ValueError, match="not a decision participant"):
-            adapter.initial_capture_view(other)
+        _check_initial_view(adapter, a, b, other)
         with pytest.raises(ValueError, match="before all required"):
             adapter.reveal_initial(a)
         with pytest.raises(ValueError, match="not a decision participant"):
