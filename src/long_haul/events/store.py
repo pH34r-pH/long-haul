@@ -564,6 +564,19 @@ def _diagnostic(event: Event, reason: str) -> ReplayDiagnostic:
     return ReplayDiagnostic("<replay>", 0, 0, f"{event.event_type} payload cannot be applied: {reason}", event.id, event.event_type, event.schema_version)
 
 
+def _crew_id(state: FleetState, event: Event) -> str:
+    """The crew member an event refers to.  An id that is not text is a defect of the record; a text id that the
+    history does not contain is contextual (it may be in the caller's initial crew), so it is a plain ReplayError."""
+    crew_id = event.payload.get("crew_id")
+    reason = f"{event.event_type} references unknown crew member: {crew_id!r}"
+    diagnostic = ReplayDiagnostic("<replay>", 0, 0, reason, event.id, event.event_type, event.schema_version)
+    if not isinstance(crew_id, str):
+        raise MalformedPayload(diagnostic)
+    if crew_id not in state.crew:
+        raise ReplayError(diagnostic)
+    return crew_id
+
+
 def _interruption_reason(value: str) -> AttemptTermination:
     reason = AttemptTermination(value)
     if reason is AttemptTermination.EXECUTION_TIMEOUT:
@@ -597,11 +610,7 @@ def _end_attempt(
 
 
 def _apply_embodiment_change(state: FleetState, event: Event) -> None:
-    crew_id = event.payload.get("crew_id")
-    if not isinstance(crew_id, str) or crew_id not in state.crew:
-        raise ReplayError(
-            ReplayDiagnostic("<replay>", 0, 0, f"embodiment_change references unknown crew member: {crew_id!r}", event.id, event.event_type, event.schema_version)
-        )
+    crew_id = _crew_id(state, event)
     member = state.crew[crew_id]
     embodiment = Embodiment.model_validate(event.payload["embodiment"])
     generation = event.payload.get("generation", member.generation + 1)
@@ -612,11 +621,7 @@ def _apply_embodiment_change(state: FleetState, event: Event) -> None:
 
 
 def _apply_competence_update(state: FleetState, event: Event) -> None:
-    crew_id = event.payload.get("crew_id")
-    if not isinstance(crew_id, str) or crew_id not in state.crew:
-        raise ReplayError(
-            ReplayDiagnostic("<replay>", 0, 0, f"competence_update references unknown crew member: {crew_id!r}", event.id, event.event_type, event.schema_version)
-        )
+    crew_id = _crew_id(state, event)
     state.crew[crew_id].competence = [Competence.model_validate(item) for item in event.payload["competence"]]
 
 
