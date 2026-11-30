@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from ..mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
 from ..models import DecisionPosition
 from .engine import DecisionEngine, Resolution
-from .lifecycle import DecisionLifecycle
+from .lifecycle import DecisionLifecycle, DecisionLifecycleEvent
 from .objections import (
     NarrowObjectionCommand,
     ObjectionLifecycle,
@@ -155,9 +155,11 @@ class TransportDecisionCapture:
                 raise ValueError("no decision resolution grant for authenticated session")
             if self._lifecycle.decision_id != grant.decision_id:
                 raise ValueError("decision resolution grant does not match decision")
-            self._lifecycle.resolve(
-                grant.resolution, grant.action, actor=identity.crew_id,
-                source=f"mtls-session:{identity.session_id}", authority_holder=grant.authority_holder,
+            transition = DecisionLifecycleEvent(operation="resolved", decision_id=grant.decision_id,
+                                                resolution=grant.resolution, action=grant.action,
+                                                authority_holder=grant.authority_holder)
+            self._lifecycle.resolve_guarded(
+                transition, actor=identity.crew_id, source=f"mtls-session:{identity.session_id}",
                 precommit=lambda: self._recheck(connection, identity),
             )
 

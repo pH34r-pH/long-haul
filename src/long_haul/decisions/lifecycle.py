@@ -260,7 +260,6 @@ class DecisionLifecycle:
         actor: str,
         source: str,
         authority_holder: str | None = None,
-        precommit: Callable[[], None] | None = None,
     ) -> DecisionRecord:
         return self._append(
             DecisionLifecycleEvent(
@@ -272,8 +271,14 @@ class DecisionLifecycle:
             ),
             actor,
             source,
-            precommit,
         )
+
+    def resolve_guarded(self, transition: DecisionLifecycleEvent, *, actor: str, source: str,
+                        precommit: Callable[[], None]) -> DecisionRecord:
+        """Resolve with a trusted host check inside the event-store writer lock."""
+        if transition.operation != "resolved" or transition.decision_id != self.decision_id:
+            raise ValueError("guarded transition must resolve this decision")
+        return self._append(transition, actor, source, precommit)
 
     def _append(self, transition: DecisionLifecycleEvent, actor: str, source: str,
                 precommit: Callable[[], None] | None = None) -> DecisionRecord:
