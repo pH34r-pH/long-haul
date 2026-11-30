@@ -18,6 +18,21 @@ from long_haul.events import Event, EventStore
 from long_haul.models import DecisionPosition, Position
 
 
+@pytest.mark.parametrize("field", ["action", "authority_holder"])
+def test_creation_rejects_prefilled_resolution_metadata_on_write_and_replay(tmp_path, field):
+    store = EventStore(tmp_path / "events.jsonl")
+    record = DecisionRecord(id="preseed", proposal="test", participants={"ENG"}, **{field: "ENG"})
+    with pytest.raises(ValueError, match="creation needs"):
+        DecisionLifecycle.create(store, record, actor="ENG", source="fixture")
+    assert store.events() == []
+    raw = Event(event_type="decision_lifecycle", actor="ENG", source="fixture", payload={
+        "schema_version": 1, "operation": "created", "decision_id": "preseed", "record": record.model_dump(mode="json"),
+        "position": None, "resolution": None, "action": None, "authority_holder": None,
+    })
+    with pytest.raises(ValueError, match="creation needs"):
+        materialize_decision([raw], "preseed")
+
+
 def test_scoped_authority_cannot_be_claimed_by_a_different_actor(tmp_path):
     store = EventStore(tmp_path / "events.jsonl")
     record = DecisionRecord(id="scoped", proposal="test", participants={"ENG", "NAV"},

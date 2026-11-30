@@ -43,6 +43,8 @@ def _validate_creation_payload(event: DecisionLifecycleEvent) -> None:
         or record.initial_positions
         or record.final_positions
         or record.resolution is not None
+        or record.action is not None
+        or record.authority_holder is not None
     )
     extra_payload = any(
         value is not None
