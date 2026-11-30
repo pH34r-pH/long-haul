@@ -23,6 +23,10 @@ from long_haul.adapters.harness_trace import (
     TraceUseAdmission,
 )
 from long_haul.adapters.pi_rpc import pi_prompt
+from long_haul.decisions.repository_evidence import (
+    RepositoryEvidenceBinding,
+    repository_assessment,
+)
 from long_haul.events import EventStore
 from long_haul.resource_policy import (
     PolicyRule,
@@ -338,6 +342,20 @@ def test_hermetic_repository_attempt_keeps_independent_sealed_result(
     )
     assert "[-5, 2]" not in history.export_jsonl()
     _reject_mismatched_evidence(work, profile, retained, restored, pins)
+    binding = RepositoryEvidenceBinding(work, profile, retained, restored, **pins)
+    predicate_id = work.success_predicates[0].predicate_id
+    if expected == "ACCEPTED":
+        assessment = repository_assessment(binding, objection_id="obj", expected_revision=1, predicate_id=predicate_id)
+        assert assessment.outcome == "satisfied"
+        assert assessment.evidence_ref == f"repository-evidence:{restored.fingerprint}"
+        with pytest.raises(ValueError, match="not a contract"):
+            repository_assessment(binding, objection_id="obj", expected_revision=1, predicate_id="unregistered")
+        with pytest.raises(ValueError, match="retained evidence pins"):
+            repository_assessment(replace(binding, expected_packet_fingerprint="0" * 64),
+                                  objection_id="obj", expected_revision=1, predicate_id=predicate_id)
+    else:
+        with pytest.raises(ValueError, match="not accepted"):
+            repository_assessment(binding, objection_id="obj", expected_revision=1, predicate_id=predicate_id)
 
 
 def _reject_mismatched_evidence(work, profile, retained, restored, pins):
