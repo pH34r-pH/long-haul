@@ -1,11 +1,21 @@
 """Real TLS plus controlled sandbox/runtime doubles; no production authority claim."""
 import json
+import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 from test_decision_isolation import _sandbox
 from test_mtls_sessions import connect, contexts, fingerprint, paired_sessions
+from test_repository_attempt import (
+    PROGRAM,
+    PUBLIC_ONLY,
+    ArithmeticFixture,
+    _fixture_candidate,
+    _frozen_task,
+    _select_context,
+)
 
 from long_haul.decisions import (
     DecisionLifecycle,
@@ -45,6 +55,7 @@ from long_haul.runtime import (
     ValidationState,
 )
 from long_haul.work.contracts import EvidenceState, WorkDisposition
+from long_haul.work.repository_evaluator import RepositoryEvaluationRunner
 
 pytest_plugins = ["test_mtls_sessions"]
 
@@ -222,3 +233,43 @@ def test_initial_block_survives_replacement_and_resolves_with_evidence(governed,
     finally:
         replacement.close()
         peer.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="repository freeze requires the Linux Git and file boundary")
+@pytest.mark.parametrize("governed", [True], indirect=True)
+@pytest.mark.parametrize("candidate,accepted", [(PROGRAM, True), (PUBLIC_ONLY, False)])
+def test_isolated_block_requires_independently_pinned_repository_evidence(governed, tmp_path, monkeypatch,
+                                                                         candidate, accepted):
+    lifecycle, resolver, dispatcher, request, adapter, a, b = governed
+    resolver.raise_objection(b, RaiseObjectionCommand(objection_id="o", category="factual", claim="requires check",
+                              scope="runtime", authority_scope="runtime", resolution_predicate_id="public"))
+    root, work, profile = _frozen_task(tmp_path, monkeypatch)
+    session = _select_context(root, work)
+    snapshot, result, _events = _fixture_candidate(tmp_path, root, work, session, candidate)
+    evaluator = RepositoryEvaluationRunner(ArithmeticFixture(profile.environment))
+    packet, evaluation = evaluator.evaluate(work, snapshot, profile, attempt_id=result.attempt.attempt_id,
+                                            packet_id="governed-fixture")
+    assert (evaluation.disposition == WorkDisposition.ACCEPTED) is accepted
+    binding = RepositoryEvidenceBinding(work, profile, result, packet, result.fingerprint, packet.fingerprint)
+    grant = RepositoryResolutionGrant("d", "o", "A", "runtime", "public", binding)
+    invalid = replace(grant, evidence=replace(binding, expected_packet_fingerprint="0" * 64))
+    sessions = dispatcher._sessions
+    before = lifecycle.store.events()
+    with pytest.raises(ValueError, match="retained evidence pins"):
+        TransportDecisionCapture(sessions, lifecycle, repository_grant=invalid).assess_repository_objection(a, 1)
+    assert lifecycle.store.events() == before
+    assessment = TransportDecisionCapture(sessions, lifecycle, repository_grant=grant)
+    if not accepted:
+        with pytest.raises(ValueError, match="not accepted"):
+            assessment.assess_repository_objection(a, 1)
+        with pytest.raises(ValueError, match="active objection"):
+            resolver.resolve(a)
+        with pytest.raises(ValueError, match="no execution-eligible resolution"):
+            dispatcher.execute(a, request)
+        assert not adapter.calls
+        return
+    assessment.assess_repository_objection(a, 1)
+    resolver.resolve(a)
+    assert dispatcher.execute(a, request).success
+    assert lifecycle.record.resolved_objection_ids == ("o",)
+    assert next(p for p in lifecycle.record.initial_positions if p.participant == "B").position.value == "block"
