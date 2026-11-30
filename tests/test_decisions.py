@@ -61,6 +61,7 @@ def test_late_block_prevents_consent_and_resolved_block_allows_action_preserving
     )
     with pytest.raises(ValueError, match="unresolved"):
         engine.resolve(rec_resolved, "consent", "proceed")
+    assert [position.participant for position in engine.active_blocks(rec_resolved)] == ["B"]
     assert any(p.participant == "B" and p.position is Position.BLOCK for p in rec_resolved.initial_positions)
     assert rec_resolved.final_positions[0].position is Position.SUPPORT
 

@@ -198,8 +198,17 @@ class DecisionEngine:
         current.update({p.participant: p.model_copy(deep=True) for p in record.final_positions})
         return current
 
-    def active_blocks(self, record: DecisionRecord) -> list[DecisionPosition]:
-        return [p for p in self.effective_positions(record).values() if p.position is Position.BLOCK]
+    def active_blocks(self, record: DecisionRecord, *, events: Sequence[Event] | None = None) -> list[DecisionPosition]:
+        """Keep historical blocks active unless canonical objection history discharges them."""
+        if events is None:
+            return _unresolved_blocks(_positions_for(record), frozenset())
+        from .lifecycle import materialize_decision
+
+        if materialize_decision(events, record.id) != record:
+            raise ValueError("decision snapshot differs from current event history")
+        projection = materialize_objections(events, record)
+        _validate_position_objection_links(record, projection)
+        return _unresolved_blocks(_positions_for(record), projection.terminally_disposed_ids())
 
     def resolve(
         self,

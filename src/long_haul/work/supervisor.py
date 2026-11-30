@@ -18,7 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..decisions.engine import DecisionEngine, DecisionRecord
-from ..events.store import Event
+from ..events.store import Event, EventStore
 from ..models import InferenceProfile
 from ..resource_policy_models import canonical_json
 from ..runtime import ExecutionRequest, RuntimeAdapter
@@ -99,7 +99,8 @@ class SupervisorSafetyFlags(BaseModel):
     """Host-computed safety flags; defaults fail closed if omitted.
 
     Every flag's default is the value that blocks RETRY_CONSTRAINED, including ``active_objection_block``: an unknown
-    objection state is a block, so a caller must attest "no block" explicitly (or lift a decision record that shows none).
+    objection state is a block, so a caller must attest "no block" explicitly. If a decision snapshot is supplied,
+    current verified event history is also required before the lifted flag can clear.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -262,12 +263,31 @@ def _dedupe_nonempty(items: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(item.strip() for item in items if item.strip()))
 
 
+def _decision_block(record: DecisionRecord | None, store: EventStore | None) -> bool:
+    if record is None:
+        if store is not None:
+            raise ValueError("decision event store requires a decision snapshot")
+        return False
+    if store is None:
+        return True  # A snapshot cannot establish that its objection view is current.
+    from ..decisions.objections import materialize_objections
+
+    replay = store.read_replay(strict=True)
+    if replay.checkpoint is None or replay.quarantined:
+        raise ValueError("decision telemetry requires intact chained event history")
+    engine = DecisionEngine()
+    positions = engine.active_blocks(record, events=replay.events)
+    objections = materialize_objections(replay.events, record).blocking_for_decision()
+    return bool(positions or objections or record.resolution not in ("consensus", "consent", "scoped_authority"))
+
+
 def lift_supervisor_telemetry(
     contract_id: str,
     attempt_id: str,
     intervention: ProgressIntervention,
     flags: SupervisorSafetyFlags | None = None,
     context: SupervisorLiftContext | None = None,
+    decision_store: EventStore | None = None,
 ) -> SupervisorTelemetry:
     """Deterministically lift control-plane artifacts into ``SupervisorTelemetry``."""
     ctx = context or SupervisorLiftContext()
@@ -277,9 +297,7 @@ def lift_supervisor_telemetry(
         raise ValueError("WorkCheckpoint contract_id does not match telemetry contract_id")
 
     base_flags = flags or SupervisorSafetyFlags()
-    has_block = base_flags.active_objection_block or (
-        bool(DecisionEngine().active_blocks(ctx.decision_record)) if ctx.decision_record is not None else False
-    )
+    has_block = base_flags.active_objection_block or _decision_block(ctx.decision_record, decision_store)
     resolved_flags = base_flags.model_copy(update={"active_objection_block": has_block})
 
     return SupervisorTelemetry(
