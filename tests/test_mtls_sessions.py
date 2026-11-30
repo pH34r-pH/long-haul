@@ -168,6 +168,41 @@ def test_revocation_is_serialized_with_authenticated_operation(certificates):
         client_sock.close()
 
 
+def test_transport_reveal_requires_complete_capture_and_authenticated_participant(certificates, tmp_path):
+    server, client_a = contexts(certificates, "a")
+    _, client_b = contexts(certificates, "b")
+    _, client_other = contexts(certificates, "next")
+    sessions = MutualTLSSessions(server)
+    now = datetime.now(UTC)
+    for crew, session, cert in (("A", "a", "a"), ("B", "b", "b"), ("other", "other", "next")):
+        sessions.activate(SessionIdentity(crew, session, "embodiment", now + timedelta(minutes=5)),
+                          fingerprint(certificates, cert), now - timedelta(seconds=1))
+    store = EventStore(tmp_path / "events.jsonl")
+    lifecycle = DecisionLifecycle.create(store, DecisionRecord(id="d", proposal="p", participants={"A", "B"}),
+                                         actor="A", source="trusted-fixture")
+    adapter = TransportDecisionCapture(sessions, lifecycle)
+    connections = [connect(server, peer) for peer in (client_a, client_b, client_other)]
+    try:
+        a, b, other = (pair[0] for pair in connections)
+        adapter.capture_initial(a, DecisionPosition(participant="A", position=Position.SUPPORT))
+        with pytest.raises(ValueError, match="before all required"):
+            adapter.reveal_initial(a)
+        with pytest.raises(ValueError, match="not a decision participant"):
+            adapter.reveal_initial(other)
+        with pytest.raises(ValueError, match="does not match authenticated"):
+            adapter.capture_final(a, DecisionPosition(participant="B", position=Position.SUPPORT))
+        adapter.capture_initial(b, DecisionPosition(participant="B", position=Position.CONSENT))
+        assert {position.participant for position in adapter.reveal_initial(a)} == {"A", "B"}
+        assert adapter.capture_final(b, DecisionPosition(participant="B", position=Position.SUPPORT)) is None
+        sessions.revoke("b")
+        with pytest.raises(ValueError, match="revoked"):
+            adapter.reveal_initial(b)
+    finally:
+        for pair in connections:
+            for sock in pair:
+                sock.close()
+
+
 def test_real_tls_sessions_are_distinct_revocable_and_replaceable(certificates):
     server, client_a = contexts(certificates, "a")
     _, client_b = contexts(certificates, "b")
