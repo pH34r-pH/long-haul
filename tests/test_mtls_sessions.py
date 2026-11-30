@@ -293,7 +293,15 @@ def test_transport_reveal_requires_complete_capture_and_authenticated_participan
     connections = [connect(server, peer) for peer in (client_a, client_b, client_other)]
     try:
         a, b, other = (pair[0] for pair in connections)
-        adapter.capture_initial(a, DecisionPosition(participant="A", position=Position.SUPPORT))
+        adapter.capture_initial(a, DecisionPosition(participant="A", position=Position.CONCERN,
+                                                    category="factual", rationale="private-peer-canary"))
+        view = adapter.initial_capture_view(b)
+        assert (view.decision_id, view.proposal, view.participant) == ("d", "p", "B")
+        assert "private-peer-canary" not in repr(view)
+        with pytest.raises(ValueError, match="no longer available"):
+            adapter.initial_capture_view(a)
+        with pytest.raises(ValueError, match="not a decision participant"):
+            adapter.initial_capture_view(other)
         with pytest.raises(ValueError, match="before all required"):
             adapter.reveal_initial(a)
         with pytest.raises(ValueError, match="not a decision participant"):

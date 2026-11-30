@@ -5,6 +5,7 @@ This does not authorize consequential dispatch or establish durable identity.
 """
 import ssl
 from copy import deepcopy
+from dataclasses import dataclass
 
 from ..mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
 from ..models import DecisionPosition
@@ -18,6 +19,13 @@ from .objections import (
 from .repository_evidence import RepositoryResolutionGrant, repository_assessment
 
 
+@dataclass(frozen=True)
+class InitialCaptureView:
+    decision_id: str
+    proposal: str
+    participant: str
+
+
 class TransportDecisionCapture:
     def __init__(self, sessions: MutualTLSSessions, lifecycle: DecisionLifecycle,
                  *, repository_grant: RepositoryResolutionGrant | None = None) -> None:
@@ -28,6 +36,19 @@ class TransportDecisionCapture:
     def _recheck(self, connection: ssl.SSLSocket, identity: SessionIdentity) -> None:
         if self._sessions.authenticate(connection) != identity:
             raise ValueError("authenticated session changed before commit")
+
+    def initial_capture_view(self, connection: ssl.SSLSocket) -> InitialCaptureView:
+        """Return only a participant's task view, never another participant's capture."""
+        def view(identity: SessionIdentity) -> InitialCaptureView:
+            record = self._lifecycle.record
+            if identity.crew_id not in record.participants:
+                raise ValueError("authenticated session is not a decision participant")
+            if record.resolution is not None or any(p.participant == identity.crew_id for p in record.initial_positions):
+                raise ValueError("initial capture is no longer available for this participant")
+            self._recheck(connection, identity)
+            return InitialCaptureView(record.id, record.proposal, identity.crew_id)
+
+        return self._sessions.run_authenticated(connection, view)
 
     def capture_initial(self, connection: ssl.SSLSocket, position: DecisionPosition) -> None:
         def capture(identity: SessionIdentity) -> None:
