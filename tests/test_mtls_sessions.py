@@ -397,7 +397,7 @@ def test_transport_assessment_uses_only_host_grant_and_rechecks_readback(certifi
             sock.close()
 
 
-def test_resolution_is_host_pinned_authenticated_and_rechecked(certificates, tmp_path):
+def paired_sessions(certificates):
     server, client_a = contexts(certificates, "a")
     _, client_b = contexts(certificates, "b")
     sessions = MutualTLSSessions(server)
@@ -405,6 +405,11 @@ def test_resolution_is_host_pinned_authenticated_and_rechecked(certificates, tmp
     for crew, cert in (("A", "a"), ("B", "b")):
         sessions.activate(SessionIdentity(crew, cert, "embodiment", now + timedelta(minutes=5)),
                           fingerprint(certificates, cert), now - timedelta(seconds=1))
+    return server, sessions, client_a, client_b
+
+
+def test_resolution_is_host_pinned_authenticated_and_rechecked(certificates, tmp_path):
+    server, sessions, client_a, client_b = paired_sessions(certificates)
     store = EventStore(tmp_path / "events.jsonl")
     lifecycle = DecisionLifecycle.create(store, DecisionRecord(id="d", proposal="p", participants={"A", "B"}),
                                          actor="A", source="fixture")

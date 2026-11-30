@@ -1,9 +1,7 @@
 """Real TLS plus controlled sandbox/runtime doubles; no production authority claim."""
-from datetime import UTC, datetime, timedelta
-
 import pytest
 from test_decision_isolation import _sandbox
-from test_mtls_sessions import connect, contexts, fingerprint
+from test_mtls_sessions import connect, paired_sessions
 
 from long_haul.decisions import DecisionLifecycle, RaiseObjectionCommand
 from long_haul.decisions.engine import DecisionRecord
@@ -22,7 +20,6 @@ from long_haul.decisions.transport import (
     TransportDecisionCapture,
 )
 from long_haul.events import EventStore
-from long_haul.mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
 from long_haul.models import InferenceProfile, ModelArtifact
 from long_haul.runtime import (
     ExecutionRequest,
@@ -56,13 +53,7 @@ class _Adapter:
 
 @pytest.fixture
 def governed(certificates, tmp_path, monkeypatch):
-    server, client_a = contexts(certificates, "a")
-    _, client_b = contexts(certificates, "b")
-    sessions = MutualTLSSessions(server)
-    now = datetime.now(UTC)
-    for crew, cert in (("A", "a"), ("B", "b")):
-        sessions.activate(SessionIdentity(crew, cert, "embodiment", now + timedelta(minutes=5)),
-                          fingerprint(certificates, cert), now - timedelta(seconds=1))
+    server, sessions, client_a, client_b = paired_sessions(certificates)
     a, ca = connect(server, client_a)
     b, cb = connect(server, client_b)
     store = EventStore(tmp_path / "events.jsonl")
