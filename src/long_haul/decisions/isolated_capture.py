@@ -7,11 +7,12 @@ contain peer responses, and the event store must be inaccessible to workers.
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ..models import DecisionPosition
 from ..work.repository_evaluation_models import (
@@ -39,6 +40,17 @@ class IsolatedPosition(FrozenProjection):
     program_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     input_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     receipt: SandboxExecutionReceipt
+
+    @model_validator(mode="after")
+    def bounded_provenance(self) -> IsolatedPosition:
+        encoded = json.dumps(self.position.model_dump(mode="json"), ensure_ascii=True, sort_keys=True,
+                             separators=(",", ":")).encode()
+        if len(encoded) > MAX_POSITION_BYTES:
+            raise ValueError("contributor position exceeds the byte limit")
+        digests = (self.receipt.resolved_image_id, self.receipt.stdout_digest, self.receipt.stderr_digest)
+        if any(not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in digests):
+            raise ValueError("contributor receipt requires exact image and output digests")
+        return self
 
 
 def task_input(record: DecisionRecord, participant: str) -> str:

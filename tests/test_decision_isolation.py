@@ -134,7 +134,7 @@ def test_batch_is_one_event_and_replays_with_runtime_provenance(monkeypatch, tmp
     assert replayed == lifecycle.record
 
 
-@pytest.mark.parametrize("field", ["input_digest", "duplicate_participant", "cleanup"])
+@pytest.mark.parametrize("field", ["input_digest", "duplicate_participant", "cleanup", "position_size", "receipt_digest"])
 def test_replay_rejects_forged_batch_provenance(monkeypatch, tmp_path, field):
     sandbox, _ = _sandbox(monkeypatch, lambda _task, _index: b'{"position":"support"}')
     store = EventStore(tmp_path / "events.jsonl")
@@ -148,9 +148,13 @@ def test_replay_rejects_forged_batch_provenance(monkeypatch, tmp_path, field):
         batch[0]["input_digest"] = "sha256:" + "0" * 64
     elif field == "duplicate_participant":
         batch[1]["position"]["participant"] = "A"
-    else:
+    elif field == "cleanup":
         batch[0]["receipt"]["cleanup"] = "failed"
-    with pytest.raises(ValueError, match="isolated batch"):
+    elif field == "position_size":
+        batch[0]["position"]["rationale"] = "x" * 16385
+    else:
+        batch[0]["receipt"]["stdout_digest"] = "not-a-digest"
+    with pytest.raises(ValueError):
         materialize_decision([events[0], bad], "d")
 
 
