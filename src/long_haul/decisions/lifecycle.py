@@ -260,6 +260,7 @@ class DecisionLifecycle:
         actor: str,
         source: str,
         authority_holder: str | None = None,
+        precommit: Callable[[], None] | None = None,
     ) -> DecisionRecord:
         return self._append(
             DecisionLifecycleEvent(
@@ -271,6 +272,7 @@ class DecisionLifecycle:
             ),
             actor,
             source,
+            precommit,
         )
 
     def _append(self, transition: DecisionLifecycleEvent, actor: str, source: str,

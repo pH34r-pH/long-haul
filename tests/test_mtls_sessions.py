@@ -23,7 +23,10 @@ from long_haul.decisions.repository_evidence import (
     RepositoryEvidenceBinding,
     RepositoryResolutionGrant,
 )
-from long_haul.decisions.transport import TransportDecisionCapture
+from long_haul.decisions.transport import (
+    DecisionResolutionGrant,
+    TransportDecisionCapture,
+)
 from long_haul.events import EventStore
 from long_haul.mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
 from long_haul.models import DecisionPosition, Position
@@ -356,7 +359,8 @@ def test_transport_assessment_uses_only_host_grant_and_rechecks_readback(certifi
     binding = RepositoryEvidenceBinding(SimpleNamespace(success_predicates=[SimpleNamespace(predicate_id="verified")]),
                                         None, None, None, "result-pin", "packet-pin")
     grant = RepositoryResolutionGrant("d", "o", "A", "runtime", "verified", binding)
-    adapter = TransportDecisionCapture(sessions, lifecycle, repository_grant=grant)
+    resolution = DecisionResolutionGrant("d", "A", "consent", "approved-action")
+    adapter = TransportDecisionCapture(sessions, lifecycle, repository_grant=grant, resolution_grant=resolution)
     a, ca = connect(server, client_a)
     b, cb = connect(server, client_b)
     evaluation = SimpleNamespace(disposition=WorkDisposition.ACCEPTED,
@@ -367,6 +371,9 @@ def test_transport_assessment_uses_only_host_grant_and_rechecks_readback(certifi
         adapter.raise_objection(b, RaiseObjectionCommand(objection_id="o", category="factual", claim="unverified",
                                   scope="runtime", authority_scope="runtime", resolution_predicate_id="verified"))
         before = store.events()
+        with pytest.raises(ValueError, match="active objection"):
+            adapter.resolve(a)
+        assert store.events() == before
         with patch("long_haul.decisions.repository_evidence.readback_repository_attempt",
                    side_effect=[evaluation, ValueError("evidence pin changed")]), pytest.raises(ValueError, match="pin changed"):
             adapter.assess_repository_objection(a, 1)
@@ -383,6 +390,52 @@ def test_transport_assessment_uses_only_host_grant_and_rechecks_readback(certifi
         assert store.events()[-1].actor == "A"
         assert store.events()[-1].payload["assessment"] == "satisfied"
         assert store.events()[-1].payload["evidence_ref"] == "repository-evidence:packet-pin"
+        adapter.resolve(a)
+        assert lifecycle.record.resolution == "consent"
+    finally:
+        for sock in (a, ca, b, cb):
+            sock.close()
+
+
+def test_resolution_is_host_pinned_authenticated_and_rechecked(certificates, tmp_path):
+    server, client_a = contexts(certificates, "a")
+    _, client_b = contexts(certificates, "b")
+    sessions = MutualTLSSessions(server)
+    now = datetime.now(UTC)
+    for crew, cert in (("A", "a"), ("B", "b")):
+        sessions.activate(SessionIdentity(crew, cert, "embodiment", now + timedelta(minutes=5)),
+                          fingerprint(certificates, cert), now - timedelta(seconds=1))
+    store = EventStore(tmp_path / "events.jsonl")
+    lifecycle = DecisionLifecycle.create(store, DecisionRecord(id="d", proposal="p", participants={"A", "B"}),
+                                         actor="A", source="fixture")
+    grant = DecisionResolutionGrant("d", "A", "consent", "approved-action")
+    adapter = TransportDecisionCapture(sessions, lifecycle, resolution_grant=grant)
+    a, ca = connect(server, client_a)
+    b, cb = connect(server, client_b)
+    try:
+        adapter.capture_initial(a, DecisionPosition(participant="A", position=Position.SUPPORT))
+        with pytest.raises(ValueError, match="no decision resolution grant"):
+            adapter.resolve(b)
+        with pytest.raises(ValueError, match="initial"):
+            adapter.resolve(a)
+        adapter.capture_initial(b, DecisionPosition(participant="B", position=Position.SUPPORT))
+        before = store.events()
+        authenticate = sessions.authenticate
+        calls = []
+        def expire(connection):
+            calls.append(connection)
+            if len(calls) == 2:
+                raise ValueError("session expired before commit")
+            return authenticate(connection)
+        with patch.object(sessions, "authenticate", side_effect=expire), pytest.raises(ValueError, match="expired"):
+            adapter.resolve(a)
+        assert store.events() == before
+        adapter.resolve(a)
+        assert lifecycle.record.resolution == "consent"
+        assert lifecycle.record.action == "approved-action"
+        assert (store.events()[-1].actor, store.events()[-1].source) == ("A", "mtls-session:a")
+        with pytest.raises(ValueError, match="resolution"):
+            adapter.resolve(a)
     finally:
         for sock in (a, ca, b, cb):
             sock.close()

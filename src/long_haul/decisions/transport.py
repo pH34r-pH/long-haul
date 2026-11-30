@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from ..mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
 from ..models import DecisionPosition
-from .engine import DecisionEngine
+from .engine import DecisionEngine, Resolution
 from .lifecycle import DecisionLifecycle
 from .objections import (
     NarrowObjectionCommand,
@@ -26,12 +26,24 @@ class InitialCaptureView:
     participant: str
 
 
+@dataclass(frozen=True)
+class DecisionResolutionGrant:
+    """Exact resolution admitted by trusted host configuration, not worker input."""
+    decision_id: str
+    resolver_crew_id: str
+    resolution: Resolution
+    action: str
+    authority_holder: str | None = None
+
+
 class TransportDecisionCapture:
     def __init__(self, sessions: MutualTLSSessions, lifecycle: DecisionLifecycle,
-                 *, repository_grant: RepositoryResolutionGrant | None = None) -> None:
+                 *, repository_grant: RepositoryResolutionGrant | None = None,
+                 resolution_grant: DecisionResolutionGrant | None = None) -> None:
         self._sessions = sessions
         self._lifecycle = lifecycle
         self._repository_grant = deepcopy(repository_grant)
+        self._resolution_grant = deepcopy(resolution_grant)
 
     def _recheck(self, connection: ssl.SSLSocket, identity: SessionIdentity) -> None:
         if self._sessions.authenticate(connection) != identity:
@@ -134,3 +146,19 @@ class TransportDecisionCapture:
                                    precommit=precommit)
 
         self._sessions.run_authenticated(connection, assess)
+
+    def resolve(self, connection: ssl.SSLSocket) -> None:
+        """Commit only the host-pinned resolution after replaying current history."""
+        def resolve_for_session(identity: SessionIdentity) -> None:
+            grant = self._resolution_grant
+            if grant is None or grant.resolver_crew_id != identity.crew_id:
+                raise ValueError("no decision resolution grant for authenticated session")
+            if self._lifecycle.decision_id != grant.decision_id:
+                raise ValueError("decision resolution grant does not match decision")
+            self._lifecycle.resolve(
+                grant.resolution, grant.action, actor=identity.crew_id,
+                source=f"mtls-session:{identity.session_id}", authority_holder=grant.authority_holder,
+                precommit=lambda: self._recheck(connection, identity),
+            )
+
+        self._sessions.run_authenticated(connection, resolve_for_session)
