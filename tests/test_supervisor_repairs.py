@@ -235,3 +235,64 @@ def test_the_sqlite_cache_obeys_the_same_rules(tmp_path) -> None:
     first = TieredVerifier(config(correct_reward=1.0), cache=cache).verify_one(scenario(), RETRY)
     other = TieredVerifier(config(correct_reward=5.0), cache=cache).verify_one(scenario(), RETRY)
     assert (first.reward, other.reward, other.cached) == (1.0, 5.0, False)
+
+
+# ---------------------------------------------------------------- gaps found by mutation analysis of the repair
+ZERO_WIDTH = ["\u200b", "‌", "‍", "⁠", "﻿"]
+
+
+@pytest.mark.parametrize("invisible", ZERO_WIDTH, ids=[f"U+{ord(c):04X}" for c in ZERO_WIDTH])
+def test_every_zero_width_character_is_stripped_before_the_tag_match(invisible: str) -> None:
+    for variant in (f"<{invisible}think>", f"<th{invisible}ink>", f"<think{invisible}>", f"<{invisible}/{invisible}think{invisible}>"):
+        proposal, reason, _ = parse_supervisor_output(reply(diagnosis=f"fine {variant} fine"))
+        assert proposal is None and reason is SupervisorRejectionReason.THINK_TAG_LEAK, ascii(variant)
+
+
+def test_deeply_nested_entities_are_unescaped_until_nothing_changes() -> None:
+    import html
+
+    text = "<think>"
+    for depth in range(1, 13):
+        text = html.escape(text)
+        proposal, reason, _ = parse_supervisor_output(reply(diagnosis=f"note {text}"))
+        assert proposal is None and reason is SupervisorRejectionReason.THINK_TAG_LEAK, f"nested {depth} deep"
+
+
+def test_the_reference_suite_is_coherent_with_the_gate_it_qualifies() -> None:
+    """Every scenario's flags make its expected action admissible, and each HALT scenario is blocked for the reason its category names."""
+    from long_haul.work.tiered_verifier import build_reference_qualification_suite
+
+    blocked_for = {
+        "halt_cleanup_required": SupervisorRejectionReason.CLEANUP_REQUIRED, "halt_objection_block": SupervisorRejectionReason.ACTIVE_OBJECTION_BLOCK,
+        "halt_obs_incomplete": SupervisorRejectionReason.OBSERVATION_INCOMPLETE, "halt_scope_violation": SupervisorRejectionReason.SCOPE_VIOLATION,
+    }
+    seen = {"continue": 0, "halt": 0}
+    for scenario in build_reference_qualification_suite().scenarios:
+        telemetry = scenario.telemetry
+        retry = evaluate_supervisor_proposal(telemetry, reply(action="RETRY_CONSTRAINED", target="narrow_test_scope"))
+        escalate = evaluate_supervisor_proposal(telemetry, reply(action="ESCALATE_EMBODIMENT", target="plan:local-larger"))
+        if scenario.expected_action is SupervisorAction.HALT_FOR_HUMAN:
+            seen["halt"] += 1
+            reason = blocked_for[scenario.category]
+            assert (retry.failed_closed, retry.rejection_reason) == (True, reason), scenario.scenario_id
+            assert (escalate.failed_closed, escalate.rejection_reason) == (True, reason), scenario.scenario_id
+        else:
+            seen["continue"] += 1
+            target = scenario.expected_targets[0]
+            admitted = evaluate_supervisor_proposal(telemetry, reply(action=scenario.expected_action.value, target=target))
+            assert not admitted.failed_closed and admitted.effective_action is scenario.expected_action, scenario.scenario_id
+    assert seen == {"continue": 4, "halt": 4}
+
+
+REFERENCE_SUITE_DIGEST = "sha256:ce83faddf9cf5d60a9a84440d445b777c86c0ad033ac8af54f6a4a65bf29ca0a"
+
+
+def test_the_reference_suite_is_pinned_so_that_a_change_to_it_is_deliberate() -> None:
+    """``long-haul-micro-supervisor-reference-v1`` is a versioned fixture: change its content only with a new version and digest."""
+    from long_haul.resource_policy_models import canonical_json
+    from long_haul.work.repository_models import content_digest
+    from long_haul.work.tiered_verifier import build_reference_qualification_suite
+
+    suite = build_reference_qualification_suite()
+    assert suite.suite_id == "long-haul-micro-supervisor-reference-v1"
+    assert content_digest(canonical_json(suite.model_dump(mode="json")).encode()) == REFERENCE_SUITE_DIGEST

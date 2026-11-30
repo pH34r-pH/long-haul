@@ -246,3 +246,56 @@ def test_opaque_objects_of_one_type_share_a_signature_and_distinct_types_do_not(
     assert stable_signature("a", {"o": Opaque()}) == stable_signature("a", {"o": Opaque()})
     assert stable_signature("a", {"o": Opaque()}) != stable_signature("a", {"o": Other()})
     assert stable_signature("a", {"s": {"a", "b"}}) != stable_signature("a", {"s": {"a", "c"}})
+
+
+# ---------------------------------------------------------------- gaps found by mutation analysis of the repair
+def test_the_default_allowance_is_two() -> None:
+    assert ProgressPolicy().verification_allowance == 2
+    monitor = ProgressMonitor(ProgressPolicy(consecutive_limit=99, repeated_call_limit=99, max_no_progress_steps=99))
+    for target in ("a", "b", "c"):
+        monitor.observe(verify(target))
+    assert monitor.state.verification_credit == 0 and monitor.state.no_progress_steps == 1, "two verifications were free, the third was not"
+
+
+def test_a_verification_within_the_allowance_resets_the_no_progress_budget_and_one_beyond_it_does_not() -> None:
+    monitor = ProgressMonitor(ProgressPolicy(consecutive_limit=99, repeated_call_limit=99, max_no_progress_steps=99))
+    for index in range(3):
+        monitor.observe(step("read", ProgressKind.INFORMATION, path=f"p{index}"))
+    assert monitor.state.no_progress_steps == 3
+    monitor.observe(verify("A"))
+    assert monitor.state.no_progress_steps == 0, "a free verification is progress"
+    monitor.observe(step("read", ProgressKind.INFORMATION, path="q"))
+    monitor.observe(verify("B"))  # the second and last free one
+    assert monitor.state.no_progress_steps == 0
+    monitor.observe(step("read", ProgressKind.INFORMATION, path="r"))
+    monitor.observe(verify("C"))  # the allowance is spent
+    assert monitor.state.no_progress_steps == 2
+
+
+def test_the_signature_fallback_distinguishes_values_of_every_kind_it_encodes() -> None:
+    import enum
+    import uuid
+    from datetime import UTC, date, datetime, time
+    from decimal import Decimal
+    from pathlib import PurePosixPath
+
+    from pydantic import BaseModel
+
+    class Colour(enum.Enum):
+        RED = "red"
+        BLUE = "blue"
+
+    class Point(BaseModel):
+        x: int
+
+    pairs = [
+        (b"ab", b"ac"), (bytearray(b"ab"), bytearray(b"ba")), (Colour.RED, Colour.BLUE), (datetime(2026, 1, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, 2, tzinfo=UTC)),
+        (date(2026, 1, 1), date(2026, 1, 2)), (time(1, 2, 3), time(1, 2, 4)), (PurePosixPath("a/b"), PurePosixPath("a/c")), (Point(x=1), Point(x=2)),
+        (Decimal("1.5"), Decimal("2.5")), (uuid.UUID(int=1), uuid.UUID(int=2)), ({"a", "b"}, {"a", "c"}), (frozenset({1, 2}), frozenset({1, 3})),
+    ]
+    for left, right in pairs:
+        assert stable_signature("a", {"v": left}) != stable_signature("a", {"v": right}), (left, right)
+        assert stable_signature("a", {"v": left}) == stable_signature("a", {"v": left})
+    assert stable_signature("a", {"v": {"b", "a", "c"}}) == stable_signature("a", {"v": {"c", "a", "b"}}), "set order does not matter"
+    assert stable_signature("a", {"v": b"ab"}) != stable_signature("a", {"v": "ab"}), "bytes and text are different values"
+    assert stable_signature("a", {"v": Colour.RED}) == stable_signature("a", {"v": "red"}), "an enum is its value"

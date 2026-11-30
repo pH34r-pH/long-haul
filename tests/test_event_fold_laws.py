@@ -221,3 +221,31 @@ def test_failure_resolution_and_the_artifact_register_are_ordered_by_design() ->
     y = Event(event_type="work_artifact_verified", payload={"contract_id": CONTRACT, "fingerprint": "y", "description": "y"})
     assert checkpoint_view([x, y])["artifact"]["fingerprint"] == "y"
     assert checkpoint_view([y, x])["artifact"]["fingerprint"] == "x"
+
+
+# ---------------------------------------------------------------- crew events (found unguarded by mutation analysis)
+def test_an_embodiment_change_advances_the_generation_unless_it_states_one() -> None:
+    from long_haul.models import CrewMember
+
+    def crew(generation: int = 1) -> CrewMember:
+        return CrewMember(crew_id="c", callsign="c", primary_role="r", generation=generation)
+
+    body = {"vessel": "v", "model": "m"}
+    plain = Event(event_type="embodiment_change", payload={"crew_id": "c", "embodiment": body})
+    stated = Event(event_type="embodiment_change", payload={"crew_id": "c", "embodiment": body, "generation": 7})
+    assert materialize([plain], initial_crew=[crew(1)]).crew["c"].generation == 2
+    assert materialize([plain, plain], initial_crew=[crew(1)]).crew["c"].generation == 3
+    assert materialize([plain], initial_crew=[crew(5)]).crew["c"].generation == 6
+    assert materialize([stated], initial_crew=[crew(1)]).crew["c"].generation == 7
+    assert materialize([stated, plain], initial_crew=[crew(1)]).crew["c"].generation == 8
+    assert materialize([plain], initial_crew=[crew(1)]).crew["c"].embodiment.vessel == "v"
+
+
+def test_a_competence_update_replaces_the_list_with_typed_competences() -> None:
+    from long_haul.models import Competence, CrewMember
+
+    update = Event(event_type="competence_update", payload={"crew_id": "c", "competence": [{"domain": "navigation", "sample_count": 3}, {"domain": "repair"}]})
+    state = materialize([update], initial_crew=[CrewMember(crew_id="c", callsign="c", primary_role="r")])
+    assert state.crew["c"].competence == [Competence(domain="navigation", sample_count=3), Competence(domain="repair")]
+    again = Event(event_type="competence_update", payload={"crew_id": "c", "competence": []})
+    assert materialize([update, again], initial_crew=[CrewMember(crew_id="c", callsign="c", primary_role="r")]).crew["c"].competence == []

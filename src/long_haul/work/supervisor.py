@@ -47,7 +47,7 @@ _ZERO_WIDTH = dict.fromkeys((0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF), None)  # z
 
 
 def _leaks_reasoning_tag(text: str) -> bool:
-    for _ in range(3):  # entities can be nested: &amp;lt;think&amp;gt;
+    for _ in range(16):  # entities can be nested (&amp;lt;think&amp;gt;); stop as soon as nothing changes
         unescaped = html.unescape(text)
         if unescaped == text:
             break

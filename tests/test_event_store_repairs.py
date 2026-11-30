@@ -560,3 +560,135 @@ def test_concurrent_processes_produce_one_strictly_sequential_chain(tmp_path: Pa
     assert replay.integrity_status == "locally_consistent_unanchored"
     for w in range(writers):
         assert [e.payload["i"] for e in replay.events if e.payload["writer"] == str(w)] == list(range(each))
+
+
+# ---------------------------------------------------------------- gaps found by mutation analysis of the repair
+def test_a_warm_store_still_fails_closed_on_a_torn_tail_that_another_writer_left(tmp_path: Path) -> None:
+    path = tmp_path / "log.jsonl"
+    store = EventStore(path)
+    store.append(obs(1))
+    store.append(obs(2))  # the head is cached
+    with path.open("ab") as handle:
+        handle.write(obs(3).model_dump_json().encode()[:40])  # a second process died mid-write
+    before = path.read_bytes()
+    with pytest.raises(ReplayError):
+        store.append(obs(4))
+    assert path.read_bytes() == before, "nothing may be appended after a torn fragment"
+    assert store.recover_torn_tail() is not None
+    store.append(obs(5))
+    assert numbers(store) == [1, 2, 5]
+
+
+def test_appending_to_an_existing_empty_or_blank_file_starts_a_chain(tmp_path: Path) -> None:
+    for content in (b"", b"\n", b"\n\n  \n"):
+        path = tmp_path / f"blank-{len(content)}.jsonl"
+        path.write_bytes(content)
+        store = EventStore(path)
+        first = store.append(obs(1))
+        assert first.seq == 1
+        store.append(obs(2))
+        assert store.read_replay(strict=True).checkpoint.seq == 2 and numbers(store) == [1, 2]
+        assert store.append_if(obs(3), store.checkpoint()).seq == 3
+
+
+def test_read_since_none_reads_everything(tmp_path: Path) -> None:
+    store = EventStore(tmp_path / "log.jsonl")
+    for n in (1, 2, 3):
+        store.append(obs(n))
+    result = store.read_since(None)
+    assert [e.payload["n"] for e in result.events] == [1, 2, 3] and result.checkpoint.seq == 3
+
+
+def _chained_poison(path: Path, head: ChainCheckpoint, seq: int | None = None) -> None:
+    record = {
+        "id": f"poison-{head.seq}", "timestamp": "2026-11-27T12:00:00Z", "event_type": "resource_admitted", "actor": None, "source": None,
+        "payload": {}, "schema_version": 1, "log_id": head.log_id, "seq": head.seq + 1, "prev_hash": head.head_hash,
+    }
+    record["event_hash"] = compute_event_hash(record)
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def test_read_since_is_strict_by_default_and_reports_what_it_found_when_asked(tmp_path: Path) -> None:
+    path = tmp_path / "log.jsonl"
+    store = EventStore(path)
+    for n in (1, 2):
+        store.append(obs(n))
+    head = store.checkpoint()
+    with path.open("ab") as handle:
+        handle.write(b'{"event_type":"obser')
+    with pytest.raises(ReplayError):
+        store.read_since(head)
+    lenient = store.read_since(head, strict=False)
+    assert lenient.incomplete_tail is not None and lenient.events == []
+    store.recover_torn_tail()
+
+    _chained_poison(path, head)
+    with pytest.raises(ReplayError, match="unapplicable payload"):
+        store.read_since(head)
+    lenient = store.read_since(head, strict=False)
+    assert [q.parsed["id"] for q in lenient.quarantined] == ["poison-2"] and len(lenient.diagnostics) == 1 and lenient.events == []
+    assert lenient.checkpoint.seq == 3, "the chain covers the quarantined record"
+
+
+def test_read_since_a_checkpoint_without_a_locator_filters_the_full_scan_by_sequence(tmp_path: Path) -> None:
+    path = tmp_path / "log.jsonl"
+    store = EventStore(path)
+    for n in (1, 2, 3):
+        store.append(obs(n))
+    at_three = store.checkpoint()
+    _chained_poison(path, at_three)  # seq 4 is quarantined
+    store.append(obs(5))
+    full = store.read_replay(strict=False)
+    assert [e.seq for e in full.events] == [1, 2, 3, 5] and [q.parsed["seq"] for q in full.quarantined] == [4]
+    hashes = {e.seq: e.event_hash for e in full.events}
+
+    def anchor(seq: int) -> ChainCheckpoint:  # as an external sink would hand it over: no offset
+        return ChainCheckpoint(log_id=at_three.log_id, seq=seq, head_hash=hashes[seq], event_count=seq)
+
+    after_two = store.read_since(anchor(2), strict=False)
+    assert [e.seq for e in after_two.events] == [3, 5]
+    assert [q.parsed["seq"] for q in after_two.quarantined] == [4] and len(after_two.diagnostics) == 1
+    assert after_two.checkpoint.seq == 5 and after_two.integrity_status == "locally_consistent_unanchored"
+    after_three = store.read_since(anchor(3), strict=False)
+    assert [e.seq for e in after_three.events] == [5] and [q.parsed["seq"] for q in after_three.quarantined] == [4]
+    after_five = store.read_since(anchor(5), strict=False)
+    assert after_five.events == [] and after_five.quarantined == [] and after_five.diagnostics == []
+    with pytest.raises(ReplayError, match="unapplicable payload"):
+        store.read_since(anchor(2))  # strict by default
+
+
+def test_a_conflict_names_both_heads_in_its_message(tmp_path: Path) -> None:
+    store = EventStore(tmp_path / "log.jsonl")
+    with pytest.raises(ConcurrencyConflict) as empty:
+        store.append_if(obs(0), ChainCheckpoint("L", 7, "a" * 64, 7))
+    assert "expected seq 7, found seq None" in str(empty.value)
+    store.append(obs(1))
+    store.append(obs(2))
+    with pytest.raises(ConcurrencyConflict) as moved:
+        store.append_if(obs(3), None)
+    assert "expected seq None, found seq 2" in str(moved.value)
+
+
+def test_the_unconditional_marker_has_a_readable_name() -> None:
+    assert repr(store_module.ANY_HEAD) == "ANY_HEAD"
+
+
+def test_recovery_makes_the_evidence_durable_before_it_truncates_the_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "log.jsonl"
+    store = EventStore(path)
+    store.append(obs(1))
+    with path.open("ab") as handle:
+        handle.write(b'{"event_type":"TORN')
+    original_size = path.stat().st_size
+    synced: list[tuple[int, int]] = []
+    real_fsync = os.fsync
+
+    def fsync(fd: int) -> None:
+        synced.append((os.fstat(fd).st_size, path.stat().st_size))  # (the synced file's size, the log's size at that moment)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    store.recover_torn_tail()
+    assert synced[0] == (original_size, original_size), "the backup was synced while the log still held its original bytes"
+    assert path.stat().st_size < original_size and len(synced) >= 2
