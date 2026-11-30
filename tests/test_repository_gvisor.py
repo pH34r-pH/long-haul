@@ -73,6 +73,37 @@ def test_worker_workspace_and_candidate_cannot_see_sealed_or_control_material(tm
     print(json.dumps({"qualification": "readonly-network-secrets", "receipt": result.execution_receipt.model_dump()}))
 
 
+def test_isolated_initial_contributors_cannot_see_peer_or_host_material(tmp_path, sandbox, monkeypatch):
+    from long_haul.decisions.engine import DecisionRecord
+    from long_haul.decisions.isolated_capture import (
+        ContributorProgram,
+        collect_isolated_initial,
+    )
+
+    marker = tmp_path / "host-private"
+    marker.write_text("host-private-canary")
+    monkeypatch.setenv("LONG_HAUL_SYNTHETIC_CREDENTIAL", "must-not-enter")
+    program = (
+        "import json, os, pathlib, sys\n"
+        "task=json.load(sys.stdin)\n"
+        "assert set(task)=={'decision_id','proposal','participant'}\n"
+        "assert sorted(p.name for p in pathlib.Path('/candidate').iterdir())==['contributor.py']\n"
+        "assert not pathlib.Path('/sealed').exists()\n"
+        "assert 'LONG_HAUL_SYNTHETIC_CREDENTIAL' not in os.environ\n"
+        f"assert not pathlib.Path({str(marker)!r}).exists()\n"
+        "assert 'private-peer-answer' not in json.dumps(task)\n"
+        "print(json.dumps({'position':'support','rationale':"
+        "'private-peer-answer' if task['participant']=='A' else 'independent'}))\n"
+    ).encode()
+    record = DecisionRecord(id="d", proposal="test independent capture", participants={"A", "B"})
+    captures = collect_isolated_initial(record, (ContributorProgram("A", program), ContributorProgram("B", program)), sandbox)
+    assert [item.position.participant for item in captures] == ["A", "B"]
+    assert captures[0].position.rationale == "private-peer-answer"
+    assert captures[1].position.rationale == "independent"
+    assert captures[0].receipt.container_id != captures[1].receipt.container_id
+    assert marker.read_text() == "host-private-canary"
+
+
 @pytest.mark.parametrize("program,outcome", [
     ("import time;time.sleep(60)\n", "timeout"),
     ("import sys;sys.stdout.write('x'*1000000)\n", "output_limit"),

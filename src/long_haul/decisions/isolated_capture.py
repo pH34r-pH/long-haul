@@ -1,0 +1,115 @@
+"""Collect initial positions in separate instances of the existing gVisor sandbox.
+
+The host owns the task, participant/program bindings and executor. This helper
+does not authenticate event writers or authorize dispatch. Its inputs must not
+contain peer responses, and the event store must be inaccessible to workers.
+"""
+from __future__ import annotations
+
+import json
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..models import DecisionPosition
+from ..work.repository_evaluation_models import (
+    CandidateCommand,
+    SandboxExecutionReceipt,
+)
+from ..work.repository_models import content_digest
+from ..work.repository_sandbox import DockerGVisorSandbox, SandboxResult
+from .engine import DecisionRecord
+
+
+@dataclass(frozen=True)
+class ContributorProgram:
+    participant: str
+    program: bytes
+
+
+@dataclass(frozen=True)
+class IsolatedPosition:
+    position: DecisionPosition
+    program_digest: str
+    input_digest: str
+    receipt: SandboxExecutionReceipt
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate contributor output field")
+        result[key] = value
+    return result
+
+
+def _position(participant: str, output: bytes) -> DecisionPosition:
+    try:
+        data = json.loads(output.decode("utf-8"), object_pairs_hook=_unique_fields)
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise ValueError("invalid contributor output") from exc
+    allowed = {"position", "category", "rationale", "evidence"}
+    if not isinstance(data, dict) or "position" not in data or not data.keys() <= allowed:
+        raise ValueError("contributor output contains unsupported fields")
+    return DecisionPosition.model_validate({**data, "participant": participant})
+
+
+def _receipt(sandbox: DockerGVisorSandbox, result: SandboxResult) -> SandboxExecutionReceipt:
+    receipt = result.execution_receipt
+    if (result.outcome != "completed" or result.exit_code != 0 or not result.outputs_observed
+            or not result.startup_verified or receipt is None or result.receipt is None):
+        raise ValueError("contributor sandbox did not complete safely")
+    if not (_execution_matches(sandbox, receipt) and _output_matches(result, receipt)):
+        raise ValueError("contributor sandbox receipt does not match execution")
+    return receipt
+
+
+def _execution_matches(sandbox: DockerGVisorSandbox, receipt: SandboxExecutionReceipt) -> bool:
+    return (receipt.outcome == "completed" and receipt.exit_code == 0 and receipt.cleanup == "removed"
+            and receipt.process_stopped is True and receipt.startup_verified
+            and receipt.environment_fingerprint == sandbox.environment.fingerprint
+            and receipt.resolved_image_id == sandbox.image_id and receipt.provenance == "runtime-observation")
+
+
+def _output_matches(result: SandboxResult, receipt: SandboxExecutionReceipt) -> bool:
+    assert result.receipt is not None
+    return (receipt.stdout_digest == content_digest(result.stdout) and receipt.stderr_digest == content_digest(result.stderr)
+            and result.receipt.digest == receipt.fingerprint
+            and result.receipt.reference == "urn:long-haul:sandbox:" + receipt.container_id)
+
+
+def collect_isolated_initial(record: DecisionRecord, contributors: tuple[ContributorProgram, ...],
+                             sandbox: DockerGVisorSandbox) -> tuple[IsolatedPosition, ...]:
+    """Return no positions unless every separately contained contributor succeeds.
+
+    Programs are host-admitted bytes, not peer outputs. Each receives only the
+    same proposal and its assigned identity over stdin; no event log is mounted.
+    """
+    if type(sandbox) is not DockerGVisorSandbox:
+        raise ValueError("initial capture requires the trusted gVisor executor")
+    names = [item.participant for item in contributors]
+    if (record.resolution is not None or record.initial_positions or record.final_positions
+            or len(names) != len(set(names)) or set(names) != record.participants):
+        raise ValueError("initial capture needs an empty decision and exact participant coverage")
+    if any(not isinstance(item.program, bytes) or not 0 < len(item.program) <= 1048576 for item in contributors):
+        raise ValueError("contributor program must be bounded nonempty bytes")
+    frozen = tuple(ContributorProgram(item.participant, bytes(item.program)) for item in contributors)
+    captures = []
+    for item in frozen:
+        task = json.dumps({"decision_id": record.id, "proposal": record.proposal, "participant": item.participant},
+                          ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+        command = CandidateCommand(program="contributor.py", stdin=task, expected_stdout_digest=content_digest(b""))
+        with tempfile.TemporaryDirectory(prefix="long-haul-initial-") as directory:
+            root = Path(directory)
+            root.chmod(0o755)
+            program = root / "contributor.py"
+            program.write_bytes(item.program)
+            program.chmod(0o444)
+            result = sandbox.execute(root, command)
+        receipt = _receipt(sandbox, result)
+        captures.append(IsolatedPosition(_position(item.participant, result.stdout), content_digest(item.program),
+                                         content_digest(task.encode()), receipt))
+    if len({item.receipt.container_id for item in captures}) != len(captures):
+        raise ValueError("contributors must use distinct sandbox instances")
+    return tuple(captures)
