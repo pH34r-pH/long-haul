@@ -62,10 +62,6 @@ def read_dispatch_observation(events: Sequence[Event], decision_id: str) -> Disp
     start: Event | None = None
     terminal: Event | None = None
     for event in events:
-        if event.event_type != "request" or event.source not in (_SOURCE, _RESULT_SOURCE):
-            continue
-        if event.payload.get("decision_id") != decision_id:
-            continue
         serialized = event.model_dump_json()
         previous = seen.get(event.id)
         if previous is not None:
@@ -73,6 +69,9 @@ def read_dispatch_observation(events: Sequence[Event], decision_id: str) -> Disp
                 raise ValueError("conflicting dispatch event identity")
             continue
         seen[event.id] = serialized
+        if (event.event_type != "request" or event.source not in (_SOURCE, _RESULT_SOURCE)
+                or event.payload.get("decision_id") != decision_id):
+            continue
         if event.source == _SOURCE:
             if start is not None or terminal is not None:
                 raise ValueError("multiple dispatch starts for decision")
@@ -104,8 +103,9 @@ def _dispatch_observation(decision_id: str, start: Event, terminal: Event | None
 
 def _validate_dispatch_start(start: Event) -> None:
     payload = start.payload
-    if (not start.actor or not isinstance(payload.get("request_id"), str) or not payload["request_id"]
-            or not isinstance(payload.get("session_id"), str) or not payload["session_id"]
+    if (not start.actor or not isinstance(payload.get("request_id"), str) or not payload["request_id"].strip()
+            or len(payload["request_id"]) > 256
+            or not isinstance(payload.get("session_id"), str) or not payload["session_id"].strip()
             or payload.get("state") != "started" or not _digest(payload.get("request_fingerprint"))
             or not _digest(payload.get("runtime_fingerprint"))):
         raise ValueError("invalid dispatch start record")
@@ -173,7 +173,7 @@ def _validate_history(history: list[Event], grant: RuntimeDispatchGrant, identit
     if materialize_objections(history, record).blocking_for_decision():
         raise ValueError("active objection prevents runtime execution")
     _validate_capture_and_resolver(history, grant, identity)
-    _validate_not_dispatched(history, grant)
+    _validate_not_dispatched(history, grant, request.request_id)
 
 
 def _validate_capture_and_resolver(history: list[Event], grant: RuntimeDispatchGrant, identity: SessionIdentity) -> None:
@@ -189,10 +189,11 @@ def _validate_capture_and_resolver(history: list[Event], grant: RuntimeDispatchG
         raise ValueError("runtime execution requires the live resolving session")
 
 
-def _validate_not_dispatched(history: list[Event], grant: RuntimeDispatchGrant) -> None:
+def _validate_not_dispatched(history: list[Event], grant: RuntimeDispatchGrant, request_id: str) -> None:
     for event in history:
         if (event.event_type == "request" and event.source == _SOURCE
                 and (event.payload.get("decision_id") == grant.decision_id
+                     or event.payload.get("request_id") == request_id
                      or event.payload.get("request_fingerprint") == grant.request_fingerprint)):
             raise ValueError("decision or request was already dispatched")
 
@@ -229,7 +230,8 @@ class DecisionRuntimeDispatcher:
                  preflight: Callable[[], None] | None = None) -> ExecutionResult:
         snapshot = ExecutionRequest.model_validate(request.model_dump(mode="json"))
         grant = self._grant
-        if (snapshot.allow_unknown_runtime or execution_fingerprint(snapshot) != grant.request_fingerprint
+        if (not snapshot.request_id.strip() or len(snapshot.request_id) > 256 or snapshot.allow_unknown_runtime
+                or execution_fingerprint(snapshot) != grant.request_fingerprint
                 or snapshot.profile.runtime_id != self._adapter.runtime_id):
             raise ValueError("runtime request does not match the host grant")
 

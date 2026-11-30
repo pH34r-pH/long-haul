@@ -34,6 +34,7 @@ from long_haul.decisions.repository_evidence import (
 from long_haul.decisions.runtime_dispatch import (
     DecisionRuntimeDispatcher,
     RuntimeDispatchGrant,
+    _validate_not_dispatched,
     _validate_proposal,
     execution_fingerprint,
     execution_proposal,
@@ -166,6 +167,13 @@ def test_dispatch_requires_resolution_and_live_resolver_and_is_single_use(govern
         read_dispatch_observation([*lifecycle.store.events()[:-1], forged], "d")
     with pytest.raises(ValueError, match="conflicting dispatch event"):
         read_dispatch_observation([*lifecycle.store.events(), forged], "d")
+    other_decision = completion.model_copy(deep=True)
+    other_decision.payload["decision_id"] = "other"
+    with pytest.raises(ValueError, match="conflicting dispatch event"):
+        read_dispatch_observation([*lifecycle.store.events(), other_decision], "d")
+    different_grant = replace(dispatcher._grant, decision_id="other", request_fingerprint="sha256:" + "0" * 64)
+    with pytest.raises(ValueError, match="already dispatched"):
+        _validate_not_dispatched(lifecycle.store.events(), different_grant, request.request_id)
 
 
 def test_unresolved_objection_prevents_resolution_and_runtime(governed):
