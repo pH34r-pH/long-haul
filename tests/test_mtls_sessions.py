@@ -242,6 +242,34 @@ def test_other_writes_recheck_session_before_commit(certificates, tmp_path, oper
         client_sock.close()
 
 
+def test_reveal_rechecks_session_after_reading_history(certificates, tmp_path):
+    server, client = contexts(certificates, "a")
+    sessions = MutualTLSSessions(server)
+    now = datetime.now(UTC)
+    sessions.activate(SessionIdentity("A", "a", "embodiment", now + timedelta(minutes=5)),
+                      fingerprint(certificates, "a"), now - timedelta(seconds=1))
+    store = EventStore(tmp_path / "events.jsonl")
+    lifecycle = DecisionLifecycle.create(store, DecisionRecord(id="d", proposal="p", participants={"A"}),
+                                         actor="A", source="fixture")
+    adapter = TransportDecisionCapture(sessions, lifecycle)
+    server_sock, client_sock = connect(server, client)
+    authenticate = sessions.authenticate
+    calls = []
+    def expiring(connection):
+        calls.append(connection)
+        if len(calls) == 2:
+            raise ValueError("session expired during read")
+        return authenticate(connection)
+    try:
+        adapter.capture_initial(server_sock, DecisionPosition(participant="A", position=Position.SUPPORT))
+        with patch.object(sessions, "authenticate", side_effect=expiring), pytest.raises(ValueError, match="expired during read"):
+            adapter.reveal_initial(server_sock)
+        assert len(calls) == 2
+    finally:
+        server_sock.close()
+        client_sock.close()
+
+
 def test_transport_reveal_requires_complete_capture_and_authenticated_participant(certificates, tmp_path):
     server, client_a = contexts(certificates, "a")
     _, client_b = contexts(certificates, "b")

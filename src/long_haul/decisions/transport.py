@@ -52,7 +52,9 @@ class TransportDecisionCapture:
             record = self._lifecycle.record
             if identity.crew_id not in record.participants:
                 raise ValueError("authenticated session is not a decision participant")
-            return DecisionEngine().reveal_initial_positions(record)
+            positions = DecisionEngine().reveal_initial_positions(record)
+            self._recheck(connection, identity)
+            return positions
 
         return self._sessions.run_authenticated(connection, reveal)
 
