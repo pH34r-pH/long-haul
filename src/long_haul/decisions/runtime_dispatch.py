@@ -6,9 +6,11 @@ registry, grant, adapter and event store from workers and untrusted writers.
 from __future__ import annotations
 
 import json
+import re
 import ssl
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from ..events.store import Event, EventStore
 from ..mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
@@ -27,6 +29,7 @@ from .lifecycle import DecisionLifecycleEvent, materialize_decision
 from .objections import materialize_objections
 
 _SOURCE = "decision-runtime-dispatch-v1"
+_RESULT_SOURCE = "decision-runtime-result-v1"
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,75 @@ class RuntimeDispatchGrant:
     request_fingerprint: str
     runtime_fingerprint: str
     plan_fingerprint: str | None = None
+
+
+@dataclass(frozen=True)
+class DispatchObservation:
+    decision_id: str
+    request_id: str
+    request_fingerprint: str
+    start_event_id: str
+    state: Literal["started", "succeeded", "failed", "unknown", "invalid"]
+    result_fingerprint: str | None = None
+
+
+def _digest(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
+
+
+def read_dispatch_observation(events: Sequence[Event], decision_id: str) -> DispatchObservation | None:
+    """Rebuild the one-shot dispatch status; started/unknown do not permit retries."""
+    seen: dict[str, str] = {}
+    start: Event | None = None
+    terminal: Event | None = None
+    for event in events:
+        if event.event_type != "request" or event.source not in (_SOURCE, _RESULT_SOURCE):
+            continue
+        if event.payload.get("decision_id") != decision_id:
+            continue
+        serialized = event.model_dump_json()
+        previous = seen.get(event.id)
+        if previous is not None:
+            if previous != serialized:
+                raise ValueError("conflicting dispatch event identity")
+            continue
+        seen[event.id] = serialized
+        if event.source == _SOURCE:
+            if start is not None or terminal is not None:
+                raise ValueError("multiple dispatch starts for decision")
+            start = event
+        else:
+            if start is None or terminal is not None:
+                raise ValueError("dispatch outcome lacks one preceding start")
+            terminal = event
+    if start is None:
+        return None
+    return _dispatch_observation(decision_id, start, terminal)
+
+
+def _dispatch_observation(decision_id: str, start: Event, terminal: Event | None) -> DispatchObservation:
+    payload = start.payload
+    _validate_dispatch_start(start)
+    state, result = "started", None
+    if terminal is not None:
+        state, result = terminal.payload.get("state"), terminal.payload.get("result_fingerprint")
+        valid_state = state in ("succeeded", "failed", "unknown", "invalid")
+        valid_result = _digest(result) if state in ("succeeded", "failed") else result is None
+        if (not valid_state or not valid_result or terminal.actor != start.actor
+                or terminal.payload.get("start_event_id") != start.id
+                or terminal.payload.get("request_id") != payload["request_id"]
+                or terminal.payload.get("request_fingerprint") != payload["request_fingerprint"]):
+            raise ValueError("dispatch outcome does not match its start")
+    return DispatchObservation(decision_id, payload["request_id"], payload["request_fingerprint"], start.id, state, result)
+
+
+def _validate_dispatch_start(start: Event) -> None:
+    payload = start.payload
+    if (not start.actor or not isinstance(payload.get("request_id"), str) or not payload["request_id"]
+            or not isinstance(payload.get("session_id"), str) or not payload["session_id"]
+            or payload.get("state") != "started" or not _digest(payload.get("request_fingerprint"))
+            or not _digest(payload.get("runtime_fingerprint"))):
+        raise ValueError("invalid dispatch start record")
 
 
 def execution_fingerprint(request: ExecutionRequest) -> str:
@@ -179,15 +251,48 @@ class DecisionRuntimeDispatcher:
                 if preflight is not None:
                     preflight()
 
-            self._store.append_validated(event, validate)
+            start = self._store.append_validated(event, validate)
             self._check_live(connection, identity)
             self._check_runtime(snapshot)
             if preflight is not None:
                 preflight()
             self._check_live(connection, identity)
-            return self._adapter.execute(snapshot)
+            return self._invoke_and_record(snapshot, start, identity)
 
         return self._sessions.run_authenticated(connection, invoke)
+
+    def _invoke_and_record(self, request: ExecutionRequest, start: Event, identity: SessionIdentity) -> ExecutionResult:
+        try:
+            raw = self._adapter.execute(request)
+        except Exception:
+            self._record_result(start, identity, "unknown", None)
+            raise
+        try:
+            result = ExecutionResult.model_validate(raw.model_dump(mode="json"))
+            if (result.request_id != request.request_id or runtime_fingerprint(result.runtime) != self._grant.runtime_fingerprint
+                    or result.success and result.output is None):
+                raise ValueError("runtime result identity or success is inconsistent")
+            fingerprint = content_digest(canonical_json(result.model_dump(mode="json")).encode())
+        except (AttributeError, TypeError, ValueError, RecursionError) as exc:
+            self._record_result(start, identity, "invalid", None)
+            raise ValueError("runtime result cannot be verified") from exc
+        self._record_result(start, identity, "succeeded" if result.success else "failed", fingerprint)
+        return result
+
+    def _record_result(self, start: Event, identity: SessionIdentity,
+                       state: Literal["succeeded", "failed", "unknown", "invalid"], fingerprint: str | None) -> None:
+        event = Event(event_type="request", actor=identity.crew_id, source=_RESULT_SOURCE,
+                      payload={"decision_id": self._grant.decision_id, "request_id": start.payload["request_id"],
+                               "request_fingerprint": self._grant.request_fingerprint, "start_event_id": start.id,
+                               "state": state, "result_fingerprint": fingerprint})
+
+        def validate(history: list[Event], candidate: Event) -> None:
+            starts = [item for item in history if item.id == start.id and item.source == _SOURCE]
+            if (len(starts) != 1 or starts[0] != start or not candidate.event_hash
+                    or any(item.source == _RESULT_SOURCE and item.payload.get("start_event_id") == start.id for item in history)):
+                raise ValueError("runtime result does not match one uncompleted start")
+
+        self._store.append_validated(event, validate)
 
     def _check_live(self, connection: ssl.SSLSocket, identity: SessionIdentity) -> None:
         if self._sessions.authenticate(connection) != identity:

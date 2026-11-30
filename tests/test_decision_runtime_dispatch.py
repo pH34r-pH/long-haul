@@ -38,6 +38,7 @@ from long_haul.decisions.runtime_dispatch import (
     execution_fingerprint,
     execution_proposal,
     plan_fingerprint,
+    read_dispatch_observation,
     runtime_fingerprint,
 )
 from long_haul.decisions.transport import (
@@ -143,12 +144,28 @@ def test_dispatch_requires_resolution_and_live_resolver_and_is_single_use(govern
     with pytest.raises(ValueError, match="does not match"):
         dispatcher.execute(a, changed)
     assert not adapter.calls
-    assert dispatcher.execute(a, request).output == "ok"
+    result = dispatcher.execute(a, request)
+    assert result.output == "ok"
     assert len(adapter.calls) == 1
     with pytest.raises(ValueError, match="already dispatched"):
         dispatcher.execute(a, request)
     assert len(adapter.calls) == 1
-    assert lifecycle.store.events()[-1].source == "decision-runtime-dispatch-v1"
+    start, completion = lifecycle.store.events()[-2:]
+    assert start.source == "decision-runtime-dispatch-v1"
+    assert completion.source == "decision-runtime-result-v1"
+    assert completion.payload["start_event_id"] == start.id
+    assert completion.payload["state"] == "succeeded"
+    assert "ok" not in json.dumps(completion.payload)
+    observation = read_dispatch_observation(lifecycle.store.events(), "d")
+    assert observation.state == "succeeded"
+    assert observation.result_fingerprint == completion.payload["result_fingerprint"]
+    assert read_dispatch_observation([*lifecycle.store.events(), completion], "d") == observation
+    forged = completion.model_copy(deep=True)
+    forged.payload["start_event_id"] = "wrong"
+    with pytest.raises(ValueError, match="does not match"):
+        read_dispatch_observation([*lifecycle.store.events()[:-1], forged], "d")
+    with pytest.raises(ValueError, match="conflicting dispatch event"):
+        read_dispatch_observation([*lifecycle.store.events(), forged], "d")
 
 
 def test_unresolved_objection_prevents_resolution_and_runtime(governed):
@@ -189,6 +206,7 @@ def test_session_expiry_after_start_refuses_execution_and_retry(governed, monkey
     with pytest.raises(ValueError, match="session expired"):
         dispatcher.execute(a, request)
     assert lifecycle.store.events()[-1].source == "decision-runtime-dispatch-v1"
+    assert read_dispatch_observation(lifecycle.store.events(), "d").state == "started"
     assert not adapter.calls
     monkeypatch.setattr(sessions, "authenticate", authenticate)
     with pytest.raises(ValueError, match="already dispatched"):
@@ -201,6 +219,31 @@ def test_untrusted_resolution_source_never_invokes_adapter(governed):
     with pytest.raises(ValueError, match="live resolving session"):
         dispatcher.execute(a, request)
     assert not adapter.calls
+
+
+@pytest.mark.parametrize("mode", ["failed", "invalid", "exception"])
+def test_dispatch_records_redacted_non_success_without_retry(governed, monkeypatch, mode):
+    lifecycle, resolver, dispatcher, request, adapter, a, _b = governed
+    resolver.resolve(a)
+    def execute(snapshot):
+        if mode == "exception":
+            raise RuntimeError("private adapter error")
+        return ExecutionResult(request_id="wrong" if mode == "invalid" else snapshot.request_id,
+                               runtime=adapter.identity(), success=False, error_detail="private diagnostic")
+    monkeypatch.setattr(adapter, "execute", execute)
+    if mode == "failed":
+        assert not dispatcher.execute(a, request).success
+    else:
+        with pytest.raises(RuntimeError if mode == "exception" else ValueError):
+            dispatcher.execute(a, request)
+    start, terminal = lifecycle.store.events()[-2:]
+    assert terminal.payload["start_event_id"] == start.id
+    assert terminal.payload["state"] == ("unknown" if mode == "exception" else mode)
+    assert read_dispatch_observation(lifecycle.store.events(), "d").state == terminal.payload["state"]
+    assert "private" not in json.dumps(terminal.payload)
+    assert bool(terminal.payload["result_fingerprint"]) is (mode == "failed")
+    with pytest.raises(ValueError, match="already dispatched"):
+        dispatcher.execute(a, request)
 
 
 def test_decision_proposal_binds_full_request_with_exact_json_types(governed):
