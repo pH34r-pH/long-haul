@@ -46,14 +46,44 @@ class CandidateResult:
     evidence: BenchmarkObservation | None = None
     preemption_penalty: int = 0
     rank: tuple[int, int, int, float] | None = None
+    # Set by ``Scheduler.select`` on the winner: other eligible plans whose rank is identical, i.e. plans the evidence
+    # does not distinguish.  A non-empty list means the winner was chosen by tie-break, not by evidence.
+    tied_with: list[str] = field(default_factory=list)
 
     @property
     def preemption_preference(self) -> int:
         """Backward-compatible alias for ``preemption_penalty`` (1 = penalized)."""
         return self.preemption_penalty
 
+@dataclass(frozen=True)
+class SelectionPolicy:
+    """Opt-in choices the documented defaults leave out.  The defaults are the documented behaviour.
+
+    ``evidence`` says what several distinct comparable observations of one plan mean.  ``fail_closed`` (default, the
+    documented invariant): they retain uncertainty, so the plan has no evidence.  That is not monotone: a second, agreeing
+    measurement removes the plan's evidence and can demote it below a rival.  ``conservative``: the plan is judged by its
+    slowest comparable observation, so an agreeing measurement never changes the rank and a disagreeing one can only lower it.
+
+    ``tie_break_modes`` (default ``None``: plain ``plan_id`` order, the documented behaviour) lists modes in order of
+    preference, applied to plans with identical rank before ``plan_id``.
+    """
+
+    evidence: Literal["fail_closed", "conservative"] = "fail_closed"
+    tie_break_modes: tuple[ExecutionMode, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.evidence not in ("fail_closed", "conservative"):
+            raise ValueError("evidence must be fail_closed or conservative")
+        if self.tie_break_modes is not None:
+            object.__setattr__(self, "tie_break_modes", tuple(self.tie_break_modes))
+            if len(set(self.tie_break_modes)) != len(self.tie_break_modes):
+                raise ValueError("tie_break_modes must not repeat a mode")
+
+
 class Scheduler:
-    def __init__(self, vessels: Iterable[Vessel], links: Iterable[Link] = (), benchmarks: Iterable[BenchmarkObservation] = (), validations: Iterable[ProfileValidation] = (), current_runtimes: Iterable[RuntimeIdentity] = (), *, now: datetime | None = None):
+    def __init__(self, vessels: Iterable[Vessel], links: Iterable[Link] = (), benchmarks: Iterable[BenchmarkObservation] = (), validations: Iterable[ProfileValidation] = (), current_runtimes: Iterable[RuntimeIdentity] = (), *, now: datetime | None = None,
+                 policy: SelectionPolicy | None = None):
+        self.policy = policy or SelectionPolicy()
         self.vessels = list(vessels); self.links = list(links); self.benchmarks = list(benchmarks)
         self.vessels_by_id = {v.id: v for v in self.vessels}
         self.now = now or datetime.now(UTC)
@@ -121,7 +151,18 @@ class Scheduler:
         # No scientific aggregation/sample policy is implied by storage order.
         # Multiple records retain uncertainty until a caller defines that policy.
         unique = {json.dumps(b.model_dump(mode="json", exclude={"id"}), sort_keys=True, allow_nan=False): b for b in sorted(comparable, key=lambda b: b.id)}
-        return next(iter(unique.values())) if len(unique) == 1 else None
+        if len(unique) == 1:
+            return next(iter(unique.values()))
+        if len(unique) > 1 and self.policy.evidence == "conservative":
+            return min(unique.values(), key=lambda b: (self._throughput(b), b.id))
+        return None
+
+    @staticmethod
+    def _throughput(benchmark: BenchmarkObservation) -> float:
+        """The metric a plan is ranked by (prefill for prompt-only workloads, otherwise decode); finite once validated."""
+        prompt_only = benchmark.workload.prompt_tokens and not benchmark.workload.output_tokens
+        value = benchmark.prefill_tps if prompt_only else benchmark.decode_tps
+        return float("inf") if value is None else value
 
     @staticmethod
     def _compatible_observation(benchmark: BenchmarkObservation, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile, runtime: RuntimeIdentity) -> bool:
@@ -293,13 +334,26 @@ class Scheduler:
             efficiency = -(throughput or 0.0)
             result.rank = (-measured, result.preemption_penalty, -continuity, efficiency)
         ineligible_rank = (1, 1, 1, float("inf"))
+        mode_order = {mode: index for index, mode in enumerate(self.policy.tie_break_modes or ())}
+        unlisted = len(mode_order)
         return sorted(
             items,
-            key=lambda c: (not c.eligible, c.rank if c.eligible and c.rank is not None else ineligible_rank, c.plan.plan_id),
+            key=lambda c: (
+                not c.eligible,
+                c.rank if c.eligible and c.rank is not None else ineligible_rank,
+                mode_order.get(c.plan.mode, unlisted),
+                c.plan.plan_id,
+            ),
         )
     def select(self, mission: MissionRequirements, profiles: Iterable[InferenceProfile]) -> CandidateResult:
-        profiles_by_id = {p.id:p for p in profiles}
+        profiles_by_id: dict[str, InferenceProfile] = {}
+        for profile in profiles:
+            earlier = profiles_by_id.setdefault(profile.id, profile)
+            if earlier != profile:  # the same definition listed twice is harmless; two definitions of one id are not
+                raise ValueError(f"duplicate profile id with different definitions: {profile.id!r}")
         candidates = [self.evaluate(mission, plan, profiles_by_id[plan.inference_profile_id]) for plan in self.generate(profiles_by_id.values())]
         ranked = self.rank(candidates)
         if not any(c.eligible for c in ranked): raise ValueError("no eligible plan: " + "; ".join(r for c in ranked for r in c.reasons))
-        return next(c for c in ranked if c.eligible)
+        winner = next(c for c in ranked if c.eligible)
+        winner.tied_with = [c.plan.plan_id for c in ranked if c.eligible and c is not winner and c.rank == winner.rank]
+        return winner
