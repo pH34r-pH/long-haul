@@ -5,6 +5,7 @@ registry, grant, adapter and event store from workers and untrusted writers.
 """
 from __future__ import annotations
 
+import json
 import ssl
 from dataclasses import dataclass
 
@@ -43,8 +44,35 @@ def runtime_fingerprint(runtime: RuntimeIdentity) -> str:
     return content_digest(canonical_json(runtime.model_dump(mode="json")).encode())
 
 
-def _validate_history(history: list[Event], grant: RuntimeDispatchGrant, identity: SessionIdentity) -> None:
+def execution_proposal(task: str, request: ExecutionRequest) -> str:
+    """Freeze the complete request into the participant-visible decision task.
+
+    The trusted host must admit the request for disclosure to contributors and
+    event storage before creating the decision.
+    """
+    if not task.strip():
+        raise ValueError("execution proposal needs a nonempty task")
+    return canonical_json({"schema": "runtime-decision-v1", "task": task,
+                           "request": request.model_dump(mode="json")})
+
+
+def _validate_proposal(proposal: str, request: ExecutionRequest) -> None:
+    try:
+        data = json.loads(proposal)
+        if (not isinstance(data, dict) or set(data) != {"schema", "task", "request"}
+                or data["schema"] != "runtime-decision-v1" or not isinstance(data["task"], str)
+                or not data["task"].strip()
+                or canonical_json(data["request"]) != canonical_json(request.model_dump(mode="json"))
+                or canonical_json(data) != proposal):
+            raise ValueError("proposal mismatch")
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError("decision proposal does not bind the exact runtime request") from exc
+
+
+def _validate_history(history: list[Event], grant: RuntimeDispatchGrant, identity: SessionIdentity,
+                      request: ExecutionRequest) -> None:
     record = materialize_decision(history, grant.decision_id)
+    _validate_proposal(record.proposal, request)
     if record.resolution not in ("consensus", "consent", "scoped_authority"):
         raise ValueError("decision has no execution-eligible resolution")
     if record.action != "runtime-execution:" + grant.request_fingerprint:
@@ -102,7 +130,7 @@ class DecisionRuntimeDispatcher:
             def validate(history: list[Event], candidate: Event) -> None:
                 if not candidate.event_hash or not history or not history[-1].event_hash:
                     raise ValueError("runtime dispatch requires a chained event store")
-                _validate_history(history, grant, identity)
+                _validate_history(history, grant, identity, snapshot)
                 self._check_live(connection, identity)
                 self._check_runtime(snapshot)
 

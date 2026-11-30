@@ -1,4 +1,6 @@
 """Real TLS plus controlled sandbox/runtime doubles; no production authority claim."""
+import json
+
 import pytest
 from test_decision_isolation import _sandbox
 from test_mtls_sessions import connect, paired_sessions
@@ -12,7 +14,9 @@ from long_haul.decisions.isolated_capture import (
 from long_haul.decisions.runtime_dispatch import (
     DecisionRuntimeDispatcher,
     RuntimeDispatchGrant,
+    _validate_proposal,
     execution_fingerprint,
+    execution_proposal,
     runtime_fingerprint,
 )
 from long_haul.decisions.transport import (
@@ -21,6 +25,7 @@ from long_haul.decisions.transport import (
 )
 from long_haul.events import EventStore
 from long_haul.models import InferenceProfile, ModelArtifact
+from long_haul.resource_policy_models import canonical_json
 from long_haul.runtime import (
     ExecutionRequest,
     ExecutionResult,
@@ -57,13 +62,17 @@ def governed(certificates, tmp_path, monkeypatch):
     a, ca = connect(server, client_a)
     b, cb = connect(server, client_b)
     store = EventStore(tmp_path / "events.jsonl")
-    record = DecisionRecord(id="d", proposal="p", participants={"A", "B"}, authority_scopes={"A": {"runtime"}})
-    lifecycle = DecisionLifecycle.create(store, record, actor="A", source="trusted-host")
-    sandbox, _ = _sandbox(monkeypatch, lambda _task, _index: b'{"position":"support"}')
-    capture_isolated_initial(lifecycle, (ContributorProgram("A", b"a"), ContributorProgram("B", b"b")), sandbox, actor="A")
     profile = InferenceProfile(id="p", artifact=ModelArtifact(foundation="fixture"), runtime_id="fixture",
                                strategy="resident", participating_resources=["cpu"])
     request = ExecutionRequest(request_id="r", profile=profile, prompt="bounded")
+    record = DecisionRecord(id="d", proposal=execution_proposal("consider execution", request),
+                            participants={"A", "B"}, authority_scopes={"A": {"runtime"}})
+    lifecycle = DecisionLifecycle.create(store, record, actor="A", source="trusted-host")
+    def contribute(task, _index):
+        assert json.loads(task["proposal"])["request"] == request.model_dump(mode="json")
+        return b'{"position":"support"}'
+    sandbox, _ = _sandbox(monkeypatch, contribute)
+    capture_isolated_initial(lifecycle, (ContributorProgram("A", b"a"), ContributorProgram("B", b"b")), sandbox, actor="A")
     adapter = _Adapter()
     grant = RuntimeDispatchGrant("d", "A", execution_fingerprint(request), runtime_fingerprint(adapter.identity()))
     resolver = TransportDecisionCapture(sessions, lifecycle, resolution_grant=DecisionResolutionGrant(
@@ -144,3 +153,15 @@ def test_untrusted_resolution_source_never_invokes_adapter(governed):
     with pytest.raises(ValueError, match="live resolving session"):
         dispatcher.execute(a, request)
     assert not adapter.calls
+
+
+def test_decision_proposal_binds_full_request_with_exact_json_types(governed):
+    lifecycle, _resolver, _dispatcher, request, _adapter, _a, _b = governed
+    proposal = json.loads(lifecycle.record.proposal)
+    proposal["request"]["prompt"] = "a different action"
+    with pytest.raises(ValueError, match="exact runtime request"):
+        _validate_proposal(canonical_json(proposal), request)
+    proposal["request"] = request.model_dump(mode="json")
+    proposal["request"]["allow_unknown_runtime"] = 0
+    with pytest.raises(ValueError, match="exact runtime request"):
+        _validate_proposal(canonical_json(proposal), request)
