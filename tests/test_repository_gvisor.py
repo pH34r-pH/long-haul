@@ -74,11 +74,13 @@ def test_worker_workspace_and_candidate_cannot_see_sealed_or_control_material(tm
 
 
 def test_isolated_initial_contributors_cannot_see_peer_or_host_material(tmp_path, sandbox, monkeypatch):
+    from long_haul.decisions import DecisionLifecycle
     from long_haul.decisions.engine import DecisionRecord
     from long_haul.decisions.isolated_capture import (
         ContributorProgram,
-        collect_isolated_initial,
+        capture_isolated_initial,
     )
+    from long_haul.events import EventStore
 
     marker = tmp_path / "host-private"
     marker.write_text("host-private-canary")
@@ -96,11 +98,15 @@ def test_isolated_initial_contributors_cannot_see_peer_or_host_material(tmp_path
         "'private-peer-answer' if task['participant']=='A' else 'independent'}))\n"
     ).encode()
     record = DecisionRecord(id="d", proposal="test independent capture", participants={"A", "B"})
-    captures = collect_isolated_initial(record, (ContributorProgram("A", program), ContributorProgram("B", program)), sandbox)
+    lifecycle = DecisionLifecycle.create(EventStore(tmp_path / "decision-events.jsonl"), record,
+                                         actor="A", source="trusted-fixture")
+    captures = capture_isolated_initial(lifecycle, (ContributorProgram("A", program), ContributorProgram("B", program)),
+                                        sandbox, actor="A")
     assert [item.position.participant for item in captures] == ["A", "B"]
     assert captures[0].position.rationale == "private-peer-answer"
     assert captures[1].position.rationale == "independent"
     assert captures[0].receipt.container_id != captures[1].receipt.container_id
+    assert lifecycle.record.initial_positions == tuple(item.position for item in captures)
     assert marker.read_text() == "host-private-canary"
 
 

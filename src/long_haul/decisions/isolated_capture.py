@@ -11,12 +11,14 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import Field
+
 from ..models import DecisionPosition
 from ..work.repository_evaluation_models import (
     CandidateCommand,
     SandboxExecutionReceipt,
 )
-from ..work.repository_models import content_digest
+from ..work.repository_models import FrozenProjection, content_digest
 from ..work.repository_sandbox import DockerGVisorSandbox, SandboxResult
 from .engine import DecisionRecord
 
@@ -27,12 +29,16 @@ class ContributorProgram:
     program: bytes
 
 
-@dataclass(frozen=True)
-class IsolatedPosition:
+class IsolatedPosition(FrozenProjection):
     position: DecisionPosition
-    program_digest: str
-    input_digest: str
+    program_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    input_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     receipt: SandboxExecutionReceipt
+
+
+def task_input(record: DecisionRecord, participant: str) -> str:
+    return json.dumps({"decision_id": record.id, "proposal": record.proposal, "participant": participant},
+                      ensure_ascii=True, sort_keys=True, separators=(",", ":"))
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -97,8 +103,7 @@ def collect_isolated_initial(record: DecisionRecord, contributors: tuple[Contrib
     frozen = tuple(ContributorProgram(item.participant, bytes(item.program)) for item in contributors)
     captures = []
     for item in frozen:
-        task = json.dumps({"decision_id": record.id, "proposal": record.proposal, "participant": item.participant},
-                          ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+        task = task_input(record, item.participant)
         command = CandidateCommand(program="contributor.py", stdin=task, expected_stdout_digest=content_digest(b""))
         with tempfile.TemporaryDirectory(prefix="long-haul-initial-") as directory:
             root = Path(directory)
@@ -108,8 +113,29 @@ def collect_isolated_initial(record: DecisionRecord, contributors: tuple[Contrib
             program.chmod(0o444)
             result = sandbox.execute(root, command)
         receipt = _receipt(sandbox, result)
-        captures.append(IsolatedPosition(_position(item.participant, result.stdout), content_digest(item.program),
-                                         content_digest(task.encode()), receipt))
+        captures.append(IsolatedPosition(position=_position(item.participant, result.stdout),
+                                         program_digest=content_digest(item.program),
+                                         input_digest=content_digest(task.encode()), receipt=receipt))
     if len({item.receipt.container_id for item in captures}) != len(captures):
         raise ValueError("contributors must use distinct sandbox instances")
     return tuple(captures)
+
+
+def capture_isolated_initial(lifecycle, contributors: tuple[ContributorProgram, ...],
+                             sandbox: DockerGVisorSandbox, *, actor: str) -> tuple[IsolatedPosition, ...]:
+    """Collect a batch and append it only if the original event head still holds.
+
+    This entry point belongs to the trusted host; it neither authenticates
+    event writers nor authorizes consequential dispatch.
+    """
+    from .lifecycle import materialize_decision
+
+    replay = lifecycle.store.read_replay(strict=True)
+    if replay.checkpoint is None or replay.quarantined:
+        raise ValueError("isolated capture requires an intact chained decision history")
+    record = materialize_decision(replay.events, lifecycle.decision_id)
+    if actor not in record.participants:
+        raise ValueError("isolated capture coordinator must be a participant")
+    captures = collect_isolated_initial(record, contributors, sandbox)
+    lifecycle.capture_initial_batch(captures, expected_head=replay.checkpoint.head_hash, actor=actor)
+    return captures

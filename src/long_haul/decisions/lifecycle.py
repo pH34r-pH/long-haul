@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from ..events.store import Event, EventStore
 from ..models import DecisionPosition
+from ..work.repository_models import content_digest
 from .engine import DecisionEngine, DecisionRecord, Resolution
+from .isolated_capture import IsolatedPosition, task_input
 from .objections import ObjectionTransition, materialize_objections
 
 
@@ -16,10 +18,11 @@ class DecisionLifecycleEvent(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     schema_version: Literal[1] = 1
-    operation: Literal["created", "initial_captured", "final_captured", "resolved"]
+    operation: Literal["created", "initial_captured", "initial_batch_captured", "final_captured", "resolved"]
     decision_id: str
     record: DecisionRecord | None = None
     position: DecisionPosition | None = None
+    batch: tuple[IsolatedPosition, ...] | None = None
     resolution: Resolution | None = None
     action: str | None = None
     authority_holder: str | None = None
@@ -30,6 +33,8 @@ class DecisionLifecycleEvent(BaseModel):
             _validate_creation_payload(self)
         elif self.operation in ("initial_captured", "final_captured"):
             _validate_position_payload(self)
+        elif self.operation == "initial_batch_captured":
+            _validate_batch_payload(self)
         else:
             _validate_resolution_payload(self)
         return self
@@ -48,7 +53,7 @@ def _validate_creation_payload(event: DecisionLifecycleEvent) -> None:
     )
     extra_payload = any(
         value is not None
-        for value in (event.position, event.resolution, event.action, event.authority_holder)
+        for value in (event.position, event.batch, event.resolution, event.action, event.authority_holder)
     )
     if invalid_record or extra_payload:
         raise ValueError("decision creation needs a matching unresolved empty record")
@@ -58,15 +63,21 @@ def _validate_position_payload(event: DecisionLifecycleEvent) -> None:
     position_missing = event.position is None
     extra_payload = any(
         value is not None
-        for value in (event.record, event.resolution, event.action, event.authority_holder)
+        for value in (event.record, event.batch, event.resolution, event.action, event.authority_holder)
     )
     if position_missing or extra_payload:
         raise ValueError("position event needs only its typed position")
 
 
+def _validate_batch_payload(event: DecisionLifecycleEvent) -> None:
+    extra = (event.record, event.position, event.resolution, event.action, event.authority_holder)
+    if not event.batch or any(value is not None for value in extra):
+        raise ValueError("initial batch event needs only its captured positions")
+
+
 def _validate_resolution_payload(event: DecisionLifecycleEvent) -> None:
     invalid_action = not event.action or not event.action.strip()
-    extra_payload = event.record is not None or event.position is not None
+    extra_payload = event.record is not None or event.position is not None or event.batch is not None
     if event.resolution is None or invalid_action or extra_payload:
         raise ValueError("resolution event needs a resolution and nonempty action")
 
@@ -132,6 +143,8 @@ def _advance_decision(
         raise ValueError("decision transition precedes its creation event")
     if record.resolution is not None:
         raise ValueError("decision event follows its terminal resolution")
+    if transition.operation == "initial_batch_captured":
+        return _capture_batch(record, event, transition, engine)
     if transition.operation in ("initial_captured", "final_captured"):
         return _capture_position(record, event, transition, engine)
     if transition.resolution == "scoped_authority" and transition.authority_holder != event.actor:
@@ -163,6 +176,31 @@ def _capture_position(
     if transition.operation == "initial_captured":
         return engine.capture_initial(record, position)
     return engine.capture_final(record, position)
+
+
+def _capture_batch(record: DecisionRecord, event: Event, transition: DecisionLifecycleEvent,
+                   engine: DecisionEngine) -> DecisionRecord:
+    batch = transition.batch or ()
+    names = [item.position.participant for item in batch]
+    containers = [item.receipt.container_id for item in batch]
+    if (event.source != "isolated-gvisor-initial-v1" or record.initial_positions or record.final_positions
+            or len(names) != len(set(names)) or set(names) != record.participants
+            or len(containers) != len(set(containers))):
+        raise ValueError("isolated batch requires empty history and exact independent participant coverage")
+    for item in batch:
+        if (item.input_digest != content_digest(task_input(record, item.position.participant).encode())
+                or not _valid_capture_receipt(item)):
+            raise ValueError("isolated batch has invalid task or runtime provenance")
+        record = engine.capture_initial(record, item.position)
+    return record
+
+
+def _valid_capture_receipt(item: IsolatedPosition) -> bool:
+    receipt = item.receipt
+    return (receipt.outcome == "completed" and receipt.exit_code == 0 and receipt.cleanup == "removed"
+            and receipt.process_stopped is True and receipt.startup_verified
+            and receipt.provenance == "runtime-observation" and bool(receipt.resolved_image_id)
+            and bool(receipt.stdout_digest) and bool(receipt.stderr_digest))
 
 
 def _resolve_decision(
@@ -251,6 +289,22 @@ class DecisionLifecycle:
             actor,
             source, precommit,
         )
+
+    def capture_initial_batch(self, batch: tuple[IsolatedPosition, ...], *, expected_head: str,
+                              actor: str) -> DecisionRecord:
+        """Append one complete host-collected batch if history has not moved."""
+        transition = DecisionLifecycleEvent(operation="initial_batch_captured", decision_id=self.decision_id, batch=batch)
+        projected: list[DecisionRecord] = []
+        event = Event(event_type="decision_lifecycle", actor=actor, source="isolated-gvisor-initial-v1",
+                      payload=transition.model_dump(mode="json"))
+
+        def validate(history: list[Event], candidate: Event) -> None:
+            if not history or history[-1].event_hash != expected_head:
+                raise ValueError("decision history changed during isolated capture")
+            projected.append(materialize_decision((*history, candidate), self.decision_id))
+
+        self.store.append_validated(event, validate)
+        return projected[0]
 
     def resolve(
         self,

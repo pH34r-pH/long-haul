@@ -5,11 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from long_haul.decisions import DecisionLifecycle, materialize_decision
 from long_haul.decisions.engine import DecisionRecord
 from long_haul.decisions.isolated_capture import (
     ContributorProgram,
+    capture_isolated_initial,
     collect_isolated_initial,
 )
+from long_haul.events import Event, EventStore
 from long_haul.work.repository_evaluation_models import SandboxExecutionReceipt
 from long_haul.work.repository_models import DigestReference, content_digest
 from long_haul.work.repository_sandbox import DockerGVisorSandbox, SandboxResult
@@ -87,3 +90,57 @@ def test_invalid_receipt_cannot_return_a_partial_batch(monkeypatch):
         collect_isolated_initial(record, (ContributorProgram("A", b"a"), ContributorProgram("B", b"b")), sandbox)
     assert len(seen) == 2
     assert all(not root.exists() for _, root, _ in seen)
+
+
+def test_batch_is_one_event_and_replays_with_runtime_provenance(monkeypatch, tmp_path):
+    sandbox, _ = _sandbox(monkeypatch, lambda task, _index: json.dumps(
+        {"position": "support", "rationale": task["participant"]}).encode())
+    store = EventStore(tmp_path / "events.jsonl")
+    record = DecisionRecord(id="d", proposal="p", participants={"A", "B"})
+    lifecycle = DecisionLifecycle.create(store, record, actor="A", source="fixture")
+    captures = capture_isolated_initial(lifecycle, (ContributorProgram("A", b"a"), ContributorProgram("B", b"b")),
+                                        sandbox, actor="A")
+    events = store.events()
+    assert len(events) == 2
+    assert events[-1].payload["operation"] == "initial_batch_captured"
+    assert len(events[-1].payload["batch"]) == 2
+    assert events[-1].payload["batch"][0]["receipt"]["container_id"] == captures[0].receipt.container_id
+    replayed = materialize_decision(EventStore(store.path).events(), "d")
+    assert replayed.initial_positions == tuple(item.position for item in captures)
+    assert replayed == lifecycle.record
+
+
+@pytest.mark.parametrize("field", ["input_digest", "duplicate_participant", "cleanup"])
+def test_replay_rejects_forged_batch_provenance(monkeypatch, tmp_path, field):
+    sandbox, _ = _sandbox(monkeypatch, lambda _task, _index: b'{"position":"support"}')
+    store = EventStore(tmp_path / "events.jsonl")
+    lifecycle = DecisionLifecycle.create(store, DecisionRecord(id="d", proposal="p", participants={"A", "B"}),
+                                         actor="A", source="fixture")
+    capture_isolated_initial(lifecycle, (ContributorProgram("A", b"a"), ContributorProgram("B", b"b")), sandbox, actor="A")
+    events = store.events()
+    bad = events[-1].model_copy(deep=True)
+    batch = bad.payload["batch"]
+    if field == "input_digest":
+        batch[0]["input_digest"] = "sha256:" + "0" * 64
+    elif field == "duplicate_participant":
+        batch[1]["position"]["participant"] = "A"
+    else:
+        batch[0]["receipt"]["cleanup"] = "failed"
+    with pytest.raises(ValueError, match="isolated batch"):
+        materialize_decision([events[0], bad], "d")
+
+
+def test_concurrent_history_change_rejects_whole_batch(monkeypatch, tmp_path):
+    store = EventStore(tmp_path / "events.jsonl")
+    record = DecisionRecord(id="d", proposal="p", participants={"A", "B"})
+    lifecycle = DecisionLifecycle.create(store, record, actor="A", source="fixture")
+    def respond(_task, index):
+        if index == 2:
+            EventStore(store.path).append(Event(event_type="observation", source="competing-writer"))
+        return b'{"position":"support"}'
+    sandbox, _ = _sandbox(monkeypatch, respond)
+    with pytest.raises(ValueError, match="history changed"):
+        capture_isolated_initial(lifecycle, (ContributorProgram("A", b"a"), ContributorProgram("B", b"b")),
+                                 sandbox, actor="A")
+    assert [event.event_type for event in store.events()] == ["decision_lifecycle", "observation"]
+    assert lifecycle.record.initial_positions == ()
