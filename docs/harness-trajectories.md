@@ -130,6 +130,10 @@ The worker process wall deadline includes Pi startup; trusted acquisition,
 projection, Docker control and post-cleanup Git freeze are separately bounded
 control costs. Unsupported token-metered contracts decline. Ended actions feed
 the existing progress monitor; no-progress exhaustion terminates the attempt.
+A successful verification counts as progress at most `verification_allowance`
+times (default 2) between state changes or recoveries, so an endless alternation
+of verifications cannot stall an attempt indefinitely; raise the allowance or
+`max_no_progress_steps` for workloads with long legitimate verification sweeps.
 Optional EventStore integration appends normalized actions and interventions.
 
 Cancellation clears queued messages and aborts the active run. Every path then
