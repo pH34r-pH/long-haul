@@ -12,7 +12,12 @@ from unittest.mock import patch
 
 import pytest
 
-from long_haul.decisions import DecisionLifecycle, DecisionRecord, RaiseObjectionCommand
+from long_haul.decisions import (
+    DecisionLifecycle,
+    DecisionRecord,
+    NarrowObjectionCommand,
+    RaiseObjectionCommand,
+)
 from long_haul.decisions.transport import TransportDecisionCapture
 from long_haul.events import EventStore
 from long_haul.mcp.mtls_sessions import MutualTLSSessions, SessionIdentity
@@ -201,12 +206,21 @@ def test_transport_reveal_requires_complete_capture_and_authenticated_participan
         assert adapter.raise_objection(b, objection) is None
         assert store.events()[-1].actor == "B"
         assert store.events()[-1].source == "mtls-session:b"
+        narrow = NarrowObjectionCommand(objection_id="objection", expected_revision=1,
+                                       scope="bounded runtime", reason="clarification", evidence_refs=("fixture:evidence",))
+        with pytest.raises(ValueError, match="authenticated raiser"):
+            adapter.narrow_own_objection(a, narrow)
+        assert adapter.narrow_own_objection(b, narrow) is None
+        with pytest.raises(ValueError, match="stale objection revision"):
+            adapter.narrow_own_objection(b, narrow)
         assert adapter.capture_final(b, DecisionPosition(participant="B", position=Position.SUPPORT)) is None
         sessions.revoke("b")
         with pytest.raises(ValueError, match="revoked"):
             adapter.reveal_initial(b)
         with pytest.raises(ValueError, match="revoked"):
             adapter.raise_objection(b, objection)
+        with pytest.raises(ValueError, match="revoked"):
+            adapter.narrow_own_objection(b, narrow)
     finally:
         for pair in connections:
             for sock in pair:
