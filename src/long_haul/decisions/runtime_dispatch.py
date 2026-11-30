@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import ssl
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..events.store import Event, EventStore
@@ -137,12 +138,23 @@ class DecisionRuntimeDispatcher:
         return self._execute(connection, request)
 
     def _execute_selected(self, connection: ssl.SSLSocket, request: ExecutionRequest,
-                          plan: ExecutionPlan) -> ExecutionResult:
-        if self._grant.plan_fingerprint is None or plan_fingerprint(plan) != self._grant.plan_fingerprint:
-            raise ValueError("selected plan differs from the runtime grant")
-        return self._execute(connection, request)
+                          plan: ExecutionPlan, admission: object) -> ExecutionResult:
+        from ..scheduler.dispatch import PlanAdmission, _check_admission
 
-    def _execute(self, connection: ssl.SSLSocket, request: ExecutionRequest) -> ExecutionResult:
+        selected = ExecutionPlan.model_validate(plan.model_dump(mode="json"))
+        if (type(admission) is not PlanAdmission or self._grant.plan_fingerprint is None
+                or plan_fingerprint(selected) != self._grant.plan_fingerprint):
+            raise ValueError("selected plan differs from the runtime grant")
+
+        def recheck() -> None:
+            if plan_fingerprint(selected) != self._grant.plan_fingerprint:
+                raise ValueError("selected plan changed before execution")
+            _check_admission(admission, self._adapter, selected, request)
+
+        return self._execute(connection, request, preflight=recheck)
+
+    def _execute(self, connection: ssl.SSLSocket, request: ExecutionRequest,
+                 preflight: Callable[[], None] | None = None) -> ExecutionResult:
         snapshot = ExecutionRequest.model_validate(request.model_dump(mode="json"))
         grant = self._grant
         if (snapshot.allow_unknown_runtime or execution_fingerprint(snapshot) != grant.request_fingerprint
@@ -164,10 +176,14 @@ class DecisionRuntimeDispatcher:
                 _validate_history(history, grant, identity, snapshot)
                 self._check_live(connection, identity)
                 self._check_runtime(snapshot)
+                if preflight is not None:
+                    preflight()
 
             self._store.append_validated(event, validate)
             self._check_live(connection, identity)
             self._check_runtime(snapshot)
+            if preflight is not None:
+                preflight()
             self._check_live(connection, identity)
             return self._adapter.execute(snapshot)
 

@@ -279,6 +279,36 @@ def test_selected_plan_is_rechecked_against_current_runtime_and_lease(governed, 
 
 
 @pytest.mark.parametrize("governed", ["plan"], indirect=True)
+@pytest.mark.parametrize("fail_on_check", [1, 2])
+def test_crew_lease_loss_during_commit_never_invokes_adapter(governed, monkeypatch, fail_on_check):
+    lifecycle, resolver, dispatcher, request, adapter, a, _b = governed
+    scheduler, mission, candidate, vessel = _selection(request, adapter, ("A", "B"))
+    resolver.resolve(a)
+    original = dispatcher._check_runtime
+    calls = []
+    def expire_during_admission(snapshot):
+        original(snapshot)
+        calls.append(1)
+        if len(calls) == fail_on_check:
+            now = datetime.now(UTC)
+            lease = ResourceLease(id="lost", acquired_at=now - timedelta(minutes=2), expires_at=now - timedelta(minutes=1))
+            scheduler.vessels[0] = vessel.model_copy(update={"lifecycle": "ephemeral", "lease": lease})
+    monkeypatch.setattr(dispatcher, "_check_runtime", expire_during_admission)
+    before = len(lifecycle.store.events())
+    with pytest.raises(ValueError, match="scheduler admission"):
+        dispatch_selected(candidate, adapter, request, admission=PlanAdmission(scheduler, mission, request.profile),
+                          governed=dispatcher, connection=a)
+    assert not adapter.calls
+    assert len(lifecycle.store.events()) == before + int(fail_on_check == 2)
+    if fail_on_check == 2:
+        assert lifecycle.store.events()[-1].source == "decision-runtime-dispatch-v1"
+        scheduler.vessels[0] = vessel
+        with pytest.raises(ValueError, match="already dispatched"):
+            dispatch_selected(candidate, adapter, request, admission=PlanAdmission(scheduler, mission, request.profile),
+                              governed=dispatcher, connection=a)
+
+
+@pytest.mark.parametrize("governed", ["plan"], indirect=True)
 def test_reference_runner_routes_crew_plan_through_decision_gate(governed, tmp_path):
     from long_haul import reference
 
