@@ -300,7 +300,9 @@
     }
   ],
   "acceptance": {
-    "state": "candidate"
+    "state": "accepted",
+    "actor": "pH34r-pH",
+    "at": "2026-12-01T17:00:35Z"
   },
   "initial_gaps": [],
   "spec_kit_layout": null
