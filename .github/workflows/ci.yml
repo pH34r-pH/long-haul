@@ -27,6 +27,12 @@ jobs:
         run: python -m pip install -e '.[dev]' -r contracts/resource-policy/test-requirements.txt
       - name: Test Python 3.12 package target
         run: python -m pytest -q
+      - name: Specification layout and onboarding record
+        run: |
+          python -m venv "$RUNNER_TEMP/specified-tools"
+          "$RUNNER_TEMP/specified-tools/bin/python" -m pip install --disable-pip-version-check --no-input "specified-development-tools[authoring] @ git+https://github.com/pH34r-pH/specified-development@460e6e1a7199fc6383ade68c727a72e4a4fb8ee7"
+          "$RUNNER_TEMP/specified-tools/bin/specified-check-layout" --root .
+          "$RUNNER_TEMP/specified-tools/bin/specified-onboarding" onboarding.json --root .
 
   native-completion:
     name: Pinned CPU completion and tokenizer parity

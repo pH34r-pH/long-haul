@@ -1,0 +1,5 @@
+# Specified Development records are byte-hashed by the specification tools.
+/spec/** text eol=lf
+/build/work-checkpoints/** text eol=lf
+/onboarding.json text eol=lf
+/evidence.json text eol=lf

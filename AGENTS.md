@@ -19,6 +19,10 @@ Read [`docs/repository-map.md`](docs/repository-map.md) for the source-grounded 
 - Keep design-only north-star claims labelled as design; do not document an unimplemented component as current behavior.
 - Route changes to the narrowest scoped map below and run its focused command before broader validation.
 
+## Living specification
+
+Features mapped into the living [Specified Development](https://github.com/pH34r-pH/specified-development) layout keep their behavior in `spec/features/<feature>/index.md`, written in present tense, with `build/<feature>/plan.md` and `tests.md` beside it and `onboarding.json` recording the mapping. Today only [`work-checkpoints`](spec/features/work-checkpoints/index.md) (the event-derived checkpoints, digests and session resumption in `src/long_haul/work/checkpoints.py`) is mapped; every other area keeps its existing documentation, contracts and tests as authority. Change mapped behavior spec-first: edit the living specification, then the plan and test contract, then a failing test, then the code.
+
 ## Scoped maps
 
 - [`src/long_haul/AGENTS.md`](src/long_haul/AGENTS.md) — runtime data flow and module ownership.
