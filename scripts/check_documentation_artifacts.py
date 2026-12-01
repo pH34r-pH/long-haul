@@ -31,6 +31,9 @@ FORBIDDEN_PARTS = {
     "temp",
     "tmp",
 }
+# The living specification keeps each feature's plan, test contract and task list
+# under build/<feature>/; nothing else may live in a build directory.
+SPEC_BUILD = re.compile(r"^build/[a-z0-9]+(?:-[a-z0-9]+)*/(?:plan|tests|tasks)\.md$")
 FORBIDDEN_SUFFIXES = {".bak", ".pyc", ".pyo", ".swp", ".tmp"}
 INCIDENTAL_DOC_NAMES = {"cache.md", "scratch.md", "temp.md", "tmp.md", "untitled.md"}
 DESCRIPTIVE_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -67,6 +70,8 @@ def _check_doc_name(path: Path, new_path: bool) -> list[str]:
 
 def _check_artifact(path: Path, new_path: bool) -> list[str]:
     if not new_path:
+        return []
+    if SPEC_BUILD.fullmatch(path.as_posix()):
         return []
     parts = {part.lower() for part in path.parts}
     if parts & FORBIDDEN_PARTS or path.suffix.lower() in FORBIDDEN_SUFFIXES:

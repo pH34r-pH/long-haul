@@ -1,0 +1,307 @@
+{
+  "schema_version": 1,
+  "kind": "brownfield-onboarding-record",
+  "repository": "pH34r-pH/long-haul",
+  "baseline_revision": "f788861a98f7974ef2a3c5254b7b24e0ca5d26a5",
+  "areas": [
+    {
+      "feature_id": "work-checkpoints",
+      "paths": [
+        "src/long_haul/work/checkpoints.py"
+      ]
+    }
+  ],
+  "requirements": {
+    "work-checkpoints#WC-FR-001": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "src/long_haul/work/AGENTS.md"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-002": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "tests/test_checkpoints.py test_other_contract_events_are_ignored"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-003": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "docs/architecture.md"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-004": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "docs/architecture.md"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-005": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "tests/test_checkpoints.py test_checkpoint_materializes_authoritative_events"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-006": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "tests/test_event_fold_laws.py"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-007": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "tests/test_event_fold_laws.py"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-008": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "docs/repository-work.md"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-009": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "tests/test_event_fold_laws.py"
+        },
+        {
+          "kind": "documentation",
+          "reference": "src/long_haul/work/AGENTS.md"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-010": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "docs/architecture.md"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-011": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "tests/test_checkpoints.py test_digest_is_hard_bounded_and_reports_omissions"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-012": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "docs/repository-work.md"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-FR-013": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "docs/harness-trajectories.md"
+        },
+        {
+          "kind": "documentation",
+          "reference": "tests/test_checkpoints.py"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/checkpoints.py"
+        }
+      ]
+    },
+    "work-checkpoints#WC-SC-001": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "build/work-checkpoints/tests.md"
+        }
+      ]
+    }
+  },
+  "known_defects": [],
+  "oracle": [
+    {
+      "case": "WC-001",
+      "requirements": [
+        "work-checkpoints#WC-FR-001",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "WC-002",
+      "requirements": [
+        "work-checkpoints#WC-FR-002",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "adopted-existing-test",
+      "reference": "tests/test_checkpoints.py::test_other_contract_events_are_ignored"
+    },
+    {
+      "case": "WC-003",
+      "requirements": [
+        "work-checkpoints#WC-FR-003",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "WC-004",
+      "requirements": [
+        "work-checkpoints#WC-FR-004",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "WC-005",
+      "requirements": [
+        "work-checkpoints#WC-FR-005",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "adopted-existing-test",
+      "reference": "tests/test_checkpoints.py::test_checkpoint_materializes_authoritative_events"
+    },
+    {
+      "case": "WC-006",
+      "requirements": [
+        "work-checkpoints#WC-FR-006",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "adopted-existing-test",
+      "reference": "tests/test_checkpoints.py::test_checkpoint_materializes_authoritative_events"
+    },
+    {
+      "case": "WC-007",
+      "requirements": [
+        "work-checkpoints#WC-FR-007",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "adopted-existing-test",
+      "reference": "tests/test_checkpoints.py::test_checkpoint_materializes_authoritative_events"
+    },
+    {
+      "case": "WC-008",
+      "requirements": [
+        "work-checkpoints#WC-FR-008",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "WC-009",
+      "requirements": [
+        "work-checkpoints#WC-FR-009",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "adopted-existing-test",
+      "reference": "tests/test_event_fold_laws.py::test_checkpoint_fold_is_idempotent_under_duplicate_delivery (+2 more)"
+    },
+    {
+      "case": "WC-010",
+      "requirements": [
+        "work-checkpoints#WC-FR-010",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "WC-011",
+      "requirements": [
+        "work-checkpoints#WC-FR-011",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "adopted-existing-test",
+      "reference": "tests/test_checkpoints.py::test_digest_is_hard_bounded_and_reports_omissions"
+    },
+    {
+      "case": "WC-012",
+      "requirements": [
+        "work-checkpoints#WC-FR-012",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "WC-013",
+      "requirements": [
+        "work-checkpoints#WC-FR-013",
+        "work-checkpoints#WC-SC-001"
+      ],
+      "expected_source": "adopted-existing-test",
+      "reference": "tests/test_checkpoints.py::test_resume_changes_session_identity_but_preserves_work_identity"
+    }
+  ],
+  "acceptance": {
+    "state": "candidate"
+  },
+  "initial_gaps": [],
+  "spec_kit_layout": null
+}
