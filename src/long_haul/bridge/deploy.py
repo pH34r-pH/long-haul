@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -47,10 +48,14 @@ def probe_http(url: str) -> dict[str, Any]:
         return json.load(response)
 
 
+@dataclass(kw_only=True)
 class Deployer:
-    def __init__(self, *, wheel: Path, owner: str, log: Path, run: Runner = run_process,
-                 probe: Callable[[str], dict[str, Any]] = probe_http, clock: Callable[[], float] = time.time) -> None:
-        self.wheel, self.owner, self.log, self.run, self.probe, self.clock = wheel, owner, log, run, probe, clock
+    wheel: Path
+    owner: str
+    log: Path
+    run: Runner = run_process
+    probe: Callable[[str], dict[str, Any]] = probe_http
+    clock: Callable[[], float] = time.time
 
     def _ssh(self, alias: str, command: str, stdin: bytes | None = None, timeout: float = 600.0):
         return self.run(["ssh", *SSH_OPTIONS, alias, command], stdin, timeout)

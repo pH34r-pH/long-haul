@@ -19,24 +19,36 @@ def _dns(name: object) -> str | None:
     return name.rstrip(".").casefold() if isinstance(name, str) and name.strip() else None
 
 
+def _path(node: Mapping[str, Any], online: bool | None) -> str | None:
+    if not online:
+        return None
+    return "direct" if node.get("CurAddr") else "relay" if node.get("Relay") else None
+
+
+def _strings(value: object) -> list[str]:
+    return [item for item in value or [] if isinstance(item, str)]
+
+
+def _peer_view(node: Mapping[str, Any], known: set[str | None]) -> dict[str, Any]:
+    dns = _dns(node.get("DNSName")) or ""
+    online = node.get("Online") if isinstance(node.get("Online"), bool) else None
+    return {
+        "name": str(node.get("HostName") or dns.split(".")[0]),
+        "dnsName": dns,
+        "os": str(node.get("OS") or "unknown"),
+        "online": online,
+        "path": _path(node, online),
+        "tags": _strings(node.get("Tags")),
+        "addresses": _strings(node.get("TailscaleIPs")),
+        "inFleet": dns in known,
+    }
+
+
 def tailnet_peers(status: Mapping[str, Any] | None, fleet_names: Iterable[str | None]) -> list[dict[str, Any]]:
     """Peers as Tailscale reports them, marked with whether they are already fleet vessels."""
     known = {_dns(name) for name in fleet_names} - {None}
-    peers = []
-    for node in ((status or {}).get("Peer") or {}).values():
-        if not isinstance(node, Mapping) or (dns := _dns(node.get("DNSName"))) is None:
-            continue
-        online = node.get("Online") if isinstance(node.get("Online"), bool) else None
-        peers.append({
-            "name": str(node.get("HostName") or dns.split(".")[0]),
-            "dnsName": dns,
-            "os": str(node.get("OS") or "unknown"),
-            "online": online,
-            "path": ("direct" if node.get("CurAddr") else "relay" if node.get("Relay") else None) if online else None,
-            "tags": [t for t in node.get("Tags") or [] if isinstance(t, str)],
-            "addresses": [a for a in node.get("TailscaleIPs") or [] if isinstance(a, str)],
-            "inFleet": dns in known,
-        })
+    nodes = ((status or {}).get("Peer") or {}).values()
+    peers = [_peer_view(node, known) for node in nodes if isinstance(node, Mapping) and _dns(node.get("DNSName"))]
     return sorted(peers, key=lambda p: (p["inFleet"], not p["online"], p["name"].casefold()))
 
 

@@ -17,6 +17,14 @@ function setVisibility(value) {
   self.postMessage({ type: "LIFECYCLE", lifecycle, visibility });
 }
 
+function runJob(message) {
+  try {
+    self.postMessage({ type: "RESULT", jobId: message.jobId, result: solveToyJob(message.input) });
+  } catch (error) {
+    self.postMessage({ type: "RUN_ERROR", jobId: message.jobId, message: String(error?.message ?? error) });
+  }
+}
+
 self.addEventListener("message", (event) => {
   const message = event.data;
   if (!message || typeof message.type !== "string" || stopped) return;
@@ -45,11 +53,7 @@ self.addEventListener("message", (event) => {
   }
 
   if (message.type === "RUN" && joined && lifecycle === "active") {
-    try {
-      self.postMessage({ type: "RESULT", jobId: message.jobId, result: solveToyJob(message.input) });
-    } catch (error) {
-      self.postMessage({ type: "RUN_ERROR", jobId: message.jobId, message: String(error?.message ?? error) });
-    }
+    runJob(message);
     return;
   }
 

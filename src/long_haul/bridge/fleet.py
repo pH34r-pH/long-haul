@@ -13,6 +13,7 @@ import platform
 import secrets
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -144,14 +145,17 @@ def discover_host(status: Mapping[str, Any] | None) -> Vessel | None:
     return vessel.model_copy(update={"tailscale_name": (me.get("DNSName") or "").rstrip(".") or None})
 
 
+@dataclass
 class FleetService:
-    def __init__(self, manifests: Path | None, status: Callable[[], Mapping[str, Any] | None],
-                 discover: Callable[[Mapping[str, Any] | None], Vessel | None] = discover_host,
-                 ledger: FlashLedger | None = None, claim_key: bytes = b"",
-                 remotes: Any = None) -> None:
-        self.manifests, self.status, self.discover, self.ledger = manifests, status, discover, ledger
-        self.claim_key = claim_key or secrets.token_bytes(32)
-        self.remotes = remotes
+    manifests: Path | None
+    status: Callable[[], Mapping[str, Any] | None]
+    discover: Callable[[Mapping[str, Any] | None], Vessel | None] = discover_host
+    ledger: FlashLedger | None = None
+    claim_key: bytes = b""
+    remotes: Any = None
+
+    def __post_init__(self) -> None:
+        self.claim_key = self.claim_key or secrets.token_bytes(32)
 
     def snapshot(self) -> dict[str, Any]:
         status = self.status()
@@ -172,114 +176,130 @@ class FleetService:
         return {"schemaVersion": SCHEMA_VERSION, "generatedAt": datetime.now(UTC).isoformat(), "vessels": rows}
 
 
-def make_handler(service: FleetService, authenticator: Any, releases: ReleaseStore | None = None) -> type[BaseHTTPRequestHandler]:
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "LongHaulBridge"
+def _json_headers(handler: BaseHTTPRequestHandler, status: HTTPStatus, content_type: str, length: int) -> None:
+    handler.send_response(status)
+    for key, value in (("Content-Type", content_type), ("Content-Length", str(length)), ("Cache-Control", "no-store")):
+        handler.send_header(key, value)
+    handler.end_headers()
 
-        def log_message(self, *_: object) -> None:
+
+class BridgeHandler(BaseHTTPRequestHandler):
+    """Routes for the tailnet-facing bridge; `make_handler` binds the service, authenticator and releases."""
+
+    server_version = "LongHaulBridge"
+    service: FleetService
+    authenticator: Any
+    releases: ReleaseStore | None = None
+
+    def log_message(self, *_: object) -> None:
+        return
+
+    def _send(self, status: HTTPStatus, body: Mapping[str, Any]) -> None:
+        data = json.dumps(body, separators=(",", ":")).encode()
+        _json_headers(self, status, "application/json", len(data))
+        self.wfile.write(data)
+
+    def _body(self) -> object:
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+            return json.loads(self.rfile.read(length)) if 0 < length <= 4096 else None
+        except ValueError:
+            return None
+
+    def _reply(self, status: int, body: Mapping[str, Any]) -> None:
+        self._send(HTTPStatus(status), body)
+
+    def _caller(self, role: Role, label: str) -> Any:
+        caller = self.authenticator.authenticate(self.client_address[0], self.headers.get("X-Forwarded-For"))
+        if caller is None:
+            self._send(HTTPStatus.UNAUTHORIZED, {"error": "not a tailnet caller"})
+        elif not caller.has(role):
+            self._send(HTTPStatus.FORBIDDEN, {"error": f"{label} role required"})
+            return None
+        return caller
+
+    def _pair(self, caller: Any, body: object) -> None:
+        request = parse_pairing(body)
+        if request is None:
+            return self._send(HTTPStatus.BAD_REQUEST, {"error": "malformed request"})
+        code, vid, name, resources = request
+        try:
+            evidence = self.service.ledger.redeem(code, vessel_id=vid, name=name, resources=resources,
+                                                  tailscale_name=caller.peer.node_name)
+        except RateLimited:
+            return self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "too many attempts; wait a few minutes"})
+        except PairingError:
+            return self._send(HTTPStatus.NOT_FOUND, {"error": "that code is not valid or has expired"})
+        self._send(HTTPStatus.OK, evidence)
+
+    def _enroll(self, caller: Any, body: object) -> None:
+        request = parse_pairing({**body, "code": "-"}) if isinstance(body, Mapping) else None
+        if request is None:
+            return self._send(HTTPStatus.BAD_REQUEST, {"error": "malformed request"})
+        _, vid, name, resources = request
+        try:
+            evidence = self.service.ledger.enroll(vessel_id=vid, name=name, resources=resources, tailscale_name=caller.peer.node_name)
+        except PairingError:
+            return self._send(HTTPStatus.CONFLICT, {"error": "that phone id belongs to another device"})
+        self._send(HTTPStatus.OK, evidence)
+
+    def _complete(self, caller: Any, body: object) -> None:
+        service = self.service
+        vessel = service.ledger.vessel(str(body.get("vesselId"))) if isinstance(body, Mapping) else None
+        if vessel is None or vessel.get("tailscaleName") != caller.peer.node_name:
+            return self._send(HTTPStatus.FORBIDDEN, {"error": "this phone is not enrolled from this device"})
+        self._reply(*flash_gateway.complete(service.ledger, service.claim_key, body, source="app", vessel_id=vessel["id"]))
+
+    def _claim(self, caller: Any, body: object) -> None:
+        self._reply(*flash_gateway.claim(self.service.claim_key))
+
+    def do_POST(self) -> None:
+        caller = self._caller(Role.OPERATOR, "operator")
+        if caller is None:
             return
+        route = self.path.split("?")[0]
+        handler = {"/v1/flash/pair": self._pair, "/v1/flash/enroll": self._enroll,
+                   "/v1/flash/complete": self._complete, "/v1/flash/claim": self._claim}.get(route)
+        if self.service.ledger is None or handler is None:
+            return self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
+        handler(caller, None if route.endswith("/claim") else self._body())
 
-        def _send(self, status: HTTPStatus, body: Mapping[str, Any]) -> None:
-            data = json.dumps(body, separators=(",", ":")).encode()
-            self.send_response(status)
-            for key, value in (("Content-Type", "application/json"), ("Content-Length", str(len(data))),
-                               ("Cache-Control", "no-store")):
-                self.send_header(key, value)
-            self.end_headers()
-            self.wfile.write(data)
+    def _tailnet(self) -> None:
+        service = self.service
+        names = [v.get("tailscaleName") for v in service.snapshot()["vessels"]]
+        peers = tailnet_peers(service.status(), names)
+        self._send(HTTPStatus.OK, {"peers": [{**peer, "plan": deploy_plan(peer)} for peer in peers]})
 
-        def _body(self) -> object:
-            try:
-                length = int(self.headers.get("Content-Length", ""))
-                return json.loads(self.rfile.read(length)) if 0 < length <= 4096 else None
-            except ValueError:
-                return None
-
-        def _reply(self, status: int, body: Mapping[str, Any]) -> None:
-            self._send(HTTPStatus(status), body)
-
-        def _pair(self, caller: Any, body: object) -> None:
-            request = parse_pairing(body)
-            if request is None:
-                return self._send(HTTPStatus.BAD_REQUEST, {"error": "malformed request"})
-            code, vid, name, resources = request
-            try:
-                evidence = service.ledger.redeem(code, vessel_id=vid, name=name, resources=resources,
-                                                 tailscale_name=caller.peer.node_name)
-            except RateLimited:
-                return self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "too many attempts; wait a few minutes"})
-            except PairingError:
-                return self._send(HTTPStatus.NOT_FOUND, {"error": "that code is not valid or has expired"})
-            self._send(HTTPStatus.OK, evidence)
-
-        def _enroll(self, caller: Any, body: object) -> None:
-            request = parse_pairing({**body, "code": "-"}) if isinstance(body, Mapping) else None
-            if request is None:
-                return self._send(HTTPStatus.BAD_REQUEST, {"error": "malformed request"})
-            _, vid, name, resources = request
-            try:
-                evidence = service.ledger.enroll(vessel_id=vid, name=name, resources=resources, tailscale_name=caller.peer.node_name)
-            except PairingError:
-                return self._send(HTTPStatus.CONFLICT, {"error": "that phone id belongs to another device"})
-            self._send(HTTPStatus.OK, evidence)
-
-        def _complete(self, caller: Any, body: object) -> None:
-            vessel = service.ledger.vessel(str(body.get("vesselId"))) if isinstance(body, Mapping) else None
-            if vessel is None or vessel.get("tailscaleName") != caller.peer.node_name:
-                return self._send(HTTPStatus.FORBIDDEN, {"error": "this phone is not enrolled from this device"})
-            self._reply(*flash_gateway.complete(service.ledger, service.claim_key, body, source="app", vessel_id=vessel["id"]))
-
-        def do_POST(self) -> None:
-            caller = authenticator.authenticate(self.client_address[0], self.headers.get("X-Forwarded-For"))
-            if caller is None:
-                return self._send(HTTPStatus.UNAUTHORIZED, {"error": "not a tailnet caller"})
-            if not caller.has(Role.OPERATOR):
-                return self._send(HTTPStatus.FORBIDDEN, {"error": "operator role required"})
-            route = self.path.split("?")[0]
-            if service.ledger is None or route not in {"/v1/flash/pair", "/v1/flash/claim", "/v1/flash/complete", "/v1/flash/enroll"}:
-                return self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
-            if route == "/v1/flash/claim":
-                return self._reply(*flash_gateway.claim(service.claim_key))
-            body = self._body()
-            handler = {"/v1/flash/pair": self._pair, "/v1/flash/enroll": self._enroll}.get(route, self._complete)
-            handler(caller, body)
-
-        def do_GET(self) -> None:
-            caller = authenticator.authenticate(self.client_address[0], self.headers.get("X-Forwarded-For"))
-            if caller is None:
-                return self._send(HTTPStatus.UNAUTHORIZED, {"error": "not a tailnet caller"})
-            if not caller.has(Role.OBSERVER):
-                return self._send(HTTPStatus.FORBIDDEN, {"error": "observer role required"})
-            route = self.path.split("?")[0]
-            if route == "/v1/fleet":
-                return self._send(HTTPStatus.OK, service.snapshot())
-            if route == "/v1/tailnet":
-                names = [v.get("tailscaleName") for v in service.snapshot()["vessels"]]
-                peers = tailnet_peers(service.status(), names)
-                return self._send(HTTPStatus.OK, {"peers": [{**peer, "plan": deploy_plan(peer)} for peer in peers]})
-            if releases is not None and route.startswith("/v1/releases/android/"):
-                return self._release(releases, route.removeprefix("/v1/releases/android/"))
+    def do_GET(self) -> None:
+        if self._caller(Role.OBSERVER, "observer") is None:
+            return
+        route = self.path.split("?")[0]
+        if route == "/v1/fleet":
+            self._send(HTTPStatus.OK, self.service.snapshot())
+        elif route == "/v1/tailnet":
+            self._tailnet()
+        elif self.releases is not None and route.startswith("/v1/releases/android/"):
+            self._release(self.releases, route.removeprefix("/v1/releases/android/"))
+        else:
             self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
-        def _release(self, releases: ReleaseStore, name: str) -> None:
-            if name == "current":
-                receipt = releases.current()
-                if receipt is None:
-                    return self._send(HTTPStatus.NOT_FOUND, {"error": "no release published"})
-                return self._send(HTTPStatus.OK, receipt)
-            path = releases.apk_path(name.removeprefix("apk/")) if name.startswith("apk/") else None
-            if path is None:
-                return self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
-            with path.open("rb") as handle:
-                self.send_response(HTTPStatus.OK)
-                for key, value in (("Content-Type", "application/vnd.android.package-archive"),
-                                   ("Content-Length", str(path.stat().st_size)), ("Cache-Control", "no-store")):
-                    self.send_header(key, value)
-                self.end_headers()
-                while block := handle.read(1 << 20):
-                    self.wfile.write(block)
+    def _release(self, releases: ReleaseStore, name: str) -> None:
+        if name == "current":
+            receipt = releases.current()
+            if receipt is None:
+                return self._send(HTTPStatus.NOT_FOUND, {"error": "no release published"})
+            return self._send(HTTPStatus.OK, receipt)
+        path = releases.apk_path(name.removeprefix("apk/")) if name.startswith("apk/") else None
+        if path is None:
+            return self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
+        with path.open("rb") as handle:
+            _json_headers(self, HTTPStatus.OK, "application/vnd.android.package-archive", path.stat().st_size)
+            while block := handle.read(1 << 20):
+                self.wfile.write(block)
 
-    return Handler
+
+def make_handler(service: FleetService, authenticator: Any, releases: ReleaseStore | None = None) -> type[BaseHTTPRequestHandler]:
+    return type("Handler", (BridgeHandler,), {"service": service, "authenticator": authenticator, "releases": releases})
 
 
 def open_ledger(args: argparse.Namespace) -> FlashLedger | None:
@@ -327,6 +347,21 @@ def start_console(service: FleetService, status: Callable[[], Mapping[str, Any] 
     print(f"local console on http://127.0.0.1:{port}/", flush=True)
 
 
+def owners_of(args: argparse.Namespace, cli: TailscaleCli) -> list[str]:
+    return args.owner or [login for login in [self_login(cli.status())] if login]
+
+
+def choose_authenticator(args: argparse.Namespace, cli: TailscaleCli, parser: argparse.ArgumentParser) -> tuple[Any, str]:
+    """Who may call, and the address to bind: loopback for tests, otherwise this node's tailnet address."""
+    if args.dev_loopback:
+        return StaticAuthenticator("dev@loopback"), args.host or "127.0.0.1"
+    owners = owners_of(args, cli)
+    if not owners:
+        parser.error("no owner login: pass --owner or sign in to Tailscale")
+    host = args.host or next(iter((cli.status() or {}).get("TailscaleIPs") or []), None) or parser.error("no tailnet address")
+    return TailnetAuthenticator(cli, RolePolicy(frozenset(owners))), host
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Serve the Long Haul fleet inventory over the tailnet.")
     parser.add_argument("--host", help="tailnet address to bind (default: this node's first tailnet IP)")
@@ -341,23 +376,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--dev-loopback", action="store_true", help="accept loopback callers (emulator/testing only)")
     args = parser.parse_args(argv)
     cli = TailscaleCli()
-    if args.dev_loopback:
-        authenticator: Any = StaticAuthenticator("dev@loopback")
-        host = args.host or "127.0.0.1"
-    else:
-        owners = args.owner or [login for login in [self_login(cli.status())] if login]
-        if not owners:
-            parser.error("no owner login: pass --owner or sign in to Tailscale")
-        authenticator = TailnetAuthenticator(cli, RolePolicy(frozenset(owners)))
-        host = args.host or next(iter((cli.status() or {}).get("TailscaleIPs") or []), None) or parser.error("no tailnet address")
+    authenticator, host = choose_authenticator(args, cli, parser)
     ledger = open_ledger(args)
     service = FleetService(args.vessels, cli.status, ledger=ledger, remotes=RemoteInventory(onboarding_log(args.state)))
     server = ThreadingHTTPServer((host, args.port), make_handler(service, authenticator,
                                                                    ReleaseStore(args.releases) if args.releases else None))
     print(f"fleet inventory on http://{host}:{args.port}/v1/fleet", flush=True)
     if args.console_port:
-        start_console(service, cli.status, args.console_port, args.allow_deploy,
-                      args.owner or [login for login in [self_login(cli.status())] if login], args.state)
+        start_console(service, cli.status, args.console_port, args.allow_deploy, owners_of(args, cli), args.state)
     server.serve_forever()
 
 

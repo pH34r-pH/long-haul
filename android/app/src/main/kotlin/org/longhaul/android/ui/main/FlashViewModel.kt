@@ -121,15 +121,21 @@ internal class FlashViewModel(private val app: Application) : AndroidViewModel(a
         }
     }
 
-    private fun friendly(failure: Exception) = when {
-        failure is T3HttpError && failure.status == 404 -> "That code isn’t valid or has expired. Make a new one on the website."
-        failure is T3HttpError && failure.status == 429 -> "Too many tries. Wait a few minutes."
-        failure is T3HttpError && failure.status == 403 -> "Your tailnet account can’t do that on this Fleet host."
-        failure is T3HttpError && failure.status == 409 -> "That phone id belongs to another device."
-        failure is T3HttpError && failure.status == 401 -> "Fleet doesn’t recognise this phone. Is Tailscale on?"
-        failure is UnknownHostException || failure is ConnectException || failure is SocketTimeoutException ->
-            "Couldn’t reach Fleet. Check that Tailscale is on."
-        failure is JSONException || failure is IOException -> "Fleet returned something unexpected."
+    private fun friendly(failure: Exception): String = when (failure) {
+        is T3HttpError -> STATUS_MESSAGES[failure.status] ?: UNEXPECTED
+        is UnknownHostException, is ConnectException, is SocketTimeoutException -> "Couldn’t reach Fleet. Check that Tailscale is on."
+        is JSONException, is IOException -> UNEXPECTED
         else -> failure.message ?: "Something went wrong."
+    }
+
+    private companion object {
+        const val UNEXPECTED = "Fleet returned something unexpected."
+        val STATUS_MESSAGES = mapOf(
+            404 to "That code isn’t valid or has expired. Make a new one on the website.",
+            429 to "Too many tries. Wait a few minutes.",
+            403 to "Your tailnet account can’t do that on this Fleet host.",
+            409 to "That phone id belongs to another device.",
+            401 to "Fleet doesn’t recognise this phone. Is Tailscale on?",
+        )
     }
 }

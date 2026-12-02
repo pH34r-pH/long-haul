@@ -91,20 +91,29 @@ def _grant_values(cap_map: object, capability: str) -> tuple[bool, tuple[Mapping
     return True, tuple(grants)
 
 
+def _mapping(value: object) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _node_identity(node: Mapping[str, Any]) -> tuple[str, str]:
+    node_id = _text(node.get("StableID")) or (str(node["ID"]) if node.get("ID") is not None else None)
+    node_name = _text(node.get("Name")) or _text(node.get("ComputedName"))
+    if node_id is None or node_name is None:
+        raise ValueError("whois node lacks a stable identity")
+    return node_id, node_name
+
+
 def parse_whois(payload: Mapping[str, Any], capability: str = BRIDGE_CAPABILITY) -> TailnetPeer:
     """Normalize a ``tailscale whois --json`` response; raise ValueError when unusable."""
     node = payload.get("Node")
     if not isinstance(node, Mapping):
         raise ValueError("whois response has no node")  # noqa: TRY004 - callers treat any malformed whois as ValueError
-    node_id = _text(node.get("StableID")) or (str(node["ID"]) if node.get("ID") is not None else None)
-    node_name = _text(node.get("Name")) or _text(node.get("ComputedName"))
-    if node_id is None or node_name is None:
-        raise ValueError("whois node lacks a stable identity")
-    hostinfo = node.get("Hostinfo") if isinstance(node.get("Hostinfo"), Mapping) else {}
+    node_id, node_name = _node_identity(node)
+    hostinfo = _mapping(node.get("Hostinfo"))
     tags = tuple(tag for tag in node.get("Tags") or () if isinstance(tag, str))
-    user = payload.get("UserProfile") if isinstance(payload.get("UserProfile"), Mapping) else {}
-    login = _text(user.get("LoginName"))
-    if tags or login == _TAGGED_LOGIN:
+    user = _mapping(payload.get("UserProfile"))
+    login = None if tags else _text(user.get("LoginName"))
+    if login == _TAGGED_LOGIN:
         login = None
     has_capability, grants = _grant_values(payload.get("CapMap"), capability)
     return TailnetPeer(
@@ -260,21 +269,20 @@ class TailnetAuthenticator:
     final hop is trusted because earlier hops are caller-controlled.
     """
 
+    cache_ttl_s = 30.0
+    max_cache = 512
+
     def __init__(
         self,
         source: WhoisSource,
         policy: RolePolicy,
         *,
         trust_forwarded: bool = False,
-        cache_ttl_s: float = 30.0,
-        max_cache: int = 512,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.source = source
         self.policy = policy
         self.trust_forwarded = trust_forwarded
-        self.cache_ttl_s = cache_ttl_s
-        self.max_cache = max_cache
         self.clock = clock
         self._cache: OrderedDict[str, tuple[float, Mapping[str, Any] | None]] = OrderedDict()
         self._lock = threading.Lock()
