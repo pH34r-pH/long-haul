@@ -36,6 +36,15 @@ class FleetTest {
         assertEquals("Connect", run.steps.single().name)
     }
 
+    @Test fun httpsOnTheFleetPortIsReadAsHttp() {
+        for (typed in listOf("https://box.tail1.ts.net:8787", " HTTPS://box.tail1.ts.net:8787/ ")) {
+            assertEquals("http://box.tail1.ts.net:8787/v1/fleet", fleetEndpoint(typed).toString())
+        }
+        for (kept in listOf("https://box.tail1.ts.net", "https://box.tail1.ts.net:8443", "https://example.com:8787")) {
+            assertEquals("$kept/v1/fleet", fleetEndpoint(kept).toString())
+        }
+    }
+
     @Test fun rejectsUnknownSchema() {
         assertThrows(IllegalArgumentException::class.java) { parseFleet(JSONObject("""{"schemaVersion":2,"vessels":[]}""")) }
     }
