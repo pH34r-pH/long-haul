@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.longhaul.android.ui.main.DeployViewModel
 import org.longhaul.android.ui.main.FlashViewModel
 import org.longhaul.android.ui.main.FleetViewModel
 import org.longhaul.android.ui.main.LongHaulApp
@@ -18,7 +19,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             LongHaulTheme {
-                LongHaulApp(viewModel<WorkViewModel>(), viewModel<FleetViewModel>(), viewModel<UpdateViewModel>(), viewModel<FlashViewModel>())
+                LongHaulApp(
+                    viewModel<WorkViewModel>(), viewModel<FleetViewModel>(), viewModel<UpdateViewModel>(),
+                    viewModel<FlashViewModel>(), viewModel<DeployViewModel>(),
+                )
             }
         }
     }

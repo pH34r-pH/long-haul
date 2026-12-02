@@ -47,7 +47,11 @@ python -m long_haul.bridge.fleet --vessels <manifest dir> --releases <release di
   follows the Wardriver private-update pattern. Installs wait while a message is
   being sent. Android asks once for "install unknown apps" permission.
 
-Phone contribution (the compute switch on This phone) is still a placeholder
-until phone enrolment exists.
+- **Contribute (This phone tab):** after enrolling, the compute switch runs the
+  synthetic F0 toy job. It is CPU only and not a benchmark.
+- **Add to fleet (Fleet tab):** when the host is started with
+  `--allow-deploy --allow-remote-deploy`, a Linux device card checks the host's
+  SSH access, shows the plan, and can add, update or undo. The phone holds no SSH
+  access. See [onboarding](../docs/design/onboarding.md) for who may do this.
 
 [T3 Code MCP setup](https://github.com/pingdotgg/t3code/blob/v0.1.13/docs/user/outside-agents.md)

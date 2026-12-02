@@ -20,6 +20,22 @@ class FleetTest {
         assertEquals("No hardware reported", vessels[1].summary())
     }
 
+    @Test fun peersAreDeployableOnlyWhenTheHostAcceptsItAndTheMethodIsSsh() {
+        fun peers(deploy: Boolean) = parsePeers(JSONObject("""{"deploy":$deploy,"peers":[
+            {"name":"box","dnsName":"box.ts.net","os":"linux","online":true,"inFleet":false,"plan":{"method":"ssh"}},
+            {"name":"pc","dnsName":"pc.ts.net","os":"windows","online":true,"inFleet":false,"plan":{"method":"local"}}]}"""))
+        assertEquals(listOf(true, false), peers(true).map { it.deployable })
+        assertEquals(listOf(false, false), peers(false).map { it.deployable })
+    }
+
+    @Test fun parsesAPlanAndARun() {
+        val plan = parsePlan(JSONObject("""{"hash":"abc","steps":["one"],"blockers":["offline"],"update":true,"canUndo":true}"""))
+        assertEquals(false, plan.canRun)
+        val run = parseRun(JSONObject("""{"state":"running","kind":"undo","steps":[{"name":"Connect","ok":true,"detail":"d"}]}"""))
+        assertEquals(true, run.running)
+        assertEquals("Connect", run.steps.single().name)
+    }
+
     @Test fun rejectsUnknownSchema() {
         assertThrows(IllegalArgumentException::class.java) { parseFleet(JSONObject("""{"schemaVersion":2,"vessels":[]}""")) }
     }

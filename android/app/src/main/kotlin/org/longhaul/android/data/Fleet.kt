@@ -73,6 +73,9 @@ private fun trim(value: Double) = if (value % 1.0 == 0.0) value.toLong().toStrin
 internal data class TailnetPeer(
     val name: String, val os: String, val online: Boolean?, val inFleet: Boolean,
     val method: String, val blockers: List<String>, val steps: List<String>,
+    val dnsName: String = name,
+    /** The Fleet host accepts deploys from the app and this device is the kind it can deploy to. */
+    val deployable: Boolean = false,
 )
 
 internal fun parsePeers(root: JSONObject): List<TailnetPeer> = root.optJSONArray("peers").objects().map { row ->
@@ -81,7 +84,9 @@ internal fun parsePeers(root: JSONObject): List<TailnetPeer> = root.optJSONArray
         name = row.optString("name"), os = row.optString("os", "unknown"), online = if (row.isNull("online")) null else row.optBoolean("online"),
         inFleet = row.optBoolean("inFleet"), method = plan.optString("method"),
         blockers = plan.optJSONArray("blockers").strings(), steps = plan.optJSONArray("steps").strings(),
+        dnsName = row.optString("dnsName", row.optString("name")),
+        deployable = root.optBoolean("deploy") && plan.optString("method") == "ssh",
     )
 }
 
-private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else List(length()) { optString(it) }
+internal fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else List(length()) { optString(it) }
