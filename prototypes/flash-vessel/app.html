@@ -13,8 +13,7 @@
     main { max-width: 38rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
     h1 { font-size: 1.8rem; margin: 0 0 .25rem; }
     .card { background: var(--card); border: 1px solid var(--line); border-radius: 1rem; padding: 1.25rem; margin-top: 1.25rem; }
-    label { display: block; font-weight: 600; margin-bottom: .35rem; }
-    input { width: 100%; min-height: 3rem; padding: .5rem .75rem; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: .6rem; }
+    h2 { font-size: 1.15rem; margin: 0; }
     button { min-height: 3rem; padding: 0 1.25rem; margin-top: .75rem; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: .6rem; cursor: pointer; }
     @media (prefers-color-scheme: dark) { button { color: #04130e; } }
     button:disabled { opacity: .5; cursor: default; }
@@ -27,12 +26,11 @@
   <main>
     <p><a href="./">← Flash vessel</a></p>
     <h1>Long Haul for Android</h1>
-    <p class="muted">Private build for the owner. Enter your download key to see the current release and install it. The key is sent only to the Flash gateway and is not stored.</p>
-    <section class="card" aria-labelledby="key-label">
-      <label id="key-label" for="key">Download key</label>
-      <input id="key" type="password" autocomplete="off" spellcheck="false">
-      <button id="check" type="button">Check for the latest build</button>
-      <p id="release" role="status" aria-live="polite" class="muted">No release checked yet.</p>
+    <p class="muted">Private build for the owner. Sign in with your Microsoft account to see the current release and install it. The sign-in is kept only while this page is open.</p>
+    <section class="card" aria-labelledby="release-heading">
+      <h2 id="release-heading">Latest build</h2>
+      <button id="signin" type="button">Sign in with Microsoft</button>
+      <p id="release" role="status" aria-live="polite" class="muted">Sign in to check for a release.</p>
       <button id="download" type="button" hidden>Download and verify</button>
     </section>
     <section class="card">

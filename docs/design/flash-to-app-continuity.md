@@ -16,7 +16,7 @@ Visit `flash.tyharbin.com`, contribute compute in the browser, disconnect, insta
 
 1. The browser joins (capability snapshot only; no network). The optional **Contribute a toy job** button claims a signed job from the gateway, runs it in the Dedicated Worker, and sends the result back. The gateway recomputes the answer itself; only a match is accepted. *(Built and exercised in a real browser against the deployed gateway.)*
 2. The gateway records a session and returns a session id plus a one-time secret, held only in the page's memory. **Remember this session** turns that into a one-time pairing code. *(Built.)*
-3. The owner downloads the signed build from `flash.tyharbin.com/app.html` using a download key; the page verifies size and SHA-256 before offering the file. *(Built; the page ships with the next Pages deploy.)*
+3. The owner downloads the signed build from `flash.tyharbin.com/app.html` after signing in with Microsoft; the page verifies size and SHA-256 before offering the file. *(Built; the page ships with the next Pages deploy.)*
 4. In the app, on the tailnet, the owner either enrols the phone or enters the code. The Fleet bridge links the session to the phone. Codes are single use, expire after 10 minutes, and failed guesses are rate limited. A phone id belongs to the tailnet node that first enrolled it. *(Built.)*
 5. The phone runs the same toy job through the bridge, which verifies it with the same code and records it against that phone. *(Built. CPU toy job only; not NPU or GPU.)*
 6. Fleet lists the phone with its verified sessions by source, for example "1 from the browser, 5 from this app". *(Built.)*
@@ -24,6 +24,7 @@ Visit `flash.tyharbin.com`, contribute compute in the browser, disconnect, insta
 ## What is built
 
 - Gateway: Azure Function `longhaul-flash-3244b5f686` in `rg-long-haul-reference` (Flex Consumption, max 4 instances), storage `lhflash3244b5f686` with identity-only access, secrets as Key Vault references. Source in `infra/azure/flash/`.
+- Download sign-in: a single-tenant Entra app registration that only the owner is assigned to. The page uses the authorization code flow with PKCE and keeps the access token in memory. The gateway verifies the token's signature, issuer, audience, expiry, `download` scope and the owner's object id (`function_app/owner_auth.py`); if the settings are missing, the release routes fail rather than open. This sign-in only gates the download. Inside Fleet, identity is still the tailnet's.
 - Shared standard-library modules in `src/long_haul/bridge/`: `flash_jobs`, `flash_sessions`, `flash_gateway`, `flash_azure`. The ledger is a single Blob with ETag-conditional transactions, shared by the Function and the bridge (`--ledger-blob`).
 - Release signing: a PKCS12 key in Key Vault (`long-haul-android-keystore-*`). `android/scripts/release.py` builds a signed release from it, publishes the receipt, and uploads to the `releases` container.
 - Browser: `gateway.mjs`, `toy-job.mjs`, `app.html`, and the Contribute panel, with unit tests.

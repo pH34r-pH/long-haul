@@ -446,6 +446,7 @@ bridge-azure = [
 dev = [
     { name = "azure-storage-blob" },
     { name = "azure-storage-queue" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -457,6 +458,7 @@ requires-dist = [
     { name = "azure-storage-blob", marker = "extra == 'dev'", specifier = "==12.31.0" },
     { name = "azure-storage-queue", marker = "extra == 'dev'", specifier = "==12.18.0" },
     { name = "pydantic", specifier = ">=2.8" },
+    { name = "pyjwt", extras = ["crypto"], marker = "extra == 'dev'", specifier = ">=2.10,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
