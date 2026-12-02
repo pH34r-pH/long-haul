@@ -11,7 +11,10 @@ T3's messages and activity and submits prompts as T3 tool calls.
 2. In T3 Code, open the environment menu and choose **Copy MCP URL**. For phone
    access over a tailnet, use the environment's Tailscale HTTPS address.
 3. Paste the URL and choose **Approve in T3**. Approve the OAuth request in the
-   browser. The app keeps the approval (encrypted with an Android Keystore key), so
+   browser within 10 minutes, then tap **Return to Long Haul**. While it waits, the
+   app runs a short foreground service so Android does not pause the listener that
+   receives the approval. T3 asks what the phone may do: threads started from the
+   app request full access, so a lower choice limits them. The app keeps the approval (encrypted with an Android Keystore key), so
    you only repeat this after revoking the phone in T3.
 4. **Work** is an inbox of your T3 threads: needs you, running, recent. Start new
    work from the workflow chips (research a paper, iterate on an idea, spec to

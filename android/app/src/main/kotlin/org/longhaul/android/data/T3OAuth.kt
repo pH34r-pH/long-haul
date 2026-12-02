@@ -17,6 +17,20 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
+private const val APPROVAL_WAIT_NANOS = 600_000_000_000L
+
+/** The page the browser shows after approval: a fixed message and, for a real callback, a way back. */
+internal fun callbackResponse(valid: Boolean, message: String): ByteArray {
+    val back = if (valid) "<p><a href=\"longhaul://return\">Return to Long Haul</a></p>" else ""
+    val body = ("<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">" +
+        "<title>Long Haul</title><body style=\"font:20px system-ui;text-align:center;padding:3em 1em\"><p>$message</p>$back")
+        .toByteArray(UTF_8)
+    val status = if (valid) "200 OK" else "400 Bad Request"
+    val head = "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n" +
+        "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+    return head.toByteArray(UTF_8) + body
+}
+
 internal class T3OAuth(private val http: T3Http = T3Http()) {
     suspend fun authorize(endpoint: URI, openBrowser: suspend (URI) -> Unit): String = withContext(Dispatchers.IO) {
         val origin = endpoint.resolve("/").toString().removeSuffix("/")
@@ -54,7 +68,7 @@ internal class T3OAuth(private val http: T3Http = T3Http()) {
     }
 
     private suspend fun waitForCode(listener: ServerSocket, state: String, issuer: String): String {
-        val deadline = System.nanoTime() + 180_000_000_000L
+        val deadline = System.nanoTime() + APPROVAL_WAIT_NANOS
         while (System.nanoTime() < deadline) {
             currentCoroutineContext().ensureActive()
             val socket = try { listener.accept() } catch (_: SocketTimeoutException) { continue }
@@ -66,15 +80,11 @@ internal class T3OAuth(private val http: T3Http = T3Http()) {
                 val code = query["code"]?.takeIf { it.isNotBlank() && valid }
                 val denied = valid && "error" in query
                 val message = when {
-                    code != null -> "T3 approval received. Return to Long Haul."
-                    denied -> "T3 access was declined. Return to Long Haul."
+                    code != null -> "T3 approval received."
+                    denied -> "T3 access was declined."
                     else -> "Invalid authorization callback."
                 }
-                val status = if (valid) "200 OK" else "400 Bad Request"
-                runCatching {
-                    it.getOutputStream().write(("HTTP/1.1 $status\r\nContent-Type: text/plain; charset=utf-8\r\n" +
-                        "Cache-Control: no-store\r\nContent-Length: ${message.toByteArray(UTF_8).size}\r\nConnection: close\r\n\r\n$message").toByteArray(UTF_8))
-                }
+                runCatching { it.getOutputStream().write(callbackResponse(valid, message)) }
                 if (code != null) return code
                 if (denied) throw IOException("T3 access was declined.")
             }

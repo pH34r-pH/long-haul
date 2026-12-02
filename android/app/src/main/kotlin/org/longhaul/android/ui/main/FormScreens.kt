@@ -112,7 +112,7 @@ internal fun ConnectScreen(work: WorkViewModel) {
 private fun ConnectActions(work: WorkViewModel) {
     when (work.connection) {
         Connection.Authorizing, Connection.Restoring -> {
-            Text(if (work.connection == Connection.Restoring) "Reconnecting to T3…" else "Waiting for approval in your browser…")
+            Text(if (work.connection == Connection.Restoring) "Reconnecting to T3…" else "Approve in your browser, then return here. Waiting up to 10 minutes…")
             OutlinedButton(onClick = work::cancelConnect) { Text("Cancel") }
         }
         else -> Button(onClick = work::connect, enabled = work.endpoint.isNotBlank(),
