@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.longhaul.android.ApprovalService
 import org.longhaul.android.BuildConfig
 import org.longhaul.android.data.Inbox
 import org.longhaul.android.data.MAX_PROMPT_CHARS
@@ -85,6 +86,7 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
     var syncError by mutableStateOf<String?>(null)
         private set
 
+    private val approval = Intent(app, ApprovalService::class.java)
     private var api: T3Chat? = null
     private var connecting: Job? = null
     private var watch: Job? = null
@@ -126,6 +128,8 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
                 val uri = t3Endpoint(endpoint, BuildConfig.DEBUG)
                 val token = T3OAuth().authorize(uri) { url ->
                     withContext(Dispatchers.Main) {
+                        // Started while we are still in front, so we stay awake behind the browser.
+                        app.startService(approval)
                         app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 }
@@ -139,6 +143,8 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
             } catch (failure: Exception) {
                 connection = Connection.Offline
                 error = friendly(failure)
+            } finally {
+                app.stopService(approval)
             }
         }
     }
