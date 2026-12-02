@@ -69,7 +69,7 @@ def deploy_plan(peer: Mapping[str, Any], ssh: Mapping[str, Any] | None = None) -
         blockers.append("Already in the fleet.")
     if os_name in {"android", "iOS", "ios"}:
         return {"device": peer.get("name"), "method": "app", "blockers": blockers, "steps": [
-            "Open flash.tyharbin.com/app.html on the phone and install Long Haul with your download key.",
+            "Open flash.tyharbin.com/app.html on the phone and sign in, and install Long Haul.",
             "Turn on Tailscale, open Long Haul, enter the Fleet address, then Enroll this phone.",
         ]}
     if os_name == "windows":

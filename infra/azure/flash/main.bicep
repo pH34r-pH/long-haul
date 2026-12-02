@@ -12,6 +12,12 @@ param keyVaultName string
 @description('Browser origin allowed to call the gateway.')
 param allowedOrigin string = 'https://flash.tyharbin.com'
 
+@description('Entra app registration the download page signs in to (single tenant, this tenant).')
+param downloadClientId string
+
+@description('Entra object id of the one account allowed to download the build.')
+param ownerObjectId string
+
 var functionName = 'longhaul-flash-${nameSuffix}'
 var storageName = 'lhflash${replace(nameSuffix, '-', '')}'
 var storageBlobDataContributor = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
@@ -80,7 +86,9 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'AzureWebJobsStorage__credential', value: 'managedidentity' }
         { name: 'FLASH_STORAGE_URL', value: storage.properties.primaryEndpoints.blob }
         { name: 'FLASH_CLAIM_KEY', value: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/flash-claim-key/)' }
-        { name: 'FLASH_DOWNLOAD_KEY', value: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/flash-download-key/)' }
+        { name: 'FLASH_TENANT_ID', value: tenant().tenantId }
+        { name: 'FLASH_CLIENT_ID', value: downloadClientId }
+        { name: 'FLASH_OWNER_OBJECT_ID', value: ownerObjectId }
       ]
     }
     functionAppConfig: {

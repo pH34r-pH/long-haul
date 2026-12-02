@@ -35,8 +35,8 @@ export function createGatewayClient(fetchImpl = globalThis.fetch.bind(globalThis
     claim: () => send("claim", { body: {} }),
     complete: (token, result) => send("complete", { body: { token, result } }),
     pairCode: (sessionId, sessionSecret) => send("pair-code", { body: { sessionId, sessionSecret } }),
-    appCurrent: (key) => send("app/current", { method: "GET", headers: { "X-Download-Key": key } }),
-    appApk: (key) => send("app/apk", { method: "GET", headers: { "X-Download-Key": key }, binary: true }),
+    appCurrent: (token) => send("app/current", { method: "GET", headers: { Authorization: `Bearer ${token}` } }),
+    appApk: (token) => send("app/apk", { method: "GET", headers: { Authorization: `Bearer ${token}` }, binary: true }),
   };
 }
 

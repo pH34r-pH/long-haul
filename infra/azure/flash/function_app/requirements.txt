@@ -1,3 +1,4 @@
 azure-functions>=1.23.0
 azure-storage-blob>=12.19.0
 azure-identity>=1.17.0
+PyJWT[crypto]>=2.10,<3

@@ -37,11 +37,11 @@ test("claim, complete and pair-code post JSON without credentials or caching", a
   assert.deepEqual(JSON.parse(calls[1].init.body), { token: "tok", result: { count: 1, sum: 2 } });
 });
 
-test("download key travels only as a header on the release routes", async () => {
+test("the access token travels only as a header on the release routes", async () => {
   const { fetchImpl, calls } = fakeFetch(() => json({}));
-  await createGatewayClient(fetchImpl, "https://gw.example/api").appCurrent("secret-key");
-  assert.equal(calls[0].init.headers["X-Download-Key"], "secret-key");
-  assert.ok(!calls[0].url.includes("secret-key"));
+  await createGatewayClient(fetchImpl, "https://gw.example/api").appCurrent("access-token");
+  assert.equal(calls[0].init.headers.Authorization, "Bearer access-token");
+  assert.ok(!calls[0].url.includes("access-token"));
 });
 
 test("gateway errors surface the server message and status", async () => {

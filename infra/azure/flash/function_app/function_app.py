@@ -2,11 +2,10 @@
 
 Browsers claim and complete the synthetic F0 toy job; the verifier is this process, never the
 caller. Accepted results become ledger evidence. A session id plus its one-time secret can ask for
-a short pairing code. The signed Android build is served only with the owner's download key.
+a short pairing code. The signed Android build is served only to the owner, signed in with Microsoft.
 """
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import threading
@@ -19,6 +18,7 @@ from azure.storage.blob import BlobServiceClient
 from long_haul_flash import flash_gateway
 from long_haul_flash.flash_azure import BlobStore
 from long_haul_flash.flash_sessions import FlashLedger
+from owner_auth import OwnerAuth
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
 
@@ -94,15 +94,27 @@ def pair_code(req: func.HttpRequest) -> func.HttpResponse:
     return _reply(*flash_gateway.pair_code(_ledger(), _json(req)))
 
 
-def _authorized(req: func.HttpRequest) -> bool:
-    supplied = req.headers.get("x-download-key", "")
-    return bool(supplied) and hmac.compare_digest(supplied.encode(), os.environ["FLASH_DOWNLOAD_KEY"].encode())
+def _owner() -> OwnerAuth:
+    if "owner" not in _services:
+        _services["owner"] = OwnerAuth(os.environ["FLASH_TENANT_ID"], os.environ["FLASH_CLIENT_ID"],
+                                       os.environ["FLASH_OWNER_OBJECT_ID"])
+    return _services["owner"]  # type: ignore[return-value]
+
+
+def _refusal(req: func.HttpRequest) -> func.HttpResponse | None:
+    """The reply that turns this release request away, or None for the signed-in owner."""
+    if _limited(req):
+        return _reply(429, {"error": "slow down"})
+    status = _owner().status(req.headers.get("authorization", ""))
+    if status == 200:
+        return None
+    return _reply(status, {"error": "that account may not download" if status == 403 else "sign in required"})
 
 
 @app.route(route="app/current", methods=["GET"])
 def app_current(req: func.HttpRequest) -> func.HttpResponse:
-    if _limited(req) or not _authorized(req):
-        return _reply(401, {"error": "download key required"})
+    if refused := _refusal(req):
+        return refused
     blob = _blob_service().get_blob_client("releases", "android/current.json")
     try:
         return func.HttpResponse(blob.download_blob().readall(), mimetype="application/json", headers={"Cache-Control": "no-store"})
@@ -112,8 +124,8 @@ def app_current(req: func.HttpRequest) -> func.HttpResponse:
 
 @app.route(route="app/apk", methods=["GET"])
 def app_apk(req: func.HttpRequest) -> func.HttpResponse:
-    if _limited(req) or not _authorized(req):
-        return _reply(401, {"error": "download key required"})
+    if refused := _refusal(req):
+        return refused
     store = _blob_service().get_container_client("releases")
     try:
         receipt = json.loads(store.get_blob_client("android/current.json").download_blob().readall())
