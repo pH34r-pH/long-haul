@@ -1,0 +1,53 @@
+package org.longhaul.android.data
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class FleetTest {
+    private val payload = """{"schemaVersion":1,"vessels":[{"id":"desk","name":"Desk","class":"station","source":"discovered",
+        "online":true,"path":"local","resources":[{"kind":"cpu","model":"Ryzen","memoryMiB":null,"computeTops":null},
+        {"kind":"gpu","model":"GTX","memoryMiB":8192.0,"computeTops":null},{"kind":"gpu","model":"GTX","memoryMiB":8192.0,"computeTops":null},
+        {"kind":"memory","model":"RAM","memoryMiB":24576.0,"computeTops":null}]},
+        {"id":"p","name":"Pixel","class":"light_craft","source":"manifest","online":null,"path":null,"resources":[]}]}"""
+
+    @Test fun parsesUnknownsAsNullAndSummarisesHardware() {
+        val vessels = parseFleet(JSONObject(payload))
+        assertEquals("CPU · 2× GPU · RAM 24 GiB", vessels[0].summary())
+        assertNull(vessels[1].online)
+        assertEquals("No hardware reported", vessels[1].summary())
+    }
+
+    @Test fun rejectsUnknownSchema() {
+        assertThrows(IllegalArgumentException::class.java) { parseFleet(JSONObject("""{"schemaVersion":2,"vessels":[]}""")) }
+    }
+
+    @Test fun endpointAllowsOnlyTailnetOrHttps() {
+        assertEquals("http://box.tail1.ts.net:8787/v1/fleet", fleetEndpoint("http://box.tail1.ts.net:8787").toString())
+        assertEquals("https://example.com/v1/fleet", fleetEndpoint("https://example.com/").toString())
+        for (bad in listOf("http://example.com", "http://100.1.2.3:8787", "http://127.0.0.1:8787", "ftp://a.ts.net", "http://a.ts.net/x", "")) {
+            assertThrows(bad, IllegalArgumentException::class.java) { fleetEndpoint(bad) }
+        }
+        assertEquals("http://127.0.0.1:8787/v1/fleet", fleetEndpoint("http://127.0.0.1:8787", allowLoopback = true).toString())
+    }
+
+    @Test fun parsesVerifiedSessionEvidence() {
+        val vessels = parseFleet(JSONObject("""{"schemaVersion":1,"vessels":[{"id":"p","name":"Pixel","class":"light_craft","source":"enrolled",
+            "online":null,"path":null,"resources":[],"priorSessions":[{"source":"browser","acceptedAt":1.5,"tier":"F0"},
+            {"source":"app","acceptedAt":2.5,"tier":"F0"}]}]}"""))
+        assertEquals(listOf("browser", "app"), vessels[0].sessions.map { it.source })
+        assertEquals(emptyList<SessionEvidence>(), parseFleet(JSONObject(payload))[0].sessions)
+    }
+
+    @Test fun parsesTailnetPeersWithTheirPlans() {
+        val peers = parsePeers(JSONObject("""{"peers":[{"name":"kestrel","os":"linux","online":true,"inFleet":false,
+            "plan":{"method":"tailscale-ssh","blockers":["Tailscale SSH is off"],"steps":["a","b"]}},
+            {"name":"Pixel","os":"android","online":null,"inFleet":true}]}"""))
+        assertEquals(listOf("Tailscale SSH is off"), peers[0].blockers)
+        assertEquals(2, peers[0].steps.size)
+        assertNull(peers[1].online)
+        assertEquals(emptyList<String>(), peers[1].steps)
+    }
+}
