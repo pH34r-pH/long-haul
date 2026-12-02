@@ -128,8 +128,8 @@ def test_ssh_access_uses_only_the_owners_own_config(tmp_path) -> None:
 def test_console_deploy_is_off_by_default_and_needs_the_plan_the_owner_saw(tmp_path, monkeypatch) -> None:
     status = {"Self": {"DNSName": "desk.ts.net.", "Online": True},
               "Peer": {"a": {"DNSName": "box.ts.net.", "HostName": "box", "OS": "linux", "Online": True, "TailscaleIPs": ["100.1.1.1"]}}}
-    monkeypatch.setattr("long_haul.bridge.console.config_aliases", lambda: ["box"])
-    monkeypatch.setattr("long_haul.bridge.console.check_access", lambda alias: ("ok", ""))
+    monkeypatch.setattr("long_haul.bridge.deploy_control.config_aliases", lambda: ["box"])
+    monkeypatch.setattr("long_haul.bridge.deploy_control.check_access", lambda alias: ("ok", ""))
     service = FleetService(None, lambda: status, lambda _: None, FlashLedger(MemoryStore()))
     jobs = DeployJobs(_deployer(tmp_path, FakeSsh()))
 

@@ -26,16 +26,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import org.longhaul.android.data.TailnetPeer
 import org.longhaul.android.data.Vessel
 import org.longhaul.android.data.summary
 
 @Composable
-internal fun FleetScreen(fleet: FleetViewModel, flash: FlashViewModel) {
+internal fun FleetScreen(fleet: FleetViewModel, flash: FlashViewModel, deploy: DeployViewModel) {
     val subtitle = if (fleet.editing) "Vessels on your tailnet and what they’re running"
         else "${fleet.vessels.size} ${if (fleet.vessels.size == 1) "vessel" else "vessels"} · updates every 10 s"
     Page("Fleet", subtitle) {
-        if (fleet.editing) FleetAddress(fleet) else FleetList(fleet, flash)
+        if (fleet.editing) FleetAddress(fleet) else FleetList(fleet, flash, deploy)
     }
 }
 
@@ -56,7 +55,7 @@ private fun FleetAddress(fleet: FleetViewModel) {
 }
 
 @Composable
-private fun FleetList(fleet: FleetViewModel, flash: FlashViewModel) {
+private fun FleetList(fleet: FleetViewModel, flash: FlashViewModel, deploy: DeployViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         fleet.error?.let { ErrorLine(it) }
         if (fleet.vessels.isEmpty()) {
@@ -67,7 +66,7 @@ private fun FleetList(fleet: FleetViewModel, flash: FlashViewModel) {
         PairCard(flash)
         if (fleet.peers.isNotEmpty()) {
             SectionLabel("Other devices on your tailnet")
-            for (peer in fleet.peers) PeerCard(peer)
+            for (peer in fleet.peers) PeerCard(peer, deploy)
         }
         TextButton(onClick = fleet::edit) { Text("Change Fleet address") }
     }
@@ -107,7 +106,7 @@ private fun ResourceList(vessel: Vessel) {
     }
 }
 
-private fun dotColor(online: Boolean?, on: Color, other: Color) = if (online == true) on else other
+internal fun dotColor(online: Boolean?, on: Color, other: Color) = if (online == true) on else other
 
 private fun reach(vessel: Vessel): String = when {
     vessel.path == "local" -> "This host"
@@ -140,36 +139,5 @@ private fun PairCard(flash: FlashViewModel) {
     flash.pairMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     Button(onClick = flash::pair, enabled = !flash.busy && flash.code.isNotBlank(), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
         Text(if (flash.busy) "Linking…" else "Link session")
-    }
-}
-
-@Composable
-private fun PeerCard(peer: TailnetPeer) {
-    var open by rememberSaveable(peer.name) { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
-    Card(onClick = { if (!peer.inFleet) open = !open }, modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Gap) {
-                StatusDot(dotColor(peer.online, colors.primary, colors.outline))
-                Text(peer.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text(if (peer.inFleet) "In fleet" else "Add to fleet", style = MaterialTheme.typography.labelLarge,
-                    color = if (peer.inFleet) colors.onSurfaceVariant else colors.primary)
-            }
-            Text("${peer.os} · ${if (peer.online == true) "online" else "offline"}", style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant)
-            if (open) PlanSteps(peer)
-        }
-    }
-}
-
-@Composable
-private fun PlanSteps(peer: TailnetPeer) {
-    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (blocker in peer.blockers) Text(blocker, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-        peer.steps.forEachIndexed { index, step -> Text("${index + 1}. $step", style = MaterialTheme.typography.bodySmall) }
-        Text(if (peer.method == "app") "Phones join through the app; nothing is installed remotely."
-            else "Dry run only. Remote deploy is designed but not switched on yet.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

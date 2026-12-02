@@ -1,6 +1,6 @@
 # New-user onboarding and one-click deploy
 
-Status: **Linux deploy is built and has been run for real** (Kestrel, an ARM64 Jetson, over the owner's existing SSH access, including a real Undo). Seeing devices and their plans works in the app and the localhost console. Windows and macOS are not built.
+Status: **Linux deploy is built and has been run for real** (Kestrel, an ARM64 Jetson, over the owner's existing SSH access, including a real Undo), from the localhost console and from the app. The app path was exercised on an Android emulator against a loopback Fleet host, not yet from a phone over the tailnet. Windows and macOS are not built.
 
 ## The story
 
@@ -12,7 +12,7 @@ A new user has Tailscale on a few devices and wants them working as one fleet. T
 | A phone | Install the app from `flash.tyharbin.com/app.html` and turn on Tailscale | The Fleet tab asks for the Fleet address, then shows the same vessels and tailnet devices |
 | A browser | Contribute a toy job on `flash.tyharbin.com` and choose Remember this session | A pairing code that carries the session into the app ([Flash to app continuity](flash-to-app-continuity.md)) |
 
-The first computer becomes the **Fleet host**. It runs the bridge and is the only place deploy runs from. The phone app and the console are windows onto it, so they never hold remote-access rights themselves.
+The first computer becomes the **Fleet host**. It runs the bridge and is the only place deploy runs from. The phone app and the console are windows onto it: they can ask it to deploy, but never hold remote-access rights themselves.
 
 ## Seeing devices (built)
 
@@ -39,7 +39,7 @@ Tailscale SSH is not required. It would take over SSH on the device's tailnet ad
 
 ### What a run does (all of this ran on Kestrel)
 
-1. **Plan.** The console checks your SSH access, shows the steps and any blockers, and fingerprints the plan. Deploy needs the bridge started with `--allow-deploy`, and the request must quote the plan hash you saw; if anything changed, it refuses.
+1. **Plan.** The Fleet host checks your SSH access; the console or app shows the steps and any blockers, and the plan is fingerprinted. Deploy needs the bridge started with `--allow-deploy`, and the request must quote the plan hash you saw; if anything changed, it refuses.
 2. **Connect** over your SSH access.
 3. **Inspect** read-only: Linux, systemd user services running, linger on. If linger is off the run stops and shows the one command to run.
 4. **Send the release** (a wheel built from this host's source) and verify its SHA-256 on the device.
@@ -53,14 +53,24 @@ A failed step stops the run and leaves the log entry; the bootstrap is safe to r
 
 ### Who may deploy
 
-Deploy is an operator action on the Fleet host. It is off unless `--allow-deploy` is passed, the console only accepts it from the loopback page with its token, and the remote bridge accepts only the tailnet account that deployed it.
+Deploy is off unless the Fleet host is started with `--allow-deploy`. The console then accepts it only from the loopback page with its token, and the deployed bridge accepts only the tailnet account that deployed it. A deployed bridge is never started with either deploy flag, so it cannot deploy onward.
+
+Deploying from the app needs a second flag, `--allow-remote-deploy`, because it lets a tailnet caller make the host use its SSH access. With it, `/v1/deploy/plan`, `POST /v1/deploy` and `/v1/deploy/run` require all of:
+
+- an operator who is signed in to the tailnet as the owner; tagged devices and other users are refused even if a grant gives them the operator role;
+- the `X-Long-Haul-Deploy` header and no `Origin` header, so a web page open on the owner's device cannot use that device's tailnet identity to start a run;
+- for a run, the hash of the current plan.
+
+The console and the app share one job queue, and app requests are recorded in `onboarding.jsonl` with the requesting device's tailnet name.
+
+What this does not protect against: any other program on one of the owner's own devices can send that header. Leave `--allow-remote-deploy` off if you do not trust everything running on every device signed in as you.
 
 ### What the first real runs found
 
 - A hash-based wheel filename is rejected by the installer; the real filename is kept.
 - A Windows checkout gave the shell script CRLF line endings, which broke `sh`; the script is normalized when loaded.
 - Undo was unreachable for devices already in the fleet because their SSH alias was not looked up; fixed, with a one-minute cache so polling does not re-run `ssh`.
-- Kestrel's inventory shows CPU and memory but not its GPU: generic Linux discovery uses `nvidia-smi`, which Jetson lacks. That is a discovery gap, not a deploy problem.
+- Kestrel's inventory first showed CPU and memory but not its GPU. Jetson does have `nvidia-smi`; discovery was dropping GPUs whose memory it reports as `[N/A]` (unified memory). They are now kept with no memory capacity.
 
 ## Rollout
 
@@ -68,9 +78,9 @@ Deploy is an operator action on the Fleet host. It is off unless `--allow-deploy
 |---|---|---|
 | 0 | List tailnet devices with dry-run plans in the app and console | Built |
 | 1 | Linux deploy and Undo over the owner's SSH access, from the console | Built, run on Kestrel |
-| 2 | Deploy from the app (it asks the Fleet host to run it) | Next |
+| 2 | Deploy from the app (it asks the Fleet host to run it) | Built, run on Kestrel from an emulator |
 | 3 | The app finds the Fleet host by probing tailnet peers on port 8787, so nobody types an address | Next |
-| 4 | Jetson GPU discovery; macOS and Windows installers | Later |
+| 4 | macOS and Windows installers | Later |
 | 5 | Contribute real workloads (NPU, GPU) once qualification evidence exists | Later |
 
 ## Decisions still open

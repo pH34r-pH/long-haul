@@ -71,7 +71,8 @@ class Deployer:
         with self.log.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"at": self.clock(), "owner": self.owner, **event}, separators=(",", ":")) + "\n")
 
-    def deploy(self, alias: str, address: str, progress: Callable[[Step], None] = lambda _: None) -> list[Step]:
+    def deploy(self, alias: str, address: str, progress: Callable[[Step], None] = lambda _: None,
+               requested_by: str | None = None) -> list[Step]:
         steps: list[Step] = []
 
         def done(step: Step) -> bool:
@@ -79,7 +80,8 @@ class Deployer:
             progress(step)
             return step.ok
 
-        started = {"event": "deploy-started", "alias": alias, "address": address}
+        asked = {"requestedBy": requested_by} if requested_by else {}
+        started = {"event": "deploy-started", "alias": alias, "address": address, **asked}
         if not (SAFE.fullmatch(alias) and SAFE.fullmatch(address) and SAFE.fullmatch(self.owner)):
             self._record({**started, "event": "deploy-refused"})
             return [Step("validate", False, "Unexpected characters in the host, address or owner.")]
@@ -92,7 +94,7 @@ class Deployer:
             and self._probe(address, done)
         )
         self._record({"event": "deploy-finished" if ok else "deploy-failed", "alias": alias, "address": address,
-                      "wheelSha256": wheel_hash, "steps": [s.view() for s in steps]})
+                      "wheelSha256": wheel_hash, "steps": [s.view() for s in steps], **asked})
         return steps
 
     def _access(self, alias: str, done: Callable[[Step], bool]) -> bool:
@@ -149,14 +151,15 @@ class Deployer:
             time.sleep(2)
         return done(Step("Probe it over the tailnet", False, error))
 
-    def undo(self, alias: str) -> list[Step]:
+    def undo(self, alias: str, requested_by: str | None = None) -> list[Step]:
         if not SAFE.fullmatch(alias):
             return [Step("validate", False, "Unexpected characters in the host.")]
         script = (f"systemctl --user disable --now {UNIT} 2>/dev/null; rm -f \"$HOME/.config/systemd/user/{UNIT}\"; "
                   f"systemctl --user daemon-reload; rm -rf \"$HOME/{ROOT}\"; echo removed")
         result = self._ssh(alias, script, timeout=120)
         ok = result.code == 0 and b"removed" in result.out
-        self._record({"event": "undo-finished" if ok else "undo-failed", "alias": alias})
+        asked = {"requestedBy": requested_by} if requested_by else {}
+        self._record({"event": "undo-finished" if ok else "undo-failed", "alias": alias, **asked})
         return [Step("Remove the service and install", ok, result.err if not ok else "Service, virtual environment and Python removed.")]
 
 

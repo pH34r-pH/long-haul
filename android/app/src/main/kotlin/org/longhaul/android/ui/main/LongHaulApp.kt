@@ -29,7 +29,9 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-internal fun LongHaulApp(work: WorkViewModel, fleet: FleetViewModel, updates: UpdateViewModel, flash: FlashViewModel) {
+internal fun LongHaulApp(
+    work: WorkViewModel, fleet: FleetViewModel, updates: UpdateViewModel, flash: FlashViewModel, deploy: DeployViewModel,
+) {
     var tab by rememberSaveable { mutableStateOf(Tab.Work) }
     LifecycleResumeEffect(tab) {
         work.setVisible(tab == Tab.Work)
@@ -47,7 +49,7 @@ internal fun LongHaulApp(work: WorkViewModel, fleet: FleetViewModel, updates: Up
             Box(Modifier.widthIn(max = 740.dp).fillMaxSize()) {
                 when (tab) {
                     Tab.Work -> WorkTab(work)
-                    Tab.Fleet -> FleetScreen(fleet, flash)
+                    Tab.Fleet -> FleetScreen(fleet, flash, deploy)
                     Tab.Phone -> PhoneScreen(updates, work.sending, flash)
                 }
             }

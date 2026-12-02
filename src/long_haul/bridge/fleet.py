@@ -19,12 +19,14 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
 from ..models import Resource, Vessel
 from ..registry import load_vessel
 from . import flash_gateway
+from .deploy_control import DeployControl, DeployJobs
 from .flash_sessions import FlashLedger, JsonFileStore, PairingError, RateLimited
 from .identity import (
     Role,
@@ -35,11 +37,13 @@ from .identity import (
     self_login,
 )
 from .releases import ReleaseStore
+from .remote_deploy import RemoteDeploy
 from .remotes import RemoteInventory
 from .tailnet import deploy_plan, tailnet_peers
 
 SCHEMA_VERSION = 1
 MAX_MANIFESTS = 200
+DEV_LOGIN = "dev@loopback"
 
 
 def _dns(name: object) -> str | None:
@@ -190,6 +194,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
     service: FleetService
     authenticator: Any
     releases: ReleaseStore | None = None
+    remote_deploy: RemoteDeploy | None = None
 
     def log_message(self, *_: object) -> None:
         return
@@ -258,23 +263,42 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if caller is None:
             return
         route = self.path.split("?")[0]
+        if route == "/v1/deploy":
+            return self._deploy(caller)
         handler = {"/v1/flash/pair": self._pair, "/v1/flash/enroll": self._enroll,
                    "/v1/flash/complete": self._complete, "/v1/flash/claim": self._claim}.get(route)
         if self.service.ledger is None or handler is None:
             return self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
         handler(caller, None if route.endswith("/claim") else self._body())
 
+    def _deploy(self, caller: Any, query: Mapping[str, list[str]] | None = None) -> None:
+        """A POST when ``query`` is None, otherwise a plan or run lookup."""
+        remote = self.remote_deploy
+        if remote is None:
+            return self._send(HTTPStatus.FORBIDDEN, {"error": "deploy from other devices is off on this Fleet host"})
+        reason = remote.refusal(caller, self.headers)
+        if reason:
+            return self._send(HTTPStatus.FORBIDDEN, {"error": reason})
+        if query is None:
+            return self._send(*remote.post(caller, self._body()))
+        self._send(*remote.get(self.path.split("?")[0], query))
+
     def _tailnet(self) -> None:
         service = self.service
         names = [v.get("tailscaleName") for v in service.snapshot()["vessels"]]
         peers = tailnet_peers(service.status(), names)
-        self._send(HTTPStatus.OK, {"peers": [{**peer, "plan": deploy_plan(peer)} for peer in peers]})
+        self._send(HTTPStatus.OK, {"peers": [{**peer, "plan": deploy_plan(peer)} for peer in peers],
+                                   "deploy": self.remote_deploy is not None})
 
     def do_GET(self) -> None:
-        if self._caller(Role.OBSERVER, "observer") is None:
+        caller = self._caller(Role.OBSERVER, "observer")
+        if caller is None:
             return
-        route = self.path.split("?")[0]
-        if route == "/v1/fleet":
+        url = urlsplit(self.path)
+        route = url.path
+        if route.startswith("/v1/deploy/"):
+            self._deploy(caller, parse_qs(url.query))
+        elif route == "/v1/fleet":
             self._send(HTTPStatus.OK, self.service.snapshot())
         elif route == "/v1/tailnet":
             self._tailnet()
@@ -298,8 +322,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(block)
 
 
-def make_handler(service: FleetService, authenticator: Any, releases: ReleaseStore | None = None) -> type[BaseHTTPRequestHandler]:
-    return type("Handler", (BridgeHandler,), {"service": service, "authenticator": authenticator, "releases": releases})
+def make_handler(service: FleetService, authenticator: Any, releases: ReleaseStore | None = None,
+                 remote_deploy: RemoteDeploy | None = None) -> type[BaseHTTPRequestHandler]:
+    return type("Handler", (BridgeHandler,), {"service": service, "authenticator": authenticator, "releases": releases,
+                                              "remote_deploy": remote_deploy})
 
 
 def open_ledger(args: argparse.Namespace) -> FlashLedger | None:
@@ -325,8 +351,14 @@ def host_vessel(status: Mapping[str, Any] | None) -> dict[str, Any] | None:
             "resources": [resource_view(r) for r in vessel.resources]}
 
 
+def deploy_jobs(owners: list[str], state: Path | None) -> DeployJobs:
+    from .deploy import Deployer, build_wheel
+
+    return DeployJobs(Deployer(wheel=build_wheel(), owner=owners[0], log=onboarding_log(state)))
+
+
 def start_console(service: FleetService, status: Callable[[], Mapping[str, Any] | None], port: int,
-                  allow_deploy: bool = False, owners: list[str] | None = None, state: Path | None = None) -> None:
+                  deploys: DeployJobs | None = None) -> None:
     """Serve the localhost console on a daemon thread; loopback only."""
     import threading
 
@@ -335,13 +367,6 @@ def start_console(service: FleetService, status: Callable[[], Mapping[str, Any] 
 
     vessel = host_vessel(status()) if service.ledger else None
     contributor = HostContributor(service.ledger, vessel, service.claim_key) if service.ledger and vessel else None
-    deploys = None
-    if allow_deploy and owners:
-        from .console import DeployJobs
-        from .deploy import Deployer, build_wheel
-
-        log = onboarding_log(state)
-        deploys = DeployJobs(Deployer(wheel=build_wheel(), owner=owners[0], log=log))
     console = ThreadingHTTPServer(("127.0.0.1", port), make_console_handler(service, status, port, contributor, None, deploys))
     threading.Thread(target=console.serve_forever, name="console", daemon=True).start()
     print(f"local console on http://127.0.0.1:{port}/", flush=True)
@@ -354,12 +379,25 @@ def owners_of(args: argparse.Namespace, cli: TailscaleCli) -> list[str]:
 def choose_authenticator(args: argparse.Namespace, cli: TailscaleCli, parser: argparse.ArgumentParser) -> tuple[Any, str]:
     """Who may call, and the address to bind: loopback for tests, otherwise this node's tailnet address."""
     if args.dev_loopback:
-        return StaticAuthenticator("dev@loopback"), args.host or "127.0.0.1"
+        return StaticAuthenticator(DEV_LOGIN), args.host or "127.0.0.1"
     owners = owners_of(args, cli)
     if not owners:
         parser.error("no owner login: pass --owner or sign in to Tailscale")
     host = args.host or next(iter((cli.status() or {}).get("TailscaleIPs") or []), None) or parser.error("no tailnet address")
     return TailnetAuthenticator(cli, RolePolicy(frozenset(owners))), host
+
+
+def deploy_setup(args: argparse.Namespace, cli: TailscaleCli,
+                 service: FleetService) -> tuple[DeployJobs | None, RemoteDeploy | None]:
+    """One job queue shared by the console and, when allowed, the app."""
+    owners = owners_of(args, cli)
+    if not (args.allow_deploy and owners):
+        return None, None
+    jobs = deploy_jobs(owners, args.state)
+    if not args.allow_remote_deploy:
+        return jobs, None
+    callers = [DEV_LOGIN] if args.dev_loopback else owners
+    return jobs, RemoteDeploy(DeployControl(service, cli.status, jobs), callers)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -370,20 +408,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--releases", type=Path, help="directory holding android/current.json and its APK")
     parser.add_argument("--ledger-blob", help="shared Flash ledger container URL (https://<acct>.blob.core.windows.net/flash-state); uses az login or a managed identity")
     parser.add_argument("--allow-deploy", action="store_true", help="let the localhost console install the bridge on other devices over your SSH access")
+    parser.add_argument("--allow-remote-deploy", action="store_true", help="also let the owner start deploys from the app over the tailnet (needs --allow-deploy)")
     parser.add_argument("--console-port", type=int, default=8788, help="localhost console port (0 turns it off)")
     parser.add_argument("--state", type=Path, help="JSON file holding enrolled vessels and flash-session evidence")
     parser.add_argument("--owner", action="append", default=[], help="tailnet login allowed to observe (default: this node's owner)")
     parser.add_argument("--dev-loopback", action="store_true", help="accept loopback callers (emulator/testing only)")
     args = parser.parse_args(argv)
+    if args.allow_remote_deploy and not args.allow_deploy:
+        parser.error("--allow-remote-deploy needs --allow-deploy")
     cli = TailscaleCli()
     authenticator, host = choose_authenticator(args, cli, parser)
     ledger = open_ledger(args)
     service = FleetService(args.vessels, cli.status, ledger=ledger, remotes=RemoteInventory(onboarding_log(args.state)))
-    server = ThreadingHTTPServer((host, args.port), make_handler(service, authenticator,
-                                                                   ReleaseStore(args.releases) if args.releases else None))
+    jobs, remote = deploy_setup(args, cli, service)
+    releases = ReleaseStore(args.releases) if args.releases else None
+    server = ThreadingHTTPServer((host, args.port), make_handler(service, authenticator, releases, remote))
     print(f"fleet inventory on http://{host}:{args.port}/v1/fleet", flush=True)
     if args.console_port:
-        start_console(service, cli.status, args.console_port, args.allow_deploy, owners_of(args, cli), args.state)
+        start_console(service, cli.status, args.console_port, jobs)
     server.serve_forever()
 
 
