@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="console-token" content="{{CONSOLE_TOKEN}}">
+  <title>Long Haul Fleet</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f5f8f7; --card: #e9efed; --ink: #15201c; --muted: #4f625b; --line: #c9d5d0;
+      --primary: #006b55; --on-primary: #fff; --tertiary: #8a5200; --error: #b3261e; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0f1513; --card: #1b2421; --ink: #e3ebe8; --muted: #a0b2ab; --line: #33423d;
+      --primary: #6fd8b8; --on-primary: #00382b; --tertiary: #ffb870; --error: #ffb4ab; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+    h1 { font-size: 2rem; margin: 0; font-weight: 600; }
+    h2 { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 2rem 0 .5rem; }
+    .sub { color: var(--muted); margin: 0 0 1rem; }
+    .card { background: var(--card); border-radius: 1rem; padding: 1rem; margin-bottom: .75rem; }
+    button.card { display: block; width: 100%; text-align: left; font: inherit; color: inherit; border: 0; cursor: pointer; }
+    .row { display: flex; align-items: center; gap: .5rem; }
+    .grow { flex: 1; min-width: 0; }
+    .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .muted { color: var(--muted); font-size: .9rem; }
+    .small { font-size: .85rem; }
+    .dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--line); flex: none; }
+    .dot.on { background: var(--primary); }
+    .evidence { color: var(--primary); font-weight: 500; font-size: .85rem; }
+    .resources { margin-top: .5rem; display: grid; grid-template-columns: auto 1fr; gap: .15rem .75rem; font-size: .85rem; }
+    .kind { font-weight: 600; font-size: .75rem; letter-spacing: .04em; }
+    .switch { appearance: none; width: 3.25rem; height: 2rem; border-radius: 1rem; background: var(--line); box-shadow: inset 0 0 0 2px var(--muted); position: relative; cursor: pointer; flex: none; margin: 0; }
+    .switch::after { content: ""; position: absolute; top: .375rem; left: .375rem; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--muted); transition: left .15s; }
+    .switch:checked { background: var(--primary); box-shadow: none; }
+    .switch:checked::after { left: 1.625rem; background: var(--on-primary); }
+    .switch:disabled { opacity: .45; cursor: default; }
+    .chip { font-size: .75rem; border: 1px solid var(--line); border-radius: 1rem; padding: .05rem .5rem; color: var(--muted); }
+    .action { font: inherit; font-weight: 600; color: var(--primary); background: none; border: 1px solid var(--line); border-radius: 1.25rem; min-height: 2.5rem; padding: 0 1rem; cursor: pointer; }
+    .action:disabled { opacity: .5; cursor: default; }
+    .plan ol { margin: .5rem 0 0; padding-left: 1.25rem; }
+    .plan li { margin-bottom: .35rem; }
+    .blocker { color: var(--tertiary); }
+    .error { color: var(--error); }
+    code { font-size: .85em; overflow-wrap: anywhere; }
+    :focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Fleet</h1>
+    <p class="sub" id="summary" aria-live="polite">Loading…</p>
+    <p class="error" id="error" role="alert" hidden></p>
+
+    <section class="card" aria-labelledby="contribute-title">
+      <div class="row">
+        <div class="grow">
+          <div class="name" id="contribute-title">Contribute compute</div>
+          <div class="muted" id="contribute-detail">Checking…</div>
+        </div>
+        <input class="switch" id="contribute" type="checkbox" role="switch" aria-labelledby="contribute-title" aria-describedby="contribute-detail" disabled>
+      </div>
+    </section>
+
+    <h2>Vessels</h2>
+    <div id="vessels"></div>
+
+    <h2>Other devices on your tailnet</h2>
+    <p class="muted">Read from Tailscale on this host. Choose a device to see what adding it to the fleet would do.</p>
+    <div id="peers"></div>
+    <section class="card plan" id="plan" hidden aria-live="polite"></section>
+  </main>
+  <script type="module" src="/console.js"></script>
+</body>
+</html>

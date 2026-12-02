@@ -20,6 +20,11 @@ dev = [
   "azure-storage-blob==12.31.0",
   "azure-storage-queue==12.18.0",
 ]
+# Fleet bridge talking to the shared Flash ledger in Azure Blob (managed identity / az login).
+bridge-azure = [
+  "azure-storage-blob==12.31.0",
+  "azure-identity==1.27.1",
+]
 
 [tool.setuptools]
 license-files = ["LICENSE", "NOTICE"]
@@ -29,6 +34,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "long_haul.adapters" = ["pi_control/*.mjs"]
+"long_haul.bridge" = ["console_assets/*", "deploy_assets/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]

@@ -74,6 +74,7 @@ jobs:
               kill -0 "$window_manager"
               node --test \
                 prototypes/flash-vessel/tests/unit.test.mjs \
+                prototypes/flash-vessel/tests/gateway.test.mjs \
                 prototypes/flash-vessel/tests/browser.test.mjs
             '
 
@@ -109,13 +110,17 @@ jobs:
           site="$RUNNER_TEMP/flash-pages-site"
           mkdir -p "$site"
           cp \
+            prototypes/flash-vessel/app.html \
+            prototypes/flash-vessel/app.mjs \
             prototypes/flash-vessel/capability-snapshot.mjs \
+            prototypes/flash-vessel/gateway.mjs \
             prototypes/flash-vessel/index.html \
             prototypes/flash-vessel/main.mjs \
             prototypes/flash-vessel/page-visibility.mjs \
+            prototypes/flash-vessel/toy-job.mjs \
             prototypes/flash-vessel/worker.mjs \
             "$site/"
-          expected=$'capability-snapshot.mjs\nindex.html\nmain.mjs\npage-visibility.mjs\nworker.mjs'
+          expected=$'app.html\napp.mjs\ncapability-snapshot.mjs\ngateway.mjs\nindex.html\nmain.mjs\npage-visibility.mjs\ntoy-job.mjs\nworker.mjs'
           actual="$(find "$site" -maxdepth 1 -type f -printf '%f\n' | sort)"
           test "$actual" = "$expected"
 

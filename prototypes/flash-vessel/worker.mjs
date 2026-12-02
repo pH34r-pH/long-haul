@@ -1,4 +1,5 @@
 import { collectCapabilitySnapshot } from "./capability-snapshot.mjs";
+import { solveToyJob } from "./toy-job.mjs";
 
 let joined = false;
 let stopped = false;
@@ -40,6 +41,15 @@ self.addEventListener("message", (event) => {
       if (stopped) return;
       self.postMessage({ type: "ERROR", message: String(error?.message ?? error) });
     });
+    return;
+  }
+
+  if (message.type === "RUN" && joined && lifecycle === "active") {
+    try {
+      self.postMessage({ type: "RESULT", jobId: message.jobId, result: solveToyJob(message.input) });
+    } catch (error) {
+      self.postMessage({ type: "RUN_ERROR", jobId: message.jobId, message: String(error?.message ?? error) });
+    }
     return;
   }
 

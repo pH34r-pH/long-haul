@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Long Haul for Android</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f6f8f7; --ink: #14201c; --muted: #4d5f58; --line: #c7d3ce; --accent: #0b6b52; --card: #ffffff; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0e1513; --ink: #e8f0ed; --muted: #9db0a8; --line: #2a3a34; --accent: #5fd0ac; --card: #16201c; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 38rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
+    h1 { font-size: 1.8rem; margin: 0 0 .25rem; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 1rem; padding: 1.25rem; margin-top: 1.25rem; }
+    label { display: block; font-weight: 600; margin-bottom: .35rem; }
+    input { width: 100%; min-height: 3rem; padding: .5rem .75rem; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: .6rem; }
+    button { min-height: 3rem; padding: 0 1.25rem; margin-top: .75rem; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: .6rem; cursor: pointer; }
+    @media (prefers-color-scheme: dark) { button { color: #04130e; } }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    .muted { color: var(--muted); }
+    code { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <p><a href="./">← Flash vessel</a></p>
+    <h1>Long Haul for Android</h1>
+    <p class="muted">Private build for the owner. Enter your download key to see the current release and install it. The key is sent only to the Flash gateway and is not stored.</p>
+    <section class="card" aria-labelledby="key-label">
+      <label id="key-label" for="key">Download key</label>
+      <input id="key" type="password" autocomplete="off" spellcheck="false">
+      <button id="check" type="button">Check for the latest build</button>
+      <p id="release" role="status" aria-live="polite" class="muted">No release checked yet.</p>
+      <button id="download" type="button" hidden>Download and verify</button>
+    </section>
+    <section class="card">
+      <h2>Install</h2>
+      <ol class="muted">
+        <li>Download the build, then open it. Android asks once to allow installs from your browser.</li>
+        <li>Turn on Tailscale on the phone. The app reaches your Fleet host over your tailnet only.</li>
+        <li>Open Long Haul, then Fleet, and enter your Fleet address. To link a browser session, enter its code there.</li>
+      </ol>
+      <p class="muted">The page checks the file's SHA-256 against the release record before offering it. Android then checks the signature; later updates must be signed by the same key.</p>
+    </section>
+  </main>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>
