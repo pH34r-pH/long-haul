@@ -1,0 +1,53 @@
+# Long Haul for Android
+
+The Work tab is a client for T3 Code's external MCP endpoint. T3 owns projects,
+threads, provider selection, execution, and permissions. The Android app displays
+T3's messages and activity and submits prompts as T3 tool calls.
+
+## Run the app
+
+1. Build with `bash ./gradlew :app:assembleDebug` from this directory. On Windows, use
+   `.\gradlew.bat :app:assembleDebug`.
+2. In T3 Code, open the environment menu and choose **Copy MCP URL**. For phone
+   access over a tailnet, use the environment's Tailscale HTTPS address.
+3. Paste the URL and choose **Approve in T3**. Approve the OAuth request in the
+   browser. The app keeps the approval (encrypted with an Android Keystore key), so
+   you only repeat this after revoking the phone in T3.
+4. **Work** is an inbox of your T3 threads: needs you, running, recent. Start new
+   work from the workflow chips (research a paper, iterate on an idea, spec to
+   issues, implement an issue) or the "Ask the fleet" box. Choose the project and
+   the provider/model for new threads in the form or in Settings.
+
+New threads are launched with T3's `full-access` runtime mode, so the agent acts
+without asking you to approve each step. Review the results and any pull requests
+it opens.
+
+OAuth approval is handled by T3 Code.
+
+## Fleet and updates
+
+Both use the Fleet bridge, a small read-only service the phone reaches over the
+tailnet. Tailscale decides who can connect; the bridge checks the caller with
+`tailscale whois` and has no accounts of its own.
+
+```sh
+python -m long_haul.bridge.fleet --vessels <manifest dir> --releases <release dir>
+```
+
+- **Fleet tab:** `GET /v1/fleet` lists this host (read from the machine itself)
+  and any Vessel manifests, with online state and direct/relayed path from
+  `tailscale status`. Unmeasured values stay unknown, never zero. Enter the
+  address as `http://<host>.<tailnet>.ts.net:8787` (plain HTTP is allowed only
+  to `ts.net` names, since the tailnet encrypts it).
+- **Updates (This phone tab):** `python android/scripts/publish_release.py <apk> --out <release dir>`
+  writes a receipt (version, size, SHA-256, signer) read from the APK itself.
+  The phone accepts an update only if the receipt's signer equals this install's
+  signer, the download matches its size and checksum, the archive's package,
+  version and signer match again, and Android's installer completes it. This
+  follows the Wardriver private-update pattern. Installs wait while a message is
+  being sent. Android asks once for "install unknown apps" permission.
+
+Phone contribution (the compute switch on This phone) is still a placeholder
+until phone enrolment exists.
+
+[T3 Code MCP setup](https://github.com/pingdotgg/t3code/blob/v0.1.13/docs/user/outside-agents.md)

@@ -455,6 +455,8 @@
       .topbar, .notice, .panel, #snapshot, #status { background: Canvas; color: CanvasText; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
       .controls #join { forced-color-adjust: auto; }
     }
+      .pair-code { font: 700 1.6rem/1.2 ui-monospace, monospace; letter-spacing: .25em; margin: .5rem 0; }
+    .contribute-panel a { color: inherit; }
   </style>
 </head>
 <body>
@@ -469,11 +471,11 @@
   </header>
   <main id="main-content" tabindex="-1">
     <section class="hero" aria-labelledby="page-title">
-      <div class="register"><span>TYLER J.H.G.</span><span>FLASH / BROWSER WORKER</span><span class="signal">CAPABILITY-ONLY PROTOTYPE</span></div>
+      <div class="register"><span>TYLER J.H.G.</span><span>FLASH / BROWSER WORKER</span><span class="signal">CAPABILITY + TOY-JOB PROTOTYPE</span></div>
       <p class="eyebrow">EXPLICIT LOCAL SESSION</p>
       <h1 id="page-title"><span class="title-line">Flash Vessel</span><span class="title-line title-accent">capability prototype.</span></h1>
       <p class="lede">Join only this tab to read browser-exposed capability hints. This page-owned session never reserves host capacity.</p>
-      <p class="notice">Capability-only prototype: after you select Join, this page reads a small set of exposed browser hints. It does not benchmark or run work, load a model, request sensor access, or contact a queue or backend. The hints may be coarse or unavailable and do not promise free capacity.</p>
+      <p class="notice">Joining reads a small set of exposed browser hints locally. Joining does not run work or contact any server. The separate, optional Contribute button runs one synthetic toy job and contacts the Flash gateway; it does not benchmark your machine, load a model, or request sensors. The hints may be coarse or unavailable and do not promise free capacity.</p>
     </section>
     <section class="panels" id="session" aria-label="Session controls and capability snapshot">
       <section class="panel session-panel" aria-labelledby="session-heading">
@@ -489,10 +491,25 @@
         </div>
         <p id="status" data-state="idle" role="status" aria-live="polite">Not joined. No worker is active.</p>
       </section>
+      <section class="panel contribute-panel" aria-labelledby="contribute-heading">
+        <div class="panel-head">
+          <p class="eyebrow">OPTIONAL / CONTACTS THE GATEWAY</p>
+          <span class="panel-index" aria-hidden="true">02</span>
+        </div>
+        <h2 id="contribute-heading">Contribute a toy job</h2>
+        <p class="panel-copy">After you join, you can run one small synthetic job. Pressing the button contacts the Flash gateway to fetch the job and to have the result checked. Nothing is stored about you unless you also choose to remember this session.</p>
+        <div class="controls">
+          <button id="contribute" type="button" disabled>Contribute a toy job</button>
+          <button id="remember" type="button" disabled>Remember this session</button>
+        </div>
+        <p id="contribute-status" role="status" aria-live="polite">Join this tab first.</p>
+        <p id="pair-code" class="pair-code" aria-live="polite"></p>
+        <p class="panel-copy">Remembering creates a one-time code for the Long Haul app so your phone can show this session. <a href="./app.html">Install the Android app</a> (owner download key required).</p>
+      </section>
       <section class="panel snapshot-panel" aria-labelledby="snapshot-heading">
         <div class="panel-head">
           <p class="eyebrow">BROWSER-EXPOSED HINTS</p>
-          <span class="panel-index" aria-hidden="true">02</span>
+          <span class="panel-index" aria-hidden="true">03</span>
         </div>
         <h2 id="snapshot-heading">Capability snapshot</h2>
         <pre id="snapshot">No snapshot yet.</pre>
@@ -500,7 +517,7 @@
     </section>
   </main>
   <footer>
-    <span>CAPABILITY ONLY · NO WORK IS BEING RUN</span>
+    <span>JOINING RUNS NO WORK · TOY JOB ONLY WHEN YOU PRESS CONTRIBUTE</span>
     <a href="https://github.com/pH34r-pH/long-haul/tree/main/prototypes/flash-vessel">Source on GitHub</a>
   </footer>
   <script type="module" src="./main.mjs"></script>
