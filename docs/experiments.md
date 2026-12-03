@@ -89,3 +89,9 @@ python -m pytest -q tests/test_repository_attempt.py
 ```
 
 This fixture covers the Linux hermetic evidence flow for P0. Runtime isolation, real Pi execution, and scored comparisons have separate qualification gates. [Repository benchmark](https://github.com/pH34r-pH/long-haul/issues/64)
+
+## Held-out transfer evidence boundary
+
+`long_haul.experiments.transfer.freeze_transfer_view` reads explicitly selected observation IDs from the existing benchmark store and returns immutable serialized copies plus a digest. Source observations must exclude every target resource; calibration observations must match the target resource set and fit the declared observation-count budget. Selected observations require bound runtime version/build, artifact revision, profile and exact resource identities. The digest includes the ordered selections, contents, target and budget, allowing an offline comparison to check that policies used the same frozen view. Unselected target outcomes are not returned. Fixture provenance is retained; it is not converted into measurement.
+
+This is a cooperative data boundary, not process isolation or proof that a policy did not read the original store. The experiment orchestrator must withhold the store and held-out outcomes, enforce the same digest for every arm, and decide the calibration IDs and budget before analysis. The function neither chooses anchors nor evaluates transfer accuracy. Physical vessel measurements, anchor rationale, stable-fact separation, policy baselines and compiler packaging remain open under [#169](https://github.com/pH34r-pH/long-haul/issues/169).
