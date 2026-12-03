@@ -39,7 +39,8 @@ def test_replay_marks_unmeasured_values_unknown():
 
     from long_haul.experiments.harness import Scenario, replay
 
-    result = replay(Scenario("fixture", "expected"), lambda _: SimpleNamespace(plan_id="expected"))
+    result = replay(Scenario("fixture", "expected", rupture=True), lambda _: SimpleNamespace(plan_id="expected"))
+    assert result.disagreement is None
     assert result.provenance == "synthetic_fixture"
     assert result.task_success is True
     assert result.latency_ms is None and result.token_use is None

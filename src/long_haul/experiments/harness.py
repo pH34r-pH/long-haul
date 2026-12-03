@@ -21,7 +21,7 @@ class Result:
     latency_ms: float | None
     token_use: int | None
     plan_regret: float
-    disagreement: bool
+    disagreement: bool | None
     false_consensus: bool | None
     coordination_overhead: float | None
     provenance: str = field(default="synthetic_fixture", init=False)
@@ -71,6 +71,6 @@ def replay(scenario: Scenario, choose: Callable[[Scenario], ExecutionPlan]) -> R
     success = plan.plan_id == scenario.expected_plan
     return Result(
         scenario_id=scenario.id, task_success=success, latency_ms=None, token_use=None,
-        plan_regret=0.0 if success else 1.0, disagreement=scenario.rupture,
+        plan_regret=0.0 if success else 1.0, disagreement=None,
         false_consensus=None, coordination_overhead=None,
     )

@@ -61,8 +61,10 @@ Agreement on a wrong answer counts as false consensus. Correct agreement and
 observed disagreement both count as false. Report an unknown result when
 judgments are missing or when the group agrees but the outcome is unknown.
 
-The synthetic replay records expected-plan equality. It leaves latency, token
-use, coordination cost and false consensus unknown. The scientific program
+The synthetic replay records expected-plan equality and a binary loss of zero
+for a match or one for a mismatch. A scripted rupture carries no participant
+judgments, so disagreement and false consensus are unknown. Latency, token
+use and coordination cost are also unmeasured. The scientific program
 owns the operational definitions and measurements for empirical comparisons.
 See the [source protocol](https://github.com/pH34r-pH/domain-scaling-lab/issues/621),
 [study program](https://github.com/pH34r-pH/domain-scaling-lab/issues/620)
