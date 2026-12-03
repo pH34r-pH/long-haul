@@ -34,6 +34,16 @@ jobs:
           "$RUNNER_TEMP/specified-tools/bin/specified-check-layout" --root .
           "$RUNNER_TEMP/specified-tools/bin/specified-onboarding" onboarding.json --root .
 
+  windows-bounded-process:
+    name: Windows bounded process qualification gate
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -e '.[dev]'
+      - run: python -m pytest -q tests/test_bounded_process.py
+
   native-completion:
     name: Pinned CPU completion and tokenizer parity
     needs: test

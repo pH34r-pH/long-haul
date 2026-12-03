@@ -5,13 +5,12 @@ import hashlib
 import math
 import os
 import re
-import selectors
-import signal
 import stat
 import subprocess
 import time
 from pathlib import Path, PureWindowsPath
 
+from ..bounded_process import run_bounded
 from ..models import InferenceProfile
 from ..runtime import (
     ExecutionRequest,
@@ -28,6 +27,7 @@ from ..runtime import (
 # its own request timeout. These are probe budgets, not dependency version pins.
 IDENTITY_TIMEOUT_SECONDS = 5.0
 IDENTITY_OUTPUT_BYTES = 16 * 1024
+INFERENCE_OUTPUT_BYTES = 1024 * 1024
 MAX_BINARY_BYTES = 512 * 1024 * 1024
 _ACCELERATED_STRATEGIES = {
     "gpu-offload",
@@ -51,49 +51,6 @@ def _probe_environment(platform: str, parent: dict[str, str]) -> dict[str, str]:
     raise ValueError("unsupported version-probe platform")
 
 
-def _start_version_probe(binary: Path) -> subprocess.Popen[bytes] | None:
-    try:
-        return subprocess.Popen(
-            [str(binary), "--version"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            env=_probe_environment(os.name, os.environ),
-        )
-    except FileNotFoundError:
-        return None
-    except PermissionError as exc:
-        raise RuntimeError("denied") from exc
-    except OSError as exc:
-        raise RuntimeError("unusable") from exc
-
-
-def _read_version_output(process: subprocess.Popen[bytes], deadline: float) -> tuple[str, bytes]:
-    output = bytearray()
-    with selectors.DefaultSelector() as selector:
-        selector.register(process.stdout, selectors.EVENT_READ)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return "timeout", bytes(output)
-            for key, _ in selector.select(remaining):
-                chunk = os.read(key.fd, min(4096, IDENTITY_OUTPUT_BYTES + 1 - len(output)))
-                if chunk:
-                    output.extend(chunk)
-                    if len(output) > IDENTITY_OUTPUT_BYTES:
-                        return "output-limit", bytes(output)
-                    continue
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return "timeout", bytes(output)
-                try:
-                    code = process.wait(timeout=remaining)
-                except subprocess.TimeoutExpired:
-                    return "timeout", bytes(output)
-                return ("complete" if code == 0 else "unusable"), bytes(output)
-
-
 def _parse_version(output: bytes) -> tuple[str, str | None]:
     try:
         version = output.decode("utf-8").strip()
@@ -104,66 +61,22 @@ def _parse_version(output: bytes) -> tuple[str, str | None]:
     return "ready", version
 
 
-def _cleanup_probe(process: subprocess.Popen[bytes]) -> None:
+def _version_probe(binary: Path, timeout: float) -> tuple[str, str | None]:
+    """Read a bounded version response from the selected executable."""
     try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    if process.stdout is not None:
-        process.stdout.close()
-    process.wait()
-
-
-def _windows_version_probe(binary: Path, timeout: float) -> tuple[str, str | None]:
-    creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    try:
-        process = subprocess.Popen(
-            [str(binary), "--version"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            creationflags=creationflags,
-            env=_probe_environment(os.name, os.environ),
-        )
+        result = run_bounded([str(binary), "--version"], env=_probe_environment(os.name, os.environ),
+                             timeout=timeout, max_output_bytes=IDENTITY_OUTPUT_BYTES)
     except FileNotFoundError:
         return "missing", None
     except PermissionError:
         return "denied", None
-    except (OSError, ValueError):
+    except (OSError, ValueError, NotImplementedError):
         return "unusable", None
-    try:
-        try:
-            output, _ = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.communicate()
-            return "timeout", None
-        if len(output) > IDENTITY_OUTPUT_BYTES:
-            return "output-limit", None
-        if process.returncode != 0:
-            return "unusable", None
-        return _parse_version(output)
-    except OSError:
+    if result.status != "completed":
+        return result.status.replace("_", "-"), None
+    if result.returncode != 0:
         return "unusable", None
-
-
-def _version_probe(binary: Path, timeout: float) -> tuple[str, str | None]:
-    """Read bounded combined output from a fixed --version argv."""
-    if os.name != "posix":
-        return _windows_version_probe(binary, timeout)
-    try:
-        process = _start_version_probe(binary)
-    except RuntimeError as exc:
-        return str(exc), None
-    if process is None:
-        return "missing", None
-    try:
-        status, output = _read_version_output(process, time.monotonic() + timeout)
-        return _parse_version(output) if status == "complete" else (status, None)
-    except (OSError, ValueError):
-        return "unusable", None
-    finally:
-        _cleanup_probe(process)
+    return _parse_version(result.stdout + result.stderr)
 
 
 def _parse_timings(stderr: str, total_seconds: float) -> Timing:
@@ -349,7 +262,7 @@ class LlamaCppAdapter:
             return RuntimeIdentity(
                 runtime_id=self.runtime_id,
                 binary_path=str(self.binary),
-                capabilities={"identity_probe": status, "resident": False, "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1"},
+                capabilities={"identity_probe": status, "resident": False, "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1", "process_io": "bounded-v1"},
             )
 
         try:
@@ -389,7 +302,7 @@ class LlamaCppAdapter:
             build_id=digest.hexdigest()[:16],
             binary_path=str(self.binary),
             backends=["cpu"],
-            capabilities={"resident": True, "identity_probe": "ready", "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1"},
+            capabilities={"resident": True, "identity_probe": "ready", "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1", "process_io": "bounded-v1"},
         )
 
     def validate(self, profile: InferenceProfile) -> ProfileValidation:
@@ -501,40 +414,22 @@ class LlamaCppAdapter:
                 timings=Timing(total_seconds=time.monotonic() - started),
             )
         try:
-            run = subprocess.run(
-                command,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="strict",
-                timeout=request.timeout_seconds,
-                check=False,
-                env=env,
-            )
-        except subprocess.TimeoutExpired:
-            return ExecutionResult(
-                request_id=request.request_id,
-                runtime=runtime,
-                success=False,
-                error_class=FailureClass.TIMEOUT,
-                error_detail="llama.cpp timed out",
-                timings=Timing(total_seconds=time.monotonic() - started),
-            )
-        except (UnicodeError, ValueError):
-            return ExecutionResult(
-                request_id=request.request_id, runtime=runtime, success=False,
-                error_class=FailureClass.EXECUTION,
-                error_detail="llama.cpp input/output encoding is invalid",
-                timings=Timing(total_seconds=time.monotonic() - started),
-            )
-        except OSError as exc:
-            return ExecutionResult(
-                request_id=request.request_id,
-                runtime=runtime,
-                success=False,
-                error_class=FailureClass.RESOURCE,
-                error_detail=f"llama.cpp process could not start: {exc}",
-                timings=Timing(total_seconds=time.monotonic() - started),
-            )
+            bounded = run_bounded(command, env=env, timeout=request.timeout_seconds, max_output_bytes=INFERENCE_OUTPUT_BYTES)
+            if bounded.status != "completed":
+                failure = {"timeout": FailureClass.TIMEOUT, "output_limit": FailureClass.RESOURCE}.get(
+                    bounded.status, FailureClass.SYSTEM
+                )
+                return ExecutionResult(request_id=request.request_id, runtime=runtime, success=False,
+                                       error_class=failure, error_detail="llama.cpp " + bounded.status,
+                                       timings=Timing(total_seconds=time.monotonic() - started))
+            run = subprocess.CompletedProcess(command, bounded.returncode,
+                                              bounded.stdout.decode("utf-8"), bounded.stderr.decode("utf-8"))
+        except UnicodeError:
+            return ExecutionResult(request_id=request.request_id, runtime=runtime, success=False,
+                                   error_class=FailureClass.EXECUTION, error_detail="llama.cpp output encoding is invalid",
+                                   timings=Timing(total_seconds=time.monotonic() - started))
+        except (OSError, ValueError, NotImplementedError) as exc:
+            return ExecutionResult(request_id=request.request_id, runtime=runtime, success=False,
+                                   error_class=FailureClass.RESOURCE, error_detail=f"llama.cpp process failed: {exc}",
+                                   timings=Timing(total_seconds=time.monotonic() - started))
         return _completion_result(request, runtime, run, time.monotonic() - started)

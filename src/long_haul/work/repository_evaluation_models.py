@@ -33,6 +33,7 @@ def evaluator_implementation_reference() -> DigestReference:
     files = (
         "repository_evaluation_models.py", "repository_evaluator.py", "repository_candidate.py", "repository_sandbox.py",
         "contracts.py", "evaluator.py", "repository_models.py", "repository_git.py",
+        "../bounded_process.py", "../windows_bounded_process.py",
     )
     manifest = {name: content_digest((root / name).read_bytes()) for name in files}
     manifest["../resource_policy_models.py"] = content_digest((root.parent / "resource_policy_models.py").read_bytes())
