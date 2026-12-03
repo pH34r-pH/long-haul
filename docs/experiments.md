@@ -46,7 +46,29 @@ For task distribution D, define a mission-specific value function V and compare 
 
 `S_net(A,B) = E_D[V(A⊕B) - max(V(A), V(B))] - C_coordination`
 
-The exact weighting of latency, success, energy, and token cost must be reported rather than hidden.
+`paired_synergy` pairs all four inputs by task and replicate ID. It averages
+each arm and the coordination cost within each task, then subtracts the better
+baseline mean and mean cost from the crew mean. Each observed task receives
+equal weight. This oracle comparator is for evaluation. Report the utility
+definition, weights and cost units so the subtraction can be interpreted.
+Empty or mismatched pairs raise an error. To migrate from the former
+`s_net(results, best_baseline_success)` helper, supply each arm's paired
+observations. A single baseline mean loses the task-level comparison.
+
+`false_consensus` compares final judgments, canonicalized under the study's
+answer-equivalence rule, with the independently determined correct answer.
+Agreement on a wrong answer counts as false consensus. Correct agreement and
+observed disagreement both count as false. Report an unknown result when
+judgments are missing or when the group agrees but the outcome is unknown.
+
+The synthetic replay records expected-plan equality and a binary loss of zero
+for a match or one for a mismatch. A scripted rupture carries no participant
+judgments, so disagreement and false consensus are unknown. Latency, token
+use and coordination cost are also unmeasured. The scientific program
+owns the operational definitions and measurements for empirical comparisons.
+See the [source protocol](https://github.com/pH34r-pH/domain-scaling-lab/issues/621),
+[study program](https://github.com/pH34r-pH/domain-scaling-lab/issues/620)
+and [integration issue](https://github.com/pH34r-pH/long-haul/issues/6).
 
 ## Anti-sycophancy control
 
