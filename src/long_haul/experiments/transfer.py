@@ -60,7 +60,6 @@ def _ownership(vessels: tuple[Vessel, ...], target_vessel_id: str) -> dict[str, 
     return owners
 
 
-
 def _stable_facts(vessels: tuple[Vessel, ...]) -> list[dict]:
     """Project nominal hardware and in-vessel edges, excluding measured state."""
     facts = []
@@ -78,6 +77,26 @@ def _stable_facts(vessels: tuple[Vessel, ...]) -> list[dict]:
     return facts
 
 
+def _selected_observations(store: BenchmarkStore, ids: tuple[str, ...]) -> dict[str, BenchmarkObservation]:
+    if len(set(ids)) != len(ids) or any(not item for item in ids):
+        raise ValueError("selected observation IDs must be unique and nonempty")
+    observations = store.query()
+    by_id = {observation.id: observation for observation in observations}
+    if len(by_id) != len(observations) or not set(ids) <= by_id.keys():
+        raise ValueError("store has duplicate IDs or selected observations are missing")
+    selected = {item: by_id[item] for item in ids}
+    for observation in selected.values():
+        _bound(observation)
+    return selected
+
+
+def _selected_owners(observation: BenchmarkObservation, owners: dict[str, str]) -> set[str]:
+    try:
+        return {owners[resource] for resource in observation.resources}
+    except KeyError as exc:
+        raise ValueError("selected observation has unknown resource ownership") from exc
+
+
 def freeze_transfer_view(store: BenchmarkStore, *, vessels: tuple[Vessel, ...], target_vessel_id: str,
                          source_ids: tuple[str, ...], calibration_ids: tuple[str, ...],
                          calibration_budget: int) -> TransferView:
@@ -89,22 +108,13 @@ def freeze_transfer_view(store: BenchmarkStore, *, vessels: tuple[Vessel, ...], 
     owners = _ownership(vessels, target_vessel_id)
     if type(calibration_budget) is not int or calibration_budget < 0 or len(calibration_ids) > calibration_budget:
         raise ValueError("invalid or exceeded calibration budget")
-    ids = source_ids + calibration_ids
-    if len(set(ids)) != len(ids) or any(not item for item in ids):
-        raise ValueError("selected observation IDs must be unique and nonempty")
-    observations = store.query()
-    by_id = {observation.id: observation for observation in observations}
-    if len(by_id) != len(observations) or not set(ids) <= by_id.keys():
-        raise ValueError("store has duplicate IDs or selected observations are missing")
-    for item in ids:
-        _bound(by_id[item])
-    for item in ids:
-        if not set(by_id[item].resources) <= owners.keys():
-            raise ValueError("selected observation has unknown resource ownership")
-    if any(any(owners[resource] == target_vessel_id for resource in by_id[item].resources) for item in source_ids):
-        raise ValueError("source observations cannot involve the target vessel")
-    if any(any(owners[resource] != target_vessel_id for resource in by_id[item].resources) for item in calibration_ids):
-        raise ValueError("calibration observations must use only target vessel resources")
+    by_id = _selected_observations(store, source_ids + calibration_ids)
+    for item in source_ids:
+        if target_vessel_id in _selected_owners(by_id[item], owners):
+            raise ValueError("source observations cannot involve the target vessel")
+    for item in calibration_ids:
+        if _selected_owners(by_id[item], owners) != {target_vessel_id}:
+            raise ValueError("calibration observations must use only target vessel resources")
     source = tuple(_canonical(by_id[item]) for item in source_ids)
     calibration = tuple(_canonical(by_id[item]) for item in calibration_ids)
     facts = json.dumps(_stable_facts(vessels), sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)

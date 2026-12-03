@@ -4,7 +4,14 @@ import pytest
 
 from long_haul.benchmarks import BenchmarkObservation, BenchmarkStore, Workload
 from long_haul.experiments.transfer import freeze_transfer_view
-from long_haul.models import ExecutionMode, InferenceProfile, ModelArtifact, Resource, ResourceKind, Vessel
+from long_haul.models import (
+    ExecutionMode,
+    InferenceProfile,
+    ModelArtifact,
+    Resource,
+    ResourceKind,
+    Vessel,
+)
 from long_haul.runtime import RuntimeIdentity
 
 
@@ -32,8 +39,8 @@ def test_view_freezes_approved_observations_and_excludes_target_holdout(tmp_path
     for item in (observation("source", "source-gpu"), observation("cal", "target-gpu"),
                  observation("secret", "target-gpu")):
         store.append(item)
-    args = dict(vessels=inventory(), target_vessel_id="target", source_ids=("source",),
-                calibration_ids=("cal",), calibration_budget=1)
+    args = {"vessels": inventory(), "target_vessel_id": "target", "source_ids": ("source",),
+            "calibration_ids": ("cal",), "calibration_budget": 1}
     view = freeze_transfer_view(store, **args)
     source, calibration = view.observations()
     assert [item.id for item in source + calibration] == ["source", "cal"]
@@ -54,11 +61,11 @@ def test_rejects_budget_leakage_and_unbound_records(tmp_path):
     unbound.runtime.build_id = None
     for row in (source, target, unbound):
         store.append(row)
-    args = dict(vessels=inventory(), target_vessel_id="target", source_ids=("source",),
-                calibration_ids=("target",), calibration_budget=1)
-    for override in (dict(calibration_budget=0), dict(source_ids=("target",), calibration_ids=()),
-                     dict(calibration_ids=("source",)), dict(source_ids=("unbound",)),
-                     dict(source_ids=("missing",)), dict(source_ids=("source", "source"))):
+    args = {"vessels": inventory(), "target_vessel_id": "target", "source_ids": ("source",),
+            "calibration_ids": ("target",), "calibration_budget": 1}
+    for override in ({"calibration_budget": 0}, {"source_ids": ("target",), "calibration_ids": ()},
+                     {"calibration_ids": ("source",)}, {"source_ids": ("unbound",)},
+                     {"source_ids": ("missing",)}, {"source_ids": ("source", "source")}):
         with pytest.raises(ValueError):
             freeze_transfer_view(store, **(args | override))
 
@@ -74,8 +81,8 @@ def test_vessel_wide_holdout_and_policy_views(tmp_path):
     cross.profile.participating_resources.append("source-gpu")
     for row in (source, cpu, gpu, cross):
         store.append(row)
-    args = dict(vessels=inventory(), target_vessel_id="target", source_ids=("source",),
-                calibration_ids=("cpu",), calibration_budget=1)
+    args = {"vessels": inventory(), "target_vessel_id": "target", "source_ids": ("source",),
+            "calibration_ids": ("cpu",), "calibration_budget": 1}
     view = freeze_transfer_view(store, **args)
     # Both independent policy arms see precisely the same pinned permitted view.
     arm_a, arm_b = view.observations(), view.observations()
@@ -93,8 +100,8 @@ def test_vessel_wide_holdout_and_policy_views(tmp_path):
 def test_inventory_rejects_unknown_or_ambiguous_owners(tmp_path):
     store = BenchmarkStore(tmp_path / "observations.jsonl")
     store.append(observation("unknown", "unknown"))
-    args = dict(vessels=inventory(), target_vessel_id="target", source_ids=("unknown",),
-                calibration_ids=(), calibration_budget=0)
+    args = {"vessels": inventory(), "target_vessel_id": "target", "source_ids": ("unknown",),
+            "calibration_ids": (), "calibration_budget": 0}
     with pytest.raises(ValueError, match="unknown resource"):
         freeze_transfer_view(store, **args)
     with pytest.raises(ValueError, match="target vessel"):
@@ -129,8 +136,8 @@ def test_stable_facts_are_frozen_canonical_and_exclude_transient_state(tmp_path)
     target.resources[0].capacities = [Capacity(kind="memory", amount=16, unit="GiB")]
     target.links = [Link(source="target-cpu", target="target-gpu", kind="pcie", direct=True,
                          read_gbps=10, notes="temporary")]
-    args = dict(vessels=vessels, target_vessel_id="target", source_ids=("source",),
-                calibration_ids=(), calibration_budget=0)
+    args = {"vessels": vessels, "target_vessel_id": "target", "source_ids": ("source",),
+            "calibration_ids": (), "calibration_budget": 0}
     view = freeze_transfer_view(store, **args)
     facts = view.stable_facts()
     assert facts[1]["resources"][1]["model"] == "gpu-a"
