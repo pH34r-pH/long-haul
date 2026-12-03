@@ -74,6 +74,10 @@ def test_windows_real_llama_probe_and_inference_output_limit(tmp_path, monkeypat
     result = adapter.execute(request)
     assert not result.success and result.error_class is FailureClass.RESOURCE
     assert result.error_detail == 'llama.cpp output_limit'
+    monkeypatch.setattr(adapter, '_command', lambda _: [str(tmp_path / 'absent.exe')])
+    failed_launch = adapter.execute(request)
+    assert not failed_launch.success and failed_launch.error_class == FailureClass.SYSTEM
+    assert failed_launch.error_detail == 'llama.cpp io_error'
 
 
 def test_windows_completion_rechecks_reader_limit_after_join_observation():
@@ -112,3 +116,29 @@ def test_cancellation_reaps_owned_process(monkeypatch):
                     env=fixture_environment(), timeout=1, max_output_bytes=32)
     assert created[0].poll() is not None
     assert created[0].stdout.closed and created[0].stderr.closed
+
+
+def test_launch_status_channel_rejects_missing_and_error_status():
+    import threading
+
+    from long_haul.windows_bounded_process import _read_launch_status
+
+    for message, expected in ((b'S', False), (b'E', True), (b'', True)):
+        reader, writer = os.pipe()
+        if message:
+            os.write(writer, message)
+        os.close(writer)
+        failed = threading.Event()
+        _read_launch_status(reader, failed)
+        assert failed.is_set() is expected
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows Job Object fixture')
+def test_windows_distinguishes_failed_target_launch_from_exit_125(tmp_path):
+    env = fixture_environment()
+    missing = run_bounded([str(tmp_path / 'missing.exe')], env=env, timeout=4, max_output_bytes=128)
+    assert missing.status == 'io_error'
+    child = run_bounded([sys.executable, '-c', 'import sys; sys.exit(125)'],
+                        env=env, timeout=4, max_output_bytes=128)
+    assert child.status == 'completed'
+    assert child.returncode == 125

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
 import threading
@@ -66,6 +67,15 @@ def _read_stream(stream, target, buffers, lock, exceeded, read_failed, limit):
         stream.close()
 
 
+def _read_launch_status(fd, read_failed):
+    try:
+        with os.fdopen(fd, "rb", buffering=0) as stream:
+            if stream.read(1) != b"S":
+                read_failed.set()
+    except OSError:
+        read_failed.set()
+
+
 def _await_result(process, threads, exceeded, read_failed, deadline):
     while True:
         if read_failed.is_set():
@@ -113,17 +123,41 @@ def run_windows(argv, *, env, timeout, max_output_bytes):
     threads = []
     status = "cleanup_failed"
     deadline = time.monotonic() + timeout
-    # The only code before assignment waits on a one-byte parent-owned pipe.
-    launcher = ("import subprocess,sys; "
-                "gate=sys.stdin.buffer.read(1); "
-                "sys.exit(subprocess.call(sys.argv[1:],stdin=subprocess.DEVNULL) if gate==b'G' else 125)")
+    # Control handle is inherited only by the launcher, not the target.
+    launcher = ("import msvcrt,os,subprocess,sys\n"
+                "control=msvcrt.open_osfhandle(int(sys.argv[1]),0)\n"
+                "gate=sys.stdin.buffer.read(1)\n"
+                "try:\n"
+                "    if gate!=b'G': raise OSError('launcher gate closed')\n"
+                "    child=subprocess.Popen(sys.argv[2:],stdin=subprocess.DEVNULL,close_fds=True)\n"
+                "except OSError:\n"
+                "    os.write(control,b'E'); os.close(control); sys.exit(125)\n"
+                "os.write(control,b'S'); os.close(control); sys.exit(child.wait())")
+    read_fd = None
+    write_fd = None
     try:
-        process = subprocess.Popen([sys.executable, '-I', '-S', '-c', launcher, *argv], env=env,
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        import msvcrt
+
+        read_fd, write_fd = os.pipe()
+        handle = msvcrt.get_osfhandle(write_fd)
+        os.set_handle_inheritable(handle, True)
+        startup = subprocess.STARTUPINFO()
+        startup.lpAttributeList = {"handle_list": [handle]}
+        try:
+            process = subprocess.Popen([sys.executable, '-I', '-S', '-c', launcher, str(handle), *argv], env=env,
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       startupinfo=startup, close_fds=True)
+        finally:
+            os.close(write_fd)
+            write_fd = None
         if not kernel.AssignProcessToJobObject(job, wintypes.HANDLE(int(process._handle))):
             raise ctypes.WinError(ctypes.get_last_error())
 
         assigned = True
+        control_thread = threading.Thread(target=_read_launch_status, args=(read_fd, read_failed), daemon=True)
+        control_thread.start()
+        threads.append(control_thread)
+        read_fd = None
 
         for index, stream in enumerate((process.stdout, process.stderr)):
             thread = threading.Thread(target=_read_stream, args=(stream, buffers[index], buffers, lock, exceeded, read_failed, max_output_bytes), daemon=True)
@@ -134,6 +168,10 @@ def run_windows(argv, *, env, timeout, max_output_bytes):
         process.stdin = None
         status = _await_result(process, threads, exceeded, read_failed, deadline)
     finally:
+        if write_fd is not None:
+            os.close(write_fd)
+        if read_fd is not None:
+            os.close(read_fd)
         if not _cleanup(kernel, job, process, threads, assigned):
             status = "cleanup_failed"
     return status, bytes(buffers[0]), bytes(buffers[1]), process.returncode
