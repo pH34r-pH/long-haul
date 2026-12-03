@@ -46,7 +46,11 @@ For task distribution D, define a mission-specific value function V and compare 
 
 `S_net(A,B) = E_D[V(A⊕B) - max(V(A), V(B))] - C_coordination`
 
-The exact weighting of latency, success, energy, and token cost must be reported rather than hidden.
+The portable `paired_synergy` helper uses task and replicate IDs to require the same observations in each arm, subtracts each paired coordination cost, and retains negative values. Inputs must be utilities and costs in the same declared units; the per-task oracle is an evaluation comparator, not a deployable chooser. Empty or mismatched pairs are rejected. Report the utility definition and weights rather than silently subtracting unlike quantities.
+
+The portable `false_consensus` helper expects final judgments already canonicalized under the source protocol's answer-equivalence rule and an independently determined correct answer. Shared wrong agreement is true; correct agreement and preserved disagreement are false. Missing judgments or an agreed answer with unknown outcome are inconclusive. Report the unknown count and denominator; do not count missing outcomes as correct agreement.
+
+The local replay harness is a synthetic fixture. It records no measured latency, token cost, coordination cost, or false-consensus outcome, and cannot establish empirical performance. The remaining metrics above are hypotheses until their definitions, fields and missingness rules are established by the [source-owned protocol](https://github.com/pH34r-pH/domain-scaling-lab/issues/621); the [scientific program](https://github.com/pH34r-pH/domain-scaling-lab/issues/620) and [Long Haul integration](https://github.com/pH34r-pH/long-haul/issues/6) retain their existing ownership. Fixture tests do not constitute a measured run.
 
 ## Anti-sycophancy control
 
