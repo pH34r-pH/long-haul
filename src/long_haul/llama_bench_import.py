@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .benchmark_matrix import MatrixManifest, _profile, load_manifest
 from .benchmarks import BenchmarkObservation, BenchmarkStore, Workload
@@ -27,11 +27,17 @@ class LlamaBenchRow(BaseModel):
     split_mode: str
     main_gpu: int = 0
     tensor_split: str = "0.00"
-    n_prompt: int = 0
-    n_gen: int = 0
-    n_depth: int = 0
+    n_prompt: int = Field(ge=0, strict=True)
+    n_gen: int = Field(ge=0, strict=True)
+    n_depth: int = Field(default=0, ge=0, strict=True)
     avg_ts: float = Field(gt=0, allow_inf_nan=False)
-    stddev_ts: float | None = None
+    stddev_ts: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _nonempty_workload(self) -> LlamaBenchRow:
+        if not self.n_prompt and not self.n_gen:
+            raise ValueError("llama-bench row has no prompt or generation work")
+        return self
 
 
 def _workload(row: LlamaBenchRow) -> Workload:
@@ -46,7 +52,7 @@ def _workload(row: LlamaBenchRow) -> Workload:
         name=name,
         prompt_tokens=row.n_prompt,
         output_tokens=row.n_gen,
-        cold=False,
+        cold=None,
     )
 
 
@@ -79,7 +85,7 @@ def _append_observations(
     runtime_identity: RuntimeIdentity | None = None,
     measured_at: datetime | None = None,
 ) -> list[str]:
-    observation_ids = []
+    observations = []
     for row in rows:
         observation = BenchmarkObservation(
             runtime=runtime_identity or _runtime(row),
@@ -90,15 +96,12 @@ def _append_observations(
             workload=_workload(row),
             provenance="measured",
             prefill_tps=row.avg_ts if row.n_prompt and not row.n_gen else None,
-            decode_tps=row.avg_ts if row.n_gen else None,
-            utilization={
-                "llama_bench_stddev_tps": row.stddev_ts
-                if row.stddev_ts is not None
-                else 0.0
-            },
+            decode_tps=row.avg_ts if row.n_gen and not row.n_prompt else None,
+            combined_tps=row.avg_ts if row.n_prompt and row.n_gen else None,
+            utilization={"llama_bench_stddev_tps": row.stddev_ts} if row.stddev_ts is not None else {},
         )
-        observation_ids.append(store.append(observation).id)
-    return observation_ids
+        observations.append(observation)
+    return [store.append(observation).id for observation in observations]
 
 
 def _validation(profile, row: LlamaBenchRow, runtime_identity=None, measured_at=None) -> ProfileValidation:

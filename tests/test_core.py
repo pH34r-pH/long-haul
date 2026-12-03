@@ -51,7 +51,7 @@ def test_decision_protocol_blocks_erasure_and_preference_veto():
 
 def test_scheduler_respects_link_and_measured_evidence():
     resident=profile("resident",["ANC-G0"]); split=profile("split",["ANC-G0","KST-G0"],"pipeline_parallel")
-    observation=BenchmarkObservation(runtime=RuntimeIdentity(runtime_id="fixture", build_id="fixture"),profile=resident,plan_mode=ExecutionMode.LOCAL,resources=["ANC-G0"],workload={"name":"fixture"},provenance="measured",decode_tps=9)
+    observation=BenchmarkObservation(runtime=RuntimeIdentity(runtime_id="fixture", build_id="fixture"),profile=resident,plan_mode=ExecutionMode.LOCAL,resources=["ANC-G0"],workload={"name":"fixture","prompt_tokens":4,"output_tokens":8,"cold":True},provenance="measured",decode_tps=9)
     validation=ProfileValidation(runtime=RuntimeIdentity(runtime_id="fixture", build_id="fixture"),profile_id="resident",artifact_key=resident.artifact.key,resources=resident.participating_resources,strategy="resident",state=ValidationState.SUPPORTED,rationale="fixture")
     split_validation=ProfileValidation(runtime=RuntimeIdentity(runtime_id="fixture", build_id="fixture"),profile_id="split",artifact_key=split.artifact.key,resources=split.participating_resources,strategy="pipeline_parallel",state=ValidationState.SUPPORTED,rationale="fixture")
     scheduler=Scheduler([anchorage(),kestrel()],[tailscale("relay")],[observation],[validation,split_validation], current_runtimes=[validation.runtime])

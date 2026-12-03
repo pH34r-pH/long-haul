@@ -1,6 +1,8 @@
 import json
 from datetime import UTC, datetime
 
+import pytest
+
 from long_haul.llama_bench_import import import_profile
 from long_haul.runtime import RuntimeIdentity
 
@@ -91,3 +93,50 @@ def test_import_retains_exact_runtime_identity_and_measurement_time(tmp_path):
     assert rows[0]["runtime"] == identity.model_dump(mode="json")
     assert datetime.fromisoformat(rows[0]["timestamp"]) == measured_at
     assert bound["measured_validation"]["runtime"] == identity.model_dump(mode="json")
+
+
+def test_native_rows_preserve_unknowns_and_combined_throughput(tmp_path):
+    test_import_native_llama_bench_updates_matrix_report_and_store(tmp_path)
+    raw = tmp_path / "raw.json"
+    rows = json.loads(raw.read_text())
+    rows[0].pop("stddev_ts")
+    rows[1]["stddev_ts"] = 0
+    rows.append({**rows[0], "n_prompt": 32, "n_gen": 16, "avg_ts": 42.0, "stddev_ts": None})
+    raw.write_text(json.dumps(rows))
+    import_profile(tmp_path / "matrix.yaml", "anc-g0", raw, tmp_path / "mixed")
+    observations = [json.loads(line) for line in (tmp_path / "mixed" / "benchmarks.jsonl").read_text().splitlines()]
+    assert all(row["schema_version"] == 2 and row["workload"]["cold"] is None for row in observations)
+    assert observations[0]["utilization"] == {}
+    assert observations[1]["utilization"]["llama_bench_stddev_tps"] == 0
+    mixed = observations[2]
+    assert mixed["combined_tps"] == 42.0
+    assert mixed["prefill_tps"] is None and mixed["decode_tps"] is None
+    assert mixed["utilization"] == {}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("n_prompt", None), ("n_prompt", -1), ("n_prompt", True), ("n_prompt", 1.5),
+     ("n_gen", None), ("n_gen", "128"), ("n_gen", False), ("n_depth", -1),
+     ("n_depth", 1.5), ("n_depth", True), ("stddev_ts", -1),
+     ("stddev_ts", float("inf")), ("stddev_ts", float("nan")),
+     ("n_prompt", "missing"), ("n_gen", "missing"), ("both", 0)],
+)
+def test_invalid_later_native_row_does_not_append(tmp_path, field, value):
+    test_import_native_llama_bench_updates_matrix_report_and_store(tmp_path)
+    raw = tmp_path / "raw.json"
+    rows = json.loads(raw.read_text())
+    if value == "missing":
+        del rows[1][field]
+    elif field == "both":
+        rows[1]["n_prompt"] = rows[1]["n_gen"] = 0
+    else:
+        rows[1][field] = value
+    raw.write_text(json.dumps(rows))
+    output = tmp_path / "out"
+    before_store = (output / "benchmarks.jsonl").read_bytes()
+    before_report = (output / "matrix-report.json").read_bytes()
+    with pytest.raises(ValueError):
+        import_profile(tmp_path / "matrix.yaml", "anc-g0", raw, output)
+    assert (output / "benchmarks.jsonl").read_bytes() == before_store
+    assert (output / "matrix-report.json").read_bytes() == before_report

@@ -139,7 +139,7 @@ class _ReferenceRun:
             profile=self.profile,
             plan_mode=ExecutionMode.LOCAL,
             resources=self.profile.participating_resources,
-            workload=Workload(name="exact-string", cold=True),
+            workload=Workload.from_timing("exact-string", result.timings),
             provenance="measured",
             load_seconds=result.timings.load_seconds,
             ttft_seconds=result.timings.ttft_seconds,

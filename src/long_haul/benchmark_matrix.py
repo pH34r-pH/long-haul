@@ -73,12 +73,7 @@ def _observation(
         profile=profile,
         plan_mode=ExecutionMode.LOCAL,
         resources=profile.participating_resources,
-        workload=Workload(
-            name=workload.name,
-            prompt_tokens=result.timings.prompt_tokens or 0,
-            output_tokens=result.timings.generated_tokens or 0,
-            cold=True,
-        ),
+        workload=Workload.from_timing(workload.name, result.timings),
         provenance="measured",
         load_seconds=result.timings.load_seconds,
         ttft_seconds=result.timings.ttft_seconds,
