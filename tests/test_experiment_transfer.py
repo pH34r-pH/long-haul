@@ -115,3 +115,40 @@ def test_missing_provenance_is_not_assumed_measured(tmp_path):
     with pytest.raises(ValueError):
         freeze_transfer_view(BenchmarkStore(path), vessels=inventory(), target_vessel_id="target",
                              source_ids=("source",), calibration_ids=(), calibration_budget=0)
+
+
+def test_stable_facts_are_frozen_canonical_and_exclude_transient_state(tmp_path):
+    from long_haul.models import Capacity, Link
+
+    store = BenchmarkStore(tmp_path / "facts.jsonl")
+    store.append(observation("source", "source-gpu"))
+    vessels = inventory()
+    target = vessels[0]
+    target.resources[0].model = "gpu-a"
+    target.resources[0].architecture = "arch-a"
+    target.resources[0].capacities = [Capacity(kind="memory", amount=16, unit="GiB")]
+    target.links = [Link(source="target-cpu", target="target-gpu", kind="pcie", direct=True,
+                         read_gbps=10, notes="temporary")]
+    args = dict(vessels=vessels, target_vessel_id="target", source_ids=("source",),
+                calibration_ids=(), calibration_budget=0)
+    view = freeze_transfer_view(store, **args)
+    facts = view.stable_facts()
+    assert facts[1]["resources"][1]["model"] == "gpu-a"
+    assert facts[1]["links"] == [{"source": "target-cpu", "target": "target-gpu", "kind": "pcie", "direct": True}]
+    facts[1]["resources"][1]["model"] = "mutated"
+    assert view.stable_facts()[1]["resources"][1]["model"] == "gpu-a"
+    changed = deepcopy(vessels)
+    changed[0].name = "renamed"
+    changed[0].resources[0].notes = "transient"
+    changed[0].resources[0].metadata = {"available": False, "free_memory": 1}
+    changed[0].links[0].read_gbps = 2
+    changed[0].links[0].latency_ms = 9
+    assert freeze_transfer_view(store, **(args | {"vessels": changed})).digest == view.digest
+    changed[0].resources[0].capacities[0].amount = 8
+    assert freeze_transfer_view(store, **(args | {"vessels": changed})).digest != view.digest
+    changed = deepcopy(vessels)
+    changed[0].links[0].direct = False
+    assert freeze_transfer_view(store, **(args | {"vessels": changed})).digest != view.digest
+    reordered = (vessels[1], vessels[0].model_copy(deep=True))
+    reordered[1].resources.reverse()
+    assert freeze_transfer_view(store, **(args | {"vessels": reordered})).digest == view.digest

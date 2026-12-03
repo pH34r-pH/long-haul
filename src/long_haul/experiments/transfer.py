@@ -32,7 +32,12 @@ class TransferView:
     """Immutable serialized observation copies available to one offline policy."""
     source_json: tuple[str, ...]
     calibration_json: tuple[str, ...]
+    facts_json: str
     digest: str
+
+    def stable_facts(self) -> list[dict]:
+        """Return a fresh copy of the reviewed nominal inventory projection."""
+        return json.loads(self.facts_json)
 
     def observations(self) -> tuple[list[BenchmarkObservation], list[BenchmarkObservation]]:
         return ([BenchmarkObservation.model_validate_json(value) for value in self.source_json],
@@ -53,6 +58,24 @@ def _ownership(vessels: tuple[Vessel, ...], target_vessel_id: str) -> dict[str, 
     if target_vessel_id not in vessel_ids or target_vessel_id not in owners.values():
         raise ValueError("target vessel must exist and have resources")
     return owners
+
+
+
+def _stable_facts(vessels: tuple[Vessel, ...]) -> list[dict]:
+    """Project nominal hardware and in-vessel edges, excluding measured state."""
+    facts = []
+    for vessel in sorted(vessels, key=lambda item: item.id):
+        resources = []
+        for resource in sorted(vessel.resources, key=lambda item: item.id):
+            capacities = sorted((capacity.model_dump(mode="json") for capacity in resource.capacities),
+                                key=lambda item: item["kind"])
+            resources.append({"id": resource.id, "kind": resource.kind.value, "model": resource.model,
+                              "architecture": resource.architecture, "capacities": capacities})
+        links = [{"source": link.source, "target": link.target, "kind": link.kind, "direct": link.direct}
+                 for link in vessel.links]
+        links.sort(key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")))
+        facts.append({"id": vessel.id, "class_name": vessel.class_name, "resources": resources, "links": links})
+    return facts
 
 
 def freeze_transfer_view(store: BenchmarkStore, *, vessels: tuple[Vessel, ...], target_vessel_id: str,
@@ -84,6 +107,7 @@ def freeze_transfer_view(store: BenchmarkStore, *, vessels: tuple[Vessel, ...], 
         raise ValueError("calibration observations must use only target vessel resources")
     source = tuple(_canonical(by_id[item]) for item in source_ids)
     calibration = tuple(_canonical(by_id[item]) for item in calibration_ids)
-    payload = json.dumps({"target_vessel_id": target_vessel_id, "resource_owners": owners, "budget": calibration_budget,
+    facts = json.dumps(_stable_facts(vessels), sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    payload = json.dumps({"target_vessel_id": target_vessel_id, "resource_owners": owners, "stable_facts": facts, "budget": calibration_budget,
                           "source": source, "calibration": calibration}, sort_keys=True, separators=(",", ":"))
-    return TransferView(source, calibration, "sha256:" + hashlib.sha256(payload.encode()).hexdigest())
+    return TransferView(source, calibration, facts, "sha256:" + hashlib.sha256(payload.encode()).hexdigest())
