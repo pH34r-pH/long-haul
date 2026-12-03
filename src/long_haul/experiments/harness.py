@@ -2,6 +2,7 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from math import isfinite
+from statistics import mean
 
 from ..models import ExecutionPlan
 
@@ -45,9 +46,9 @@ def paired_synergy(
         tasks.setdefault(key[0], []).append(values)
     task_values = []
     for rows in tasks.values():
-        means = [sum(values) / len(rows) for values in zip(*rows, strict=True)]
-        task_values.append(means[0] - max(means[1], means[2]) - means[3])
-    return sum(task_values) / len(task_values)
+        crew_mean, a_mean, b_mean, cost_mean = map(mean, zip(*rows, strict=True))
+        task_values.append(crew_mean - max(a_mean, b_mean) - cost_mean)
+    return mean(task_values)
 
 
 def false_consensus(judgments: list[str | None], correct_answer: str | None) -> bool | None:

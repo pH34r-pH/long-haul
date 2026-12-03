@@ -46,11 +46,27 @@ For task distribution D, define a mission-specific value function V and compare 
 
 `S_net(A,B) = E_D[V(A⊕B) - max(V(A), V(B))] - C_coordination`
 
-The portable `paired_synergy` helper requires matching task and replicate IDs across arms. It averages each arm and coordination cost across replicates within each task, compares the crew mean to the better baseline mean for that task, then gives each observed task equal weight. This defines a uniform distribution over the observed tasks, regardless of replicate count, and retains negative values. Inputs must be utilities and costs in the same declared units; the per-task oracle is an evaluation comparator, not a deployable chooser. Empty or mismatched pairs are rejected. The old `s_net(results, best_baseline_success)` helper was removed because a single baseline mean cannot reconstruct this paired estimand; callers must supply per-task/replicate utilities and costs to `paired_synergy`. Report the utility definition and weights rather than silently subtracting unlike quantities.
+`paired_synergy` pairs all four inputs by task and replicate ID. It averages
+each arm and the coordination cost within each task, then subtracts the better
+baseline mean and mean cost from the crew mean. Each observed task receives
+equal weight. This oracle comparator is for evaluation. Report the utility
+definition, weights and cost units so the subtraction can be interpreted.
+Empty or mismatched pairs raise an error. To migrate from the former
+`s_net(results, best_baseline_success)` helper, supply each arm's paired
+observations. A single baseline mean loses the task-level comparison.
 
-The portable `false_consensus` helper expects final judgments already canonicalized under the source protocol's answer-equivalence rule and an independently determined correct answer. Shared wrong agreement is true; correct agreement and preserved disagreement are false. Missing judgments or an agreed answer with unknown outcome are inconclusive. Report the unknown count and denominator; do not count missing outcomes as correct agreement.
+`false_consensus` compares final judgments, canonicalized under the study's
+answer-equivalence rule, with the independently determined correct answer.
+Agreement on a wrong answer counts as false consensus. Correct agreement and
+observed disagreement both count as false. Report an unknown result when
+judgments are missing or when the group agrees but the outcome is unknown.
 
-The local replay harness is a synthetic fixture. It records no measured latency, token cost, coordination cost, or false-consensus outcome, and cannot establish empirical performance. The remaining metrics above are hypotheses until their definitions, fields and missingness rules are established by the [source-owned protocol](https://github.com/pH34r-pH/domain-scaling-lab/issues/621); the [scientific program](https://github.com/pH34r-pH/domain-scaling-lab/issues/620) and [Long Haul integration](https://github.com/pH34r-pH/long-haul/issues/6) retain their existing ownership. Fixture tests do not constitute a measured run.
+The synthetic replay records expected-plan equality. It leaves latency, token
+use, coordination cost and false consensus unknown. The scientific program
+owns the operational definitions and measurements for empirical comparisons.
+See the [source protocol](https://github.com/pH34r-pH/domain-scaling-lab/issues/621),
+[study program](https://github.com/pH34r-pH/domain-scaling-lab/issues/620)
+and [integration issue](https://github.com/pH34r-pH/long-haul/issues/6).
 
 ## Anti-sycophancy control
 
