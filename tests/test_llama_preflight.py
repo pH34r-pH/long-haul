@@ -221,3 +221,25 @@ def test_native_build_and_runtime_declarations_are_separate():
     for selection in (build, runtime):
         for need in selection["tools"].values():
             assert set(need["sources"]) <= declared
+
+
+def test_probe_excludes_ambient_credentials_and_runtime_controls(executable, monkeypatch):
+    for name in ("LONG_HAUL_TEST_SECRET", "OMP_NUM_THREADS", "LLAMA_ARG_THREADS", "GGML_TEST", "LD_LIBRARY_PATH"):
+        monkeypatch.setenv(name, "synthetic-secret")
+    binary = executable(
+        "import os\n"
+        "for name in ('LONG_HAUL_TEST_SECRET', 'OMP_NUM_THREADS', 'LLAMA_ARG_THREADS', 'GGML_TEST', 'LD_LIBRARY_PATH'):\n"
+        "    assert name not in os.environ\n"
+        "print('probe-clean')"
+    )
+    identity = m.LlamaCppAdapter(binary).identity()
+    assert identity.version == "probe-clean"
+    assert identity.capabilities["identity_probe_environment"] == "minimal-v1"
+
+
+def test_windows_probe_environment_only_admits_required_system_root():
+    environment = m._probe_environment("nt", {"SystemRoot": r"C:\Windows", "PATH": "secret",
+                                                "OMP_NUM_THREADS": "99", "TOKEN": "secret"})
+    assert environment == {"SystemRoot": r"C:\Windows", "PATH": r"C:\Windows\System32"}
+    with pytest.raises(ValueError):
+        m._probe_environment("nt", {"SystemRoot": "relative"})

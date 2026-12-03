@@ -68,3 +68,25 @@ Merging this source does not update a deployed runtime, grant a runner role, or
 silently refresh Fleet's separately pinned public contract and private exports.
 Optional-acceleration contracts and actual clean-host/device evidence remain #86
 and the corresponding private integration work.
+
+## llama.cpp process environments
+
+Version probes and inference use the `minimal-v1` environment policy. On POSIX,
+children receive a fixed system `PATH` and `LC_ALL=C`; on Windows they receive
+an absolute `SystemRoot` and its `System32` directory as `PATH`. Windows requires
+that root to be provided by the host. Ambient credentials, proxies, dynamic
+loader paths, OpenMP, GGML, llama argument overrides and device variables are
+not forwarded. Native libraries must be resolvable from the executable's own
+loader configuration or normal system locations; installations that depend on
+ambient loader paths need separate provisioning and requalification.
+
+`cuda_visible_devices` (a device-list string) and `cuda_device_order`
+(`FASTEST_FIRST` or `PCI_BUS_ID`) are the supported environment options; they
+are part of the profile identity. `threads`, `threads_batch`, GPU layers and
+context remain explicit command options in the profile. Omitted thread or
+device settings leave the binary's own defaults in effect and do not establish
+measured counts or stable hardware behavior. Probe and inference policy markers
+are included in runtime capabilities, so current scheduler evidence comparisons
+reject prior identities without those markers while retaining history. This
+source-level isolation requires native CPU/GPU and platform requalification; a
+fixture process does not demonstrate a qualified deployment.

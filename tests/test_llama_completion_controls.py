@@ -151,14 +151,14 @@ def test_legacy_defaults_remain_legacy(tmp_path):
     assert not {'--ctx-size', '--seed', '--threads', '--fit', '--no-conversation'} & set(argv)
 
 
-def test_rendered_environment_discards_only_llama_argument_overrides(tmp_path, monkeypatch):
+def test_rendered_environment_discards_ambient_controls(tmp_path, monkeypatch):
     monkeypatch.setenv('LLAMA_ARG_CTX_SIZE', '8192')
     monkeypatch.setenv('llama_arg_temperature', '99')
     monkeypatch.setenv('DBD_FIXTURE_KEEP', 'keep')
     req = request(tmp_path, options={'cuda_visible_devices': 'fixture-id'})
     env = m._inference_environment(req)
     assert not any(key.upper().startswith('LLAMA_ARG_') for key in env)
-    assert env['DBD_FIXTURE_KEEP'] == 'keep'
+    assert 'DBD_FIXTURE_KEEP' not in env
     assert env['CUDA_VISIBLE_DEVICES'] == 'fixture-id'
     assert os.environ['LLAMA_ARG_CTX_SIZE'] == '8192'
 
@@ -242,3 +242,60 @@ def test_rendered_context_must_leave_room_for_input(tmp_path, output_cap):
 def test_cpu_profile_cannot_request_gpu_offload_in_rendered_mode(tmp_path):
     with pytest.raises(ValueError, match='CPU resident'):
         command(tmp_path, options={'gpu_layers': 1})
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='fixture shebang requires POSIX')
+@pytest.mark.parametrize('mode', ['rendered', 'runtime-default'])
+def test_real_inference_environment_and_identity_are_explicit(tmp_path, monkeypatch, mode):
+    for key in ('LONG_HAUL_TEST_SECRET', 'OMP_NUM_THREADS', 'LLAMA_ARG_THREADS',
+                'GGML_TEST', 'CUDA_DEVICE_ORDER', 'LD_LIBRARY_PATH'):
+        monkeypatch.setenv(key, 'synthetic-ambient-value')
+    binary = executable(tmp_path, "import json, os\nprint(json.dumps(dict(os.environ)))\n")
+    req = request(tmp_path, options={'cuda_visible_devices': '0,1', 'cuda_device_order': 'PCI_BUS_ID'})
+    req.prompt_mode = mode
+    result = m.LlamaCppAdapter(binary).execute(req)
+    assert result.success
+    environment = json.loads(result.output)
+    assert environment['CUDA_VISIBLE_DEVICES'] == '0,1'
+    assert environment['CUDA_DEVICE_ORDER'] == 'PCI_BUS_ID'
+    assert not {'LONG_HAUL_TEST_SECRET', 'OMP_NUM_THREADS', 'LLAMA_ARG_THREADS',
+                'GGML_TEST', 'LD_LIBRARY_PATH'} & environment.keys()
+    assert result.runtime.capabilities['inference_environment'] == 'minimal-v1'
+    old = result.runtime.model_copy(deep=True)
+    del old.capabilities['inference_environment']
+    assert old != result.runtime
+    changed = req.profile.model_copy(deep=True)
+    changed.options['cuda_visible_devices'] = '1'
+    assert changed.identity != req.profile.identity
+
+
+@pytest.mark.parametrize(('option', 'value'), [
+    ('cuda_visible_devices', 1), ('cuda_visible_devices', '0\nSECRET=x'),
+    ('cuda_device_order', 'invalid'), ('cuda_device_order', 1),
+])
+def test_invalid_device_environment_fails_before_inference(tmp_path, option, value):
+    binary = executable(tmp_path, "raise AssertionError('must not execute')\n")
+    with patch.object(m.subprocess, 'run') as run:
+        result = m.LlamaCppAdapter(binary).execute(request(tmp_path, options={option: value}))
+    assert not result.success and result.error_class == FailureClass.RUNTIME
+    run.assert_not_called()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='fixture shebang requires POSIX')
+def test_prior_environment_evidence_is_not_reused(tmp_path):
+    from datetime import UTC, datetime, timedelta
+    from long_haul.benchmarks import BenchmarkObservation, BenchmarkStore, Workload
+    from long_haul.models import ExecutionMode
+
+    req = request(tmp_path)
+    runtime = m.LlamaCppAdapter(executable(tmp_path, "print('fixture')\n")).identity()
+    previous = runtime.model_copy(deep=True)
+    del previous.capabilities['inference_environment']
+    workload = Workload(name='fixture', prompt_tokens=4, output_tokens=1, cold=False)
+    store = BenchmarkStore(tmp_path / 'observations.jsonl')
+    store.append(BenchmarkObservation(runtime=previous, profile=req.profile, plan_mode=ExecutionMode.LOCAL,
+                                      resources=req.profile.participating_resources, workload=workload,
+                                      provenance='measured', decode_tps=10))
+    cutoff = datetime.now(UTC) - timedelta(minutes=1)
+    assert store.query_compatible(req.profile, runtime, workload, cutoff) == []
+    assert len(store.query()) == 1

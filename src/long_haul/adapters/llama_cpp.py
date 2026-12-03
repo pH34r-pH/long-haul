@@ -10,7 +10,7 @@ import signal
 import stat
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from ..models import InferenceProfile
 from ..runtime import (
@@ -39,6 +39,18 @@ _ACCELERATED_STRATEGIES = {
 }
 
 
+def _probe_environment(platform: str, parent: dict[str, str]) -> dict[str, str]:
+    """Minimal version-probe environment; no inference or loader configuration."""
+    if platform == "posix":
+        return {"PATH": os.defpath, "LC_ALL": "C"}
+    if platform == "nt":
+        root = parent.get("SystemRoot") or parent.get("SYSTEMROOT")
+        if not root or not PureWindowsPath(root).is_absolute():
+            raise ValueError("Windows version probe requires an absolute SystemRoot")
+        return {"SystemRoot": root, "PATH": str(PureWindowsPath(root) / "System32")}
+    raise ValueError("unsupported version-probe platform")
+
+
 def _start_version_probe(binary: Path) -> subprocess.Popen[bytes] | None:
     try:
         return subprocess.Popen(
@@ -47,6 +59,7 @@ def _start_version_probe(binary: Path) -> subprocess.Popen[bytes] | None:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=_probe_environment(os.name, os.environ),
         )
     except FileNotFoundError:
         return None
@@ -110,12 +123,13 @@ def _windows_version_probe(binary: Path, timeout: float) -> tuple[str, str | Non
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             creationflags=creationflags,
+            env=_probe_environment(os.name, os.environ),
         )
     except FileNotFoundError:
         return "missing", None
     except PermissionError:
         return "denied", None
-    except OSError:
+    except (OSError, ValueError):
         return "unusable", None
     try:
         try:
@@ -251,14 +265,17 @@ def _rendered_arguments(request: ExecutionRequest, threads: int | None) -> list[
 
 
 def _inference_environment(request: ExecutionRequest) -> dict[str, str]:
-    env = os.environ.copy()
-    if request.prompt_mode == "rendered":
-        # Ambient llama argument overrides are not experiment configuration.
-        env = {key: value for key, value in env.items()
-               if not key.upper().startswith("LLAMA_ARG_")}
+    env = _probe_environment(os.name, os.environ)
     visible_devices = request.profile.options.get("cuda_visible_devices")
     if visible_devices is not None:
-        env["CUDA_VISIBLE_DEVICES"] = str(visible_devices)
+        if not isinstance(visible_devices, str) or not re.fullmatch(r"[A-Za-z0-9_,.-]{0,512}", visible_devices):
+            raise ValueError("cuda_visible_devices must be an explicit device-list string")
+        env["CUDA_VISIBLE_DEVICES"] = visible_devices
+    order = request.profile.options.get("cuda_device_order")
+    if order is not None:
+        if order not in ("FASTEST_FIRST", "PCI_BUS_ID"):
+            raise ValueError("cuda_device_order must be FASTEST_FIRST or PCI_BUS_ID")
+        env["CUDA_DEVICE_ORDER"] = order
     return env
 
 
@@ -323,7 +340,7 @@ class LlamaCppAdapter:
             return RuntimeIdentity(
                 runtime_id=self.runtime_id,
                 binary_path=str(self.binary),
-                capabilities={"identity_probe": status, "resident": False},
+                capabilities={"identity_probe": status, "resident": False, "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1"},
             )
 
         try:
@@ -363,7 +380,7 @@ class LlamaCppAdapter:
             build_id=digest.hexdigest()[:16],
             binary_path=str(self.binary),
             backends=["cpu"],
-            capabilities={"resident": True, "identity_probe": "ready"},
+            capabilities={"resident": True, "identity_probe": "ready", "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1"},
         )
 
     def validate(self, profile: InferenceProfile) -> ProfileValidation:
@@ -460,13 +477,13 @@ class LlamaCppAdapter:
         started = time.monotonic()
         try:
             command = self._command(request)
+            env = _inference_environment(request)
         except ValueError as exc:
             return ExecutionResult(
                 request_id=request.request_id, runtime=runtime, success=False,
                 error_class=FailureClass.RUNTIME, error_detail=str(exc),
                 timings=Timing(total_seconds=time.monotonic() - started),
             )
-        env = _inference_environment(request)
         try:
             run = subprocess.run(
                 command,
