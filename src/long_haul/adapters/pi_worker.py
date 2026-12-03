@@ -122,7 +122,7 @@ class DockerGVisorPiWorker(DockerGVisorSandbox):
         root = Path(__file__).parents[1]
         names = ("adapters/pi_worker.py", "adapters/pi_harness.py", "adapters/pi_admission.py", "adapters/pi_assets.py",
                  "adapters/pi_trajectory.py", "adapters/harness_trace.py", "work/harness.py", "work/worker_candidate.py",
-                 "work/repository_sandbox.py", "work/repository_git.py", "work/repository_candidate.py",
+                 "work/repository_sandbox.py", "bounded_process.py", "windows_bounded_process.py", "work/repository_git.py", "work/repository_candidate.py",
                  "resource_policy_models.py", "resource_policy_evaluator.py", "adapters/pi_recovery.py", "adapters/pi_rpc.py")
         manifest = {name: content_digest((root / name).read_bytes()) for name in names}
         manifest.update({"adapters/pi_control/" + p.name: content_digest(p.read_bytes()) for p in CONTROL.glob("*.mjs")})
