@@ -80,7 +80,7 @@ not forwarded. Native libraries must be resolvable from the executable's own
 loader configuration or normal system locations; installations that depend on
 ambient loader paths need separate provisioning and requalification.
 
-`cuda_visible_devices` (a device-list string) and `cuda_device_order`
+`cuda_visible_devices` (a nonnegative integer ordinal or a comma-separated device-list string; slash-form identifiers are accepted) and `cuda_device_order`
 (`FASTEST_FIRST` or `PCI_BUS_ID`) are the supported environment options; they
 are part of the profile identity. `threads`, `threads_batch`, GPU layers and
 context remain explicit command options in the profile. Omitted thread or

@@ -243,3 +243,23 @@ def test_windows_probe_environment_only_admits_required_system_root():
     assert environment == {"SystemRoot": r"C:\Windows", "PATH": r"C:\Windows\System32"}
     with pytest.raises(ValueError):
         m._probe_environment("nt", {"SystemRoot": "relative"})
+
+
+def test_probe_does_not_use_ambient_native_library_path(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+
+    if sys.platform != 'linux' or not shutil.which('cc'):
+        pytest.skip('Linux C compiler required for native loader fixture')
+    library = tmp_path / 'libfixture.c'
+    library.write_text('int fixture(void) { return 7; }\n')
+    program = tmp_path / 'main.c'
+    program.write_text('#include <stdio.h>\nextern int fixture(void);\nint main(void) { printf("%d\\n", fixture()); }\n')
+    subprocess.run(['cc', '-shared', '-fPIC', str(library), '-o', str(tmp_path / 'libfixture_missing.so')], check=True)
+    binary = tmp_path / 'fixture-native'
+    subprocess.run(['cc', str(program), '-L' + str(tmp_path), '-lfixture_missing', '-o', str(binary)], check=True)
+    monkeypatch.setenv('LD_LIBRARY_PATH', str(tmp_path))
+    assert subprocess.run([str(binary)], capture_output=True, check=False).returncode == 0
+    identity = m.LlamaCppAdapter(binary).identity()
+    assert identity.capabilities['identity_probe'] == 'unusable'
+    assert identity.version is None and identity.build_id is None

@@ -264,19 +264,28 @@ def _rendered_arguments(request: ExecutionRequest, threads: int | None) -> list[
             "--no-context-shift", "--fit", "off"]
 
 
-def _inference_environment(request: ExecutionRequest) -> dict[str, str]:
-    env = _probe_environment(os.name, os.environ)
-    visible_devices = request.profile.options.get("cuda_visible_devices")
-    if visible_devices is not None:
-        if not isinstance(visible_devices, str) or not re.fullmatch(r"[A-Za-z0-9_,.-]{0,512}", visible_devices):
-            raise ValueError("cuda_visible_devices must be an explicit device-list string")
-        env["CUDA_VISIBLE_DEVICES"] = visible_devices
-    order = request.profile.options.get("cuda_device_order")
+def _device_environment(options: dict) -> dict[str, str]:
+    env = {}
+    visible = options.get("cuda_visible_devices")
+    if visible is not None:
+        if type(visible) is int and 0 <= visible <= 2147483647:
+            visible = str(visible)
+        if (not isinstance(visible, str) or len(visible) > 512
+                or (visible and visible != "-1" and not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", item)
+                                        for item in visible.split(",")))):
+            raise ValueError("cuda_visible_devices must be an ordinal or comma-separated device identifiers")
+        env["CUDA_VISIBLE_DEVICES"] = visible
+    order = options.get("cuda_device_order")
     if order is not None:
         if order not in ("FASTEST_FIRST", "PCI_BUS_ID"):
             raise ValueError("cuda_device_order must be FASTEST_FIRST or PCI_BUS_ID")
         env["CUDA_DEVICE_ORDER"] = order
     return env
+
+
+def _inference_environment(request: ExecutionRequest) -> dict[str, str]:
+    return _probe_environment(os.name, os.environ) | _device_environment(request.profile.options)
+
 
 
 def _completion_result(request: ExecutionRequest, runtime: RuntimeIdentity,
@@ -385,7 +394,14 @@ class LlamaCppAdapter:
 
     def validate(self, profile: InferenceProfile) -> ProfileValidation:
         runtime = self.identity()
-        if profile.runtime_id != self.runtime_id:
+        try:
+            _device_environment(profile.options)
+            option_error = None
+        except ValueError as exc:
+            option_error = str(exc)
+        if option_error:
+            state, rationale = ValidationState.UNSUPPORTED, option_error
+        elif profile.runtime_id != self.runtime_id:
             state, rationale = ValidationState.UNSUPPORTED, "profile names a different runtime"
         elif runtime.capabilities.get("identity_probe") != "ready":
             state = ValidationState.UNKNOWN

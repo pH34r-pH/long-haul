@@ -270,7 +270,9 @@ def test_real_inference_environment_and_identity_are_explicit(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(('option', 'value'), [
-    ('cuda_visible_devices', 1), ('cuda_visible_devices', '0\nSECRET=x'),
+    ('cuda_visible_devices', True), ('cuda_visible_devices', -1),
+    ('cuda_visible_devices', '0,,1'), ('cuda_visible_devices', '0,'),
+    ('cuda_visible_devices', '0\nSECRET=x'),
     ('cuda_device_order', 'invalid'), ('cuda_device_order', 1),
 ])
 def test_invalid_device_environment_fails_before_inference(tmp_path, option, value):
@@ -284,6 +286,7 @@ def test_invalid_device_environment_fails_before_inference(tmp_path, option, val
 @pytest.mark.skipif(os.name != 'posix', reason='fixture shebang requires POSIX')
 def test_prior_environment_evidence_is_not_reused(tmp_path):
     from datetime import UTC, datetime, timedelta
+
     from long_haul.benchmarks import BenchmarkObservation, BenchmarkStore, Workload
     from long_haul.models import ExecutionMode
 
@@ -299,3 +302,39 @@ def test_prior_environment_evidence_is_not_reused(tmp_path):
     cutoff = datetime.now(UTC) - timedelta(minutes=1)
     assert store.query_compatible(req.profile, runtime, workload, cutoff) == []
     assert len(store.query()) == 1
+
+
+@pytest.mark.parametrize(('value', 'expected'), [(0, '0'), (12, '12'), ('MIG-GPU-123/1/0', 'MIG-GPU-123/1/0'), ('-1', '-1'), ('', '')])
+def test_supported_cuda_device_values(tmp_path, value, expected):
+    assert m._inference_environment(request(tmp_path, options={'cuda_visible_devices': value}))['CUDA_VISIBLE_DEVICES'] == expected
+
+
+def test_invalid_device_controls_fail_preflight(tmp_path):
+    binary = executable(tmp_path, "print('unused')\n")
+    adapter = m.LlamaCppAdapter(binary)
+    for options in ({'cuda_visible_devices': '0,,1'}, {'cuda_device_order': 'invalid'}):
+        validation = adapter.validate(request(tmp_path, options=options).profile)
+        assert validation.state.value == 'UNSUPPORTED'
+        assert 'cuda_' in validation.rationale
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='fixture shebang requires POSIX')
+@pytest.mark.parametrize(('field', 'different'), [('cuda_visible_devices', '1'), ('cuda_device_order', 'FASTEST_FIRST')])
+def test_each_device_control_changes_compatible_evidence_identity(tmp_path, field, different):
+    from datetime import UTC, datetime, timedelta
+
+    from long_haul.benchmarks import BenchmarkObservation, BenchmarkStore, Workload
+    from long_haul.models import ExecutionMode
+
+    req = request(tmp_path, options={'cuda_visible_devices': '0', 'cuda_device_order': 'PCI_BUS_ID'})
+    runtime = m.LlamaCppAdapter(executable(tmp_path, "print('fixture')\n")).identity()
+    workload = Workload(name='fixture', prompt_tokens=4, output_tokens=1, cold=False)
+    store = BenchmarkStore(tmp_path / 'observations.jsonl')
+    store.append(BenchmarkObservation(runtime=runtime, profile=req.profile, plan_mode=ExecutionMode.LOCAL,
+                                      resources=req.profile.participating_resources, workload=workload,
+                                      provenance='measured', decode_tps=10))
+    changed = req.profile.model_copy(deep=True)
+    changed.options[field] = different
+    cutoff = datetime.now(UTC) - timedelta(minutes=1)
+    assert len(store.query_compatible(req.profile, runtime, workload, cutoff)) == 1
+    assert store.query_compatible(changed, runtime, workload, cutoff) == []
