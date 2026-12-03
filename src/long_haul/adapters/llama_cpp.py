@@ -119,6 +119,15 @@ def _gpu_layers(profile: InferenceProfile) -> int:
 
 
 
+def _resident_validation(profile: InferenceProfile) -> tuple[ValidationState, str]:
+    layers = _gpu_layers(profile)
+    if layers < 0:
+        return ValidationState.UNSUPPORTED, "resident profile requires nonnegative explicit GPU layers"
+    if layers > 0:
+        return ValidationState.UNKNOWN, "resident profile requests GPU layers; accelerator placement requires measured qualification"
+    return ValidationState.SUPPORTED, "CPU resident prerequisites available; model loading and execution remain unverified"
+
+
 def _positive_option(options: dict, name: str) -> int | None:
     """Reject coercion and sentinel defaults for explicitly selected resource caps."""
     value = options.get(name)
@@ -215,15 +224,6 @@ def _completion_result(request: ExecutionRequest, runtime: RuntimeIdentity,
             raw_exit_code=run.returncode,
             timings=timings,
         )
-    if _accelerated(request.profile):
-        capabilities = dict(runtime.capabilities)
-        capabilities["accelerated_execution"] = "measured"
-        runtime = runtime.model_copy(
-            update={
-                "backends": sorted(set(runtime.backends) | {"cuda"}),
-                "capabilities": capabilities,
-            }
-        )
     # In rendered mode stdout is completion-only. A generated prefix equal
     # to the input is real output, not an echo to heuristically remove.
     output = (run.stdout if request.prompt_mode == "rendered"
@@ -262,7 +262,7 @@ class LlamaCppAdapter:
             return RuntimeIdentity(
                 runtime_id=self.runtime_id,
                 binary_path=str(self.binary),
-                capabilities={"identity_probe": status, "resident": False, "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1", "process_io": "bounded-v1"},
+                capabilities={"identity_probe": status, "resident": False, "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1", "process_io": "bounded-v1", "placement_policy": "resident-zero-offload-v1"},
             )
 
         try:
@@ -302,7 +302,7 @@ class LlamaCppAdapter:
             build_id=digest.hexdigest()[:16],
             binary_path=str(self.binary),
             backends=["cpu"],
-            capabilities={"resident": True, "identity_probe": "ready", "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1", "process_io": "bounded-v1"},
+            capabilities={"resident": True, "identity_probe": "ready", "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1", "process_io": "bounded-v1", "placement_policy": "resident-zero-offload-v1"},
         )
 
     def validate(self, profile: InferenceProfile) -> ProfileValidation:
@@ -326,10 +326,7 @@ class LlamaCppAdapter:
         elif not Path(str(profile.options["model_path"])).is_file():
             state, rationale = ValidationState.UNSUPPORTED, "GGUF model artifact is missing"
         elif profile.strategy == "resident":
-            state = ValidationState.SUPPORTED
-            rationale = (
-                "CPU resident prerequisites available; model loading and execution remain unverified"
-            )
+            state, rationale = _resident_validation(profile)
         elif _accelerated(profile):
             if _gpu_layers(profile) <= 0:
                 state = ValidationState.UNSUPPORTED
@@ -375,7 +372,7 @@ class LlamaCppAdapter:
         if options.get("no_warmup", True):
             command.append("--no-warmup")
         gpu_layers = _gpu_layers(request.profile)
-        if gpu_layers > 0 or request.prompt_mode == "rendered":
+        if gpu_layers > 0 or request.prompt_mode == "rendered" or request.profile.strategy == "resident":
             command.extend(["-ngl", str(gpu_layers)])
         split_mode = options.get("split_mode")
         if split_mode:

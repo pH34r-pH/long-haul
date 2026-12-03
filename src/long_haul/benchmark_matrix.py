@@ -8,7 +8,7 @@ from uuid import uuid4
 import yaml
 from pydantic import BaseModel, Field
 
-from .adapters.llama_cpp import LlamaCppAdapter
+from .adapters.llama_cpp import LlamaCppAdapter, _accelerated, _gpu_layers
 from .benchmarks import BenchmarkObservation, BenchmarkStore, Workload
 from .models import ExecutionMode, InferenceProfile, ModelArtifact
 from .runtime import (
@@ -68,7 +68,10 @@ def _observation(
     if not result.success:
         label = result.error_class.value if result.error_class else "FAIL"
         error = f"{label}: {result.error_detail or 'execution failed'}"
+    unverified_placement = _accelerated(profile) or _gpu_layers(profile) > 0
     return BenchmarkObservation(
+        schema_version=3 if unverified_placement else 2,
+        placement_evidence="unverified" if unverified_placement else None,
         runtime=result.runtime,
         profile=profile,
         plan_mode=ExecutionMode.LOCAL,
@@ -84,6 +87,7 @@ def _observation(
 
 
 def _measured_validation(profile: InferenceProfile, result) -> ProfileValidation:
+    unverified_placement = _accelerated(profile) or _gpu_layers(profile) > 0
     return ProfileValidation(
         runtime=result.runtime,
         profile_id=profile.id,
@@ -91,9 +95,10 @@ def _measured_validation(profile: InferenceProfile, result) -> ProfileValidation
         resources=profile.participating_resources,
         strategy=profile.strategy,
         options=profile.options,
-        state=ValidationState.SUPPORTED,
+        state=ValidationState.UNKNOWN if unverified_placement else ValidationState.SUPPORTED,
         depth=ValidationDepth.EXECUTION,
-        rationale="profile completed measured benchmark execution",
+        rationale=("process completed; accelerator placement requires independent measured evidence" if unverified_placement else
+                   "profile completed measured benchmark execution"),
         provenance="measured",
     )
 

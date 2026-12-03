@@ -90,3 +90,15 @@ are included in runtime capabilities, so current scheduler evidence comparisons
 reject prior identities without those markers while retaining history. This
 source-level isolation requires native CPU/GPU and platform requalification; a
 fixture process does not demonstrate a qualified deployment.
+
+The llama-cli adapter passes `-ngl 0` for resident CPU requests, including
+runtime-default prompts, so an ambient binary default cannot silently select GPU
+offload. Its runtime identity includes a versioned placement-policy capability;
+older measurements remain readable but do not match that changed identity.
+A process exit after requesting GPU layers does not establish where those layers
+ran. Matrix results retain the timings as measured diagnostics, mark placement
+unverified in benchmark schema v3, and leave accelerator feasibility unknown.
+Schema v3 currently represents only that unverified state and rejects a missing
+marker. The scheduler and compatible lookup exclude those diagnostic rows even if a
+later profile validation succeeds. Independently qualified observations and
+historical records retain their existing identity and provenance semantics.
