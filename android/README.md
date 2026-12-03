@@ -47,7 +47,11 @@ python -m long_haul.bridge.fleet --vessels <manifest dir> --releases <release di
   `tailscale status`. Unmeasured values stay unknown, never zero. Each card names
   the CPU, GPUs, NPU and memory, and opens to cores, clocks, drivers and disks.
   Hosts report the NPUs their operating system lists. A phone cannot list its
-  own, so it names one only for chip families published as having it, and says so. Enter the
+  own, so it names one only for chip families published as having it, and says so.
+  Under the hardware, three comparison lines come from a small table of published
+  chip figures in `src/long_haul/bridge/ratings.py` (with sources): generation,
+  peak FP32 TFLOPS with a rank in the fleet, and memory speed with the 4-bit model
+  size that should fit. Unlisted hardware shows "Not rated". Enter the
   address as `http://<host>.<tailnet>.ts.net:8787` (plain HTTP is allowed only
   to `ts.net` names, since the tailnet encrypts it). `https` typed with port 8787 is
   corrected to `http`.

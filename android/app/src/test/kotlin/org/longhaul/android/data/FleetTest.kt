@@ -34,6 +34,14 @@ class FleetTest {
         assertEquals("Radeon Graphics", shortName("AMD Radeon(TM) Graphics"))
     }
 
+    @Test fun readsTheHostsRatingAndShowsTheRank() {
+        val vessel = parseFleet(JSONObject("""{"schemaVersion":1,"vessels":[{"id":"v","rating":{"generation":"Pascal · 2016",
+            "compute":"2× 6.5 TFLOPS FP32","llm":"256 GB/s","rank":1,"ranked":3,"notes":["n"]}},{"id":"w","rating":null}]}"""))
+        assertEquals(listOf("GEN Pascal · 2016", "AI #1 of 3 · 2× 6.5 TFLOPS FP32", "LLM 256 GB/s"),
+            vessel[0].rating?.summary()?.map { "${it.label} ${it.text}" })
+        assertNull(vessel[1].rating)
+    }
+
     @Test fun namesAnNpuOnlyForKnownChipFamilies() {
         assertEquals("Qualcomm Hexagon NPU (SM8850)", npuFromSpec("QTI", "SM8850"))
         assertEquals("Google Tensor TPU (Tensor G3)", npuFromSpec("Google", "Tensor G3"))

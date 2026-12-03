@@ -11,7 +11,19 @@ internal data class Vessel(
     val sessions: List<SessionEvidence> = emptyList(),
     /** What the host's own look for an NPU found: "found", "none" or "failed". Null when nobody looked. */
     val npuProbe: String? = null,
+    val rating: Rating? = null,
 )
+
+/** A rough comparison from published chip figures, worked out by the Fleet host. Not a measurement. */
+internal data class Rating(
+    val generation: String, val compute: String, val llm: String, val rank: Int, val ranked: Int, val notes: List<String>,
+) {
+    fun summary(): List<SummaryLine> = listOf(
+        SummaryLine("GEN", generation),
+        SummaryLine("AI", if (ranked > 1) "#$rank of $ranked · $compute" else compute),
+        SummaryLine("LLM", llm),
+    )
+}
 
 /** An earlier session whose result the gateway verified; `source` is where it ran (browser or app). */
 internal data class SessionEvidence(val source: String, val acceptedAtSeconds: Double, val tier: String)
@@ -59,9 +71,15 @@ internal fun parseFleet(root: JSONObject): List<Vessel> {
             },
             resources = row.optJSONArray("resources").objects().map(::parseResource),
             npuProbe = row.stringOrNull("npuProbe"),
+            rating = row.optJSONObject("rating")?.let(::parseRating),
         )
     }
 }
+
+private fun parseRating(row: JSONObject) = Rating(
+    row.optString("generation"), row.optString("compute"), row.optString("llm"),
+    row.optInt("rank"), row.optInt("ranked"), row.optJSONArray("notes").strings(),
+)
 
 internal fun parseResource(row: JSONObject) = VesselResource(
     row.optString("kind"), row.stringOrNull("model"), row.doubleOrNull("memoryMiB"), row.doubleOrNull("computeTops"),
