@@ -326,3 +326,28 @@ def test_run_micro_supervisor_and_event_store_roundtrip(tmp_path: Path) -> None:
     chain = store.verify_chain()
     assert chain.complete is True
     assert chain.integrity_status == "locally_consistent_unanchored"
+
+
+def test_runtime_policy_changes_validation_and_supervisor_fingerprints():
+    from long_haul.runtime import ProfileValidation, ValidationDepth, ValidationState
+
+    old = RuntimeIdentity(runtime_id="llama.cpp", version="v1", build_id="same", backends=["cpu"])
+    current = old.model_copy(deep=True)
+    current.capabilities.update({"identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1"})
+    assert old.fingerprint == "llama.cpp|v1|same|cpu"
+    assert old.build_id == current.build_id
+    assert old.fingerprint != current.fingerprint
+    validation = ProfileValidation(runtime=old, profile_id="p", artifact_key="a", resources=["cpu"],
+                                   strategy="resident", state=ValidationState.SUPPORTED,
+                                   depth=ValidationDepth.PREFLIGHT, rationale="fixture")
+    assert validation.fingerprint != validation.model_copy(update={"runtime": current}).fingerprint
+    decisions = []
+    for runtime in (old, current):
+        result = ExecutionResult(request_id="fixture", runtime=runtime, success=True,
+                                 output='{"diagnosis":"Retry.","action":"RETRY_CONSTRAINED","target":"narrow_test_scope"}')
+        decisions.append(run_micro_supervisor(_sample_telemetry(), _FakeAdapter(result), _sample_profile(),
+                                              "fixture", SupervisorRunOptions(seed=42)))
+    assert [item.runtime_fingerprint for item in decisions] == [old.fingerprint, current.fingerprint]
+    assert decisions[0].runtime_fingerprint != decisions[1].runtime_fingerprint
+    unrelated = RuntimeIdentity(runtime_id="other", version="1", build_id="x", capabilities={"feature": True})
+    assert unrelated.fingerprint == "other|1|x|"

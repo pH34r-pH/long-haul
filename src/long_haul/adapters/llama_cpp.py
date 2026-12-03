@@ -10,7 +10,7 @@ import signal
 import stat
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from ..models import InferenceProfile
 from ..runtime import (
@@ -39,6 +39,18 @@ _ACCELERATED_STRATEGIES = {
 }
 
 
+def _probe_environment(platform: str, parent: dict[str, str]) -> dict[str, str]:
+    """Minimal version-probe environment; no inference or loader configuration."""
+    if platform == "posix":
+        return {"PATH": os.defpath, "LC_ALL": "C"}
+    if platform == "nt":
+        root = parent.get("SystemRoot") or parent.get("SYSTEMROOT")
+        if not root or not PureWindowsPath(root).is_absolute():
+            raise ValueError("Windows version probe requires an absolute SystemRoot")
+        return {"SystemRoot": root, "PATH": str(PureWindowsPath(root) / "System32")}
+    raise ValueError("unsupported version-probe platform")
+
+
 def _start_version_probe(binary: Path) -> subprocess.Popen[bytes] | None:
     try:
         return subprocess.Popen(
@@ -47,6 +59,7 @@ def _start_version_probe(binary: Path) -> subprocess.Popen[bytes] | None:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=_probe_environment(os.name, os.environ),
         )
     except FileNotFoundError:
         return None
@@ -110,12 +123,13 @@ def _windows_version_probe(binary: Path, timeout: float) -> tuple[str, str | Non
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             creationflags=creationflags,
+            env=_probe_environment(os.name, os.environ),
         )
     except FileNotFoundError:
         return "missing", None
     except PermissionError:
         return "denied", None
-    except OSError:
+    except (OSError, ValueError):
         return "unusable", None
     try:
         try:
@@ -250,16 +264,28 @@ def _rendered_arguments(request: ExecutionRequest, threads: int | None) -> list[
             "--no-context-shift", "--fit", "off"]
 
 
-def _inference_environment(request: ExecutionRequest) -> dict[str, str]:
-    env = os.environ.copy()
-    if request.prompt_mode == "rendered":
-        # Ambient llama argument overrides are not experiment configuration.
-        env = {key: value for key, value in env.items()
-               if not key.upper().startswith("LLAMA_ARG_")}
-    visible_devices = request.profile.options.get("cuda_visible_devices")
-    if visible_devices is not None:
-        env["CUDA_VISIBLE_DEVICES"] = str(visible_devices)
+def _device_environment(options: dict) -> dict[str, str]:
+    env = {}
+    visible = options.get("cuda_visible_devices")
+    if visible is not None:
+        if type(visible) is int and 0 <= visible <= 2147483647:
+            visible = str(visible)
+        if (not isinstance(visible, str) or len(visible) > 512
+                or (visible and visible != "-1" and not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", item)
+                                        for item in visible.split(",")))):
+            raise ValueError("cuda_visible_devices must be an ordinal or comma-separated device identifiers")
+        env["CUDA_VISIBLE_DEVICES"] = visible
+    order = options.get("cuda_device_order")
+    if order is not None:
+        if order not in ("FASTEST_FIRST", "PCI_BUS_ID"):
+            raise ValueError("cuda_device_order must be FASTEST_FIRST or PCI_BUS_ID")
+        env["CUDA_DEVICE_ORDER"] = order
     return env
+
+
+def _inference_environment(request: ExecutionRequest) -> dict[str, str]:
+    return _probe_environment(os.name, os.environ) | _device_environment(request.profile.options)
+
 
 
 def _completion_result(request: ExecutionRequest, runtime: RuntimeIdentity,
@@ -323,7 +349,7 @@ class LlamaCppAdapter:
             return RuntimeIdentity(
                 runtime_id=self.runtime_id,
                 binary_path=str(self.binary),
-                capabilities={"identity_probe": status, "resident": False},
+                capabilities={"identity_probe": status, "resident": False, "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1"},
             )
 
         try:
@@ -363,12 +389,19 @@ class LlamaCppAdapter:
             build_id=digest.hexdigest()[:16],
             binary_path=str(self.binary),
             backends=["cpu"],
-            capabilities={"resident": True, "identity_probe": "ready"},
+            capabilities={"resident": True, "identity_probe": "ready", "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1"},
         )
 
     def validate(self, profile: InferenceProfile) -> ProfileValidation:
         runtime = self.identity()
-        if profile.runtime_id != self.runtime_id:
+        try:
+            _device_environment(profile.options)
+            option_error = None
+        except ValueError as exc:
+            option_error = str(exc)
+        if option_error:
+            state, rationale = ValidationState.UNSUPPORTED, option_error
+        elif profile.runtime_id != self.runtime_id:
             state, rationale = ValidationState.UNSUPPORTED, "profile names a different runtime"
         elif runtime.capabilities.get("identity_probe") != "ready":
             state = ValidationState.UNKNOWN
@@ -460,13 +493,13 @@ class LlamaCppAdapter:
         started = time.monotonic()
         try:
             command = self._command(request)
+            env = _inference_environment(request)
         except ValueError as exc:
             return ExecutionResult(
                 request_id=request.request_id, runtime=runtime, success=False,
                 error_class=FailureClass.RUNTIME, error_detail=str(exc),
                 timings=Timing(total_seconds=time.monotonic() - started),
             )
-        env = _inference_environment(request)
         try:
             run = subprocess.run(
                 command,
