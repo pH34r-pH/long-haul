@@ -150,10 +150,9 @@ def test_evidence_rejection_is_structured(tmp_path):
 
 
 def test_naive_cutoff_keeps_evidence_uncertain(tmp_path):
-    from datetime import datetime
 
     scheduler, mission, profiles = setup()
-    mission = replace(mission, evidence_not_before=datetime(2000, 1, 1))
+    mission = replace(mission, evidence_not_before=mission.evidence_not_before.replace(tzinfo=None))
     result = select_with_exploration(scheduler, mission, profiles, store=EventStore(tmp_path / "events"),
                                      policy=ExplorationPolicy("c", 1, 0, 1), decision_id="one")
     assert all(candidate["evidence"] is None for candidate in result["candidates"])
