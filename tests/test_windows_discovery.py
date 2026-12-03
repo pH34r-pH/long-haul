@@ -31,6 +31,14 @@ class FixtureWindowsDiscovery(GenericWindowsDiscovery):
                     "InterfaceType": "IDE",
                 },
             ]
+        if "ComputeAccelerator" in expression:
+            return {"devices": {"Name": "NPU Compute Accelerator Device", "Manufacturer": "AMD", "Status": "OK"}}
+        if "Win32_VideoController" in expression:
+            return {"adapters": [
+                {"Name": "NVIDIA GeForce GTX 1070", "DriverVersion": "1", "PNPDeviceID": "PCI\\VEN_10DE&DEV_1B81"},
+                {"Name": "AMD Radeon(TM) Graphics", "DriverVersion": "2", "PNPDeviceID": "PCI\\VEN_1002&DEV_164E"},
+                {"Name": "Virtual Display", "DriverVersion": "3", "PNPDeviceID": "ROOT\\DISPLAY"},
+            ]}
         raise AssertionError(expression)
 
     def _run(self, *command: str) -> str | None:
@@ -63,3 +71,24 @@ def test_windows_discovery_preserves_observed_anchorage_asymmetry():
         "00000000:06:00.0",
     }
     assert all(link.measured for link in gpu_links)
+
+
+def test_windows_discovery_lists_npus_and_other_graphics():
+    vessel = FixtureWindowsDiscovery("desk", "Desk", resource_prefix="D").discover()
+
+    resources = {resource.id: resource for resource in vessel.resources}
+    assert resources["D-C0"].metadata["npu_probe"] == "found"
+    assert resources["D-N0"].kind.value == "npu"
+    assert resources["D-V0"].model == "AMD Radeon(TM) Graphics"
+    assert "D-V1" not in resources
+
+
+def test_windows_npu_query_that_fails_is_not_reported_as_none():
+    class Broken(FixtureWindowsDiscovery):
+        def _powershell_json(self, expression: str) -> object:
+            return None if "ComputeAccelerator" in expression else super()._powershell_json(expression)
+
+    vessel = Broken("desk", "Desk").discover()
+
+    assert vessel.resources[0].metadata["npu_probe"] == "failed"
+    assert not [r for r in vessel.resources if r.kind.value == "npu"]

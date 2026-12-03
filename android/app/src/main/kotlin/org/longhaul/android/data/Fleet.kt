@@ -9,14 +9,21 @@ internal data class Vessel(
     val id: String, val name: String, val kind: String, val source: String,
     val online: Boolean?, val path: String?, val resources: List<VesselResource>,
     val sessions: List<SessionEvidence> = emptyList(),
+    /** What the host's own look for an NPU found: "found", "none" or "failed". Null when nobody looked. */
+    val npuProbe: String? = null,
 )
 
 /** An earlier session whose result the gateway verified; `source` is where it ran (browser or app). */
 internal data class SessionEvidence(val source: String, val acceptedAtSeconds: Double, val tier: String)
 
-internal data class VesselResource(val kind: String, val model: String?, val memoryMiB: Double?, val computeTops: Double?) {
+internal data class VesselResource(
+    val kind: String, val model: String?, val memoryMiB: Double?, val computeTops: Double?,
+    val storageMiB: Double? = null, val details: List<String> = emptyList(),
+    /** Listed because the chip is published as having it, not because anything probed it. */
+    val fromSpec: Boolean = false,
+) {
     /** "8 GiB" or "4 TOPS" when the host measured one; null otherwise. */
-    fun amount(): String? = memoryMiB?.let(::gib) ?: computeTops?.let { "${trim(it)} TOPS" }
+    fun amount(): String? = (memoryMiB ?: storageMiB)?.let(::gib) ?: computeTops?.let { "${trim(it)} TOPS" }
 }
 
 /** The port the Fleet host listens on, in plain http. */
@@ -50,12 +57,16 @@ internal fun parseFleet(root: JSONObject): List<Vessel> {
             sessions = row.optJSONArray("priorSessions").objects().map {
                 SessionEvidence(it.optString("source"), it.optDouble("acceptedAt", 0.0), it.optString("tier"))
             },
-            resources = row.optJSONArray("resources").objects().map {
-                VesselResource(it.optString("kind"), it.stringOrNull("model"), it.doubleOrNull("memoryMiB"), it.doubleOrNull("computeTops"))
-            },
+            resources = row.optJSONArray("resources").objects().map(::parseResource),
+            npuProbe = row.stringOrNull("npuProbe"),
         )
     }
 }
+
+internal fun parseResource(row: JSONObject) = VesselResource(
+    row.optString("kind"), row.stringOrNull("model"), row.doubleOrNull("memoryMiB"), row.doubleOrNull("computeTops"),
+    row.doubleOrNull("storageMiB"), row.optJSONArray("details").strings(), row.optString("basis") == "specification",
+)
 
 private fun JSONObject.doubleOrNull(key: String): Double? = if (isNull(key)) null else optDouble(key).takeIf { !it.isNaN() }
 private fun JSONObject.boolOrNull(key: String): Boolean? = if (isNull(key)) null else optBoolean(key)
@@ -66,17 +77,37 @@ internal class FleetClient(private val http: T3Http = T3Http()) {
     fun peers(url: URI): List<TailnetPeer> = parsePeers(http.objectRequest(url.resolve("/v1/tailnet")))
 }
 
-/** One-line hardware summary: "CPU · RAM 24 GiB · 2× GPU". */
-internal fun Vessel.summary(): String {
-    val parts = resources.groupBy { it.kind }.mapNotNull { (kind, items) ->
-        val label = when (kind) { "cpu" -> "CPU"; "gpu" -> "GPU"; "npu" -> "NPU"; "memory" -> "RAM"; else -> null } ?: return@mapNotNull null
-        val amount = items.firstNotNullOfOrNull { if (kind == "memory") it.memoryMiB?.let(::gib) else it.computeTops?.let { t -> "${trim(t)} TOPS" } }
-        listOfNotNull(if (items.size > 1) "${items.size}×" else null, label, amount).joinToString(" ")
-    }
-    return parts.joinToString(" · ").ifEmpty { "No hardware reported" }
+internal data class SummaryLine(val label: String, val text: String)
+
+/** The processors and memory of a vessel by name. Empty when it reported no hardware at all. */
+internal fun Vessel.summary(): List<SummaryLine> {
+    if (resources.isEmpty()) return emptyList()
+    fun of(kind: String) = resources.filter { it.kind == kind }
+    return listOfNotNull(
+        of("cpu").takeIf { it.isNotEmpty() }?.let { SummaryLine("CPU", counted(it)) },
+        of("gpu").takeIf { it.isNotEmpty() }?.let { SummaryLine("GPU", counted(it)) },
+        SummaryLine("NPU", npuLine(of("npu"))),
+        of("memory").firstNotNullOfOrNull { it.amount() }?.let { SummaryLine("RAM", it) },
+    )
 }
 
-private fun gib(mib: Double) = "${trim(mib / 1024)} GiB"
+private fun Vessel.npuLine(found: List<VesselResource>): String = when {
+    found.isNotEmpty() -> counted(found) + if (found.any { it.fromSpec }) " · per chip spec" else ""
+    npuProbe == "none" -> "None found"
+    npuProbe == "failed" -> "Check failed"
+    else -> "Not checked"
+}
+
+/** "2× GeForce GTX 1070 (8 GiB), Radeon Graphics". */
+private fun counted(items: List<VesselResource>): String = items
+    .groupingBy { item -> shortName(item.model) + item.amount()?.let { " ($it)" }.orEmpty() }
+    .eachCount().entries.joinToString(", ") { (name, count) -> if (count > 1) "$count× $name" else name }
+
+private val noise = Regex("""^(NVIDIA|AMD) |\(TM\)|\(R\)| \d+-Core Processor$| Processor$""")
+
+internal fun shortName(model: String?): String = model?.replace(noise, "")?.trim()?.ifEmpty { null } ?: "Unidentified"
+
+private fun gib(mib: Double) = if (mib >= 1024 * 1024) "${trim(mib / (1024 * 1024))} TiB" else "${trim(mib / 1024)} GiB"
 private fun trim(value: Double) = if (value % 1.0 == 0.0) value.toLong().toString() else "%.1f".format(value)
 
 /** Another device on the tailnet, with the bridge's dry-run plan for adding it. */

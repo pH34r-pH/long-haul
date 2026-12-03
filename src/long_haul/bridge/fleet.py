@@ -12,6 +12,7 @@ import json
 import platform
 import secrets
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -28,6 +29,7 @@ from ..registry import load_vessel
 from . import flash_gateway
 from .deploy_control import DeployControl, DeployJobs
 from .flash_sessions import FlashLedger, JsonFileStore, PairingError, RateLimited
+from .hardware import details
 from .identity import (
     Role,
     RolePolicy,
@@ -44,6 +46,7 @@ from .tailnet import deploy_plan, tailnet_peers
 SCHEMA_VERSION = 1
 MAX_MANIFESTS = 200
 DEV_LOGIN = "dev@loopback"
+HOST_TTL_S = 60.0
 
 
 def _dns(name: object) -> str | None:
@@ -71,8 +74,14 @@ def resource_view(resource: Resource) -> dict[str, Any]:
     compute = next((c.amount for c in resource.capacities if c.kind == "compute"), None)
     return {
         "id": resource.id, "kind": resource.kind.value, "model": resource.model, "architecture": resource.architecture,
-        "memoryMiB": resource.capacity_mib("memory"), "computeTops": compute,
+        "memoryMiB": resource.capacity_mib("memory"), "storageMiB": resource.capacity_mib("storage"),
+        "computeTops": compute, "details": details(resource),
     }
+
+
+def npu_probe(vessel: Vessel) -> str | None:
+    """"found", "none" or "failed" from the host's own look for an NPU; None when nobody looked."""
+    return next((r.metadata["npu_probe"] for r in vessel.resources if r.metadata.get("npu_probe")), None)
 
 
 def vessel_view(vessel: Vessel, source: str, paths: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
@@ -80,7 +89,7 @@ def vessel_view(vessel: Vessel, source: str, paths: Mapping[str, Mapping[str, An
     return {
         "id": vessel.id, "name": vessel.name, "class": vessel.class_name, "lifecycle": vessel.lifecycle.value,
         "source": source, "tailscaleName": vessel.tailscale_name,
-        "online": reach.get("online"), "path": reach.get("path"),
+        "online": reach.get("online"), "path": reach.get("path"), "npuProbe": npu_probe(vessel),
         "resources": [resource_view(r) for r in vessel.resources],
     }
 
@@ -94,21 +103,31 @@ def enrolled_view(vessel: Mapping[str, Any], paths: Mapping[str, Mapping[str, An
     }
 
 
+def _mib(value: object) -> float | None:
+    valid = isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value < 1e9
+    return float(value) if valid else None
+
+
+def _reported(item: Mapping[str, Any], index: int) -> dict[str, Any]:
+    model, lines = item.get("model"), item.get("details")
+    return {
+        "id": f"r{index}", "kind": item["kind"], "architecture": None, "computeTops": None,
+        "model": model[:80] if isinstance(model, str) else None,
+        "memoryMiB": _mib(item.get("memoryMiB")), "storageMiB": _mib(item.get("storageMiB")),
+        "details": [line[:80] for line in lines[:6] if isinstance(line, str)] if isinstance(lines, list) else [],
+        # "specification" marks a part inferred from the chip's published design rather than probed.
+        "basis": "specification" if item.get("basis") == "specification" else None,
+    }
+
+
 def clean_resources(raw: object) -> list[dict[str, Any]] | None:
     """Accept only the few typed fields a phone may report about itself."""
     if not isinstance(raw, list) or len(raw) > 16:
         return None
     kinds = {"cpu", "gpu", "npu", "memory", "storage", "other"}
-    rows: list[dict[str, Any]] = []
-    for item in raw:
-        if not isinstance(item, Mapping) or item.get("kind") not in kinds:
-            return None
-        model, mib = item.get("model"), item.get("memoryMiB")
-        valid_mib = isinstance(mib, int | float) and not isinstance(mib, bool) and 0 <= mib < 1e7
-        rows.append({"id": f"r{len(rows)}", "kind": item["kind"], "architecture": None, "computeTops": None,
-                     "model": model[:80] if isinstance(model, str) else None,
-                     "memoryMiB": float(mib) if valid_mib else None})
-    return rows
+    if not all(isinstance(item, Mapping) and item.get("kind") in kinds for item in raw):
+        return None
+    return [_reported(item, index) for index, item in enumerate(raw)]
 
 
 def parse_pairing(body: object) -> tuple[str, str, str, list[dict[str, Any]]] | None:
@@ -157,6 +176,13 @@ class FleetService:
     ledger: FlashLedger | None = None
     claim_key: bytes = b""
     remotes: Any = None
+    _host: tuple[float, Vessel | None] | None = None
+
+    def host(self, status: Mapping[str, Any] | None) -> Vessel | None:
+        """Hardware changes rarely and probing takes seconds, so a reading is reused for a minute."""
+        if self._host is None or time.monotonic() - self._host[0] >= HOST_TTL_S:
+            self._host = (time.monotonic(), self.discover(status))
+        return self._host[1]
 
     def __post_init__(self) -> None:
         self.claim_key = self.claim_key or secrets.token_bytes(32)
@@ -165,7 +191,7 @@ class FleetService:
         status = self.status()
         paths = tailnet_paths(status)
         rows = [vessel_view(v, "manifest", paths) for v in load_manifests(self.manifests)]
-        host = self.discover(status)
+        host = self.host(status)
         if host is not None and all(row["id"] != host.id for row in rows):
             rows.insert(0, vessel_view(host, "discovered", paths))
         for remote in self.remotes.vessels() if self.remotes else []:

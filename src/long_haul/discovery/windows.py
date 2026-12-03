@@ -6,6 +6,7 @@ import subprocess
 from typing import Any
 
 from ..models import Capacity, Link, Resource, ResourceKind, Vessel
+from .accelerators import npu_resources, probe_status
 
 
 def _records(value: object) -> list[dict[str, Any]]:
@@ -62,11 +63,48 @@ class GenericWindowsDiscovery:
         except json.JSONDecodeError:
             return None
 
+    def _npus(self) -> list[dict[str, Any]] | None:
+        """Devices Windows files under Compute Accelerators, which is where NPUs appear."""
+        reply = self._powershell_json(
+            "[pscustomobject]@{devices=@(Get-CimInstance Win32_PnPEntity -ErrorAction Stop "
+            "-Filter 'PNPClass=''ComputeAccelerator''' | Select-Object Name,Manufacturer,Status)}"
+        )
+        if not isinstance(reply, dict):
+            return None
+        return [
+            {
+                "model": str(item.get("Name") or "Compute accelerator").strip(),
+                "manufacturer": item.get("Manufacturer"),
+                "status": item.get("Status"),
+            }
+            for item in _records(reply.get("devices"))
+        ]
+
+    def _other_adapters(self, have_nvidia: bool) -> list[Resource]:
+        """Graphics devices ``nvidia-smi`` does not cover. Windows does not report their memory reliably."""
+        reply = self._powershell_json(
+            "[pscustomobject]@{adapters=@(Get-CimInstance Win32_VideoController | "
+            "Select-Object Name,DriverVersion,PNPDeviceID)}"
+        )
+        adapters = _records(reply.get("adapters")) if isinstance(reply, dict) else []
+        physical = [a for a in adapters if str(a.get("PNPDeviceID")).startswith("PCI")]
+        if have_nvidia:
+            physical = [a for a in physical if "VEN_10DE" not in str(a.get("PNPDeviceID"))]
+        return [
+            Resource(
+                id=f"{self.resource_prefix}-V{index}",
+                kind=ResourceKind.GPU,
+                model=str(adapter.get("Name") or "").strip() or None,
+                metadata={"provenance": "observed", "driver_version": adapter.get("DriverVersion")},
+            )
+            for index, adapter in enumerate(physical)
+        ]
+
     def _cpu(self) -> Resource:
         processors = _records(
             self._powershell_json(
                 "Get-CimInstance Win32_Processor | "
-                "Select-Object Name,NumberOfCores,NumberOfLogicalProcessors"
+                "Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed"
             )
         )
         observed = processors[0] if processors else {}
@@ -76,6 +114,7 @@ class GenericWindowsDiscovery:
                 {
                     "cores": observed.get("NumberOfCores"),
                     "logical_processors": observed.get("NumberOfLogicalProcessors"),
+                    "max_clock_mhz": observed.get("MaxClockSpeed"),
                 }
             )
         model = str(observed.get("Name") or "").strip() or None
@@ -206,7 +245,12 @@ class GenericWindowsDiscovery:
         memory = self._memory()
         storage, storage_links = self._storage(memory.id if memory else None)
         gpus, gpu_links = self._gpus(cpu.id)
-        resources = [cpu, *([memory] if memory else []), *storage, *gpus]
+        npus = self._npus()
+        cpu.metadata["npu_probe"] = probe_status(npus)
+        resources = [
+            cpu, *([memory] if memory else []), *storage, *gpus,
+            *self._other_adapters(bool(gpus)), *npu_resources(npus or [], f"{self.resource_prefix}-N"),
+        ]
         return Vessel(
             id=self.vessel_id,
             name=self.name,

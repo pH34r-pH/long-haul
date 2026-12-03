@@ -1,8 +1,9 @@
 package org.longhaul.android.ui.main
 
-import android.app.ActivityManager
 import android.os.Build
 import org.longhaul.android.BuildConfig
+import org.longhaul.android.data.Vessel
+import org.longhaul.android.data.thisPhone
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,20 +33,23 @@ import java.util.Locale
 @Composable
 internal fun PhoneScreen(updates: UpdateViewModel, busy: Boolean, flash: FlashViewModel) {
     val context = LocalContext.current
-    val memory = remember {
-        val info = ActivityManager.MemoryInfo()
-        context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info)
-        info.totalMem
-    }
-    val chip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.takeIf { it != Build.UNKNOWN } else null
+    val hardware = remember { thisPhone(context) }
     Page("This phone", "${Build.MANUFACTURER.replaceFirstChar { it.titlecase(Locale.ROOT) }} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}") {
         ContributeCard(flash)
         UpdateCard(updates, busy)
-        InfoCard("Hardware", listOfNotNull(chip?.let { "Chip $it" }, "%.1f GiB memory".format(memory / GIB)).joinToString(" · "))
+        HardwareCard(hardware)
     }
 }
 
-private const val GIB = 1024.0 * 1024.0 * 1024.0
+@Composable
+private fun HardwareCard(phone: Vessel) {
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Hardware", fontWeight = FontWeight.SemiBold)
+            ResourceList(phone)
+        }
+    }
+}
 
 @Composable
 internal fun Page(title: String, subtitle: String, content: @Composable () -> Unit) {

@@ -44,7 +44,10 @@ python -m long_haul.bridge.fleet --vessels <manifest dir> --releases <release di
 
 - **Fleet tab:** `GET /v1/fleet` lists this host (read from the machine itself)
   and any Vessel manifests, with online state and direct/relayed path from
-  `tailscale status`. Unmeasured values stay unknown, never zero. Enter the
+  `tailscale status`. Unmeasured values stay unknown, never zero. Each card names
+  the CPU, GPUs, NPU and memory, and opens to cores, clocks, drivers and disks.
+  Hosts report the NPUs their operating system lists. A phone cannot list its
+  own, so it names one only for chip families published as having it, and says so. Enter the
   address as `http://<host>.<tailnet>.ts.net:8787` (plain HTTP is allowed only
   to `ts.net` names, since the tailnet encrypts it). `https` typed with port 8787 is
   corrected to `http`.
