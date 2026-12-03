@@ -22,6 +22,7 @@ import org.longhaul.android.data.Inbox
 import org.longhaul.android.data.MAX_PROMPT_CHARS
 import org.longhaul.android.data.Model
 import org.longhaul.android.data.Project
+import org.longhaul.android.data.Selection
 import org.longhaul.android.data.T3Chat
 import org.longhaul.android.data.T3HttpError
 import org.longhaul.android.data.T3Mcp
@@ -33,7 +34,10 @@ import org.longhaul.android.data.ThreadSummary
 import org.longhaul.android.data.TokenStore
 import org.longhaul.android.data.Workflow
 import org.longhaul.android.data.activeStatuses
+import org.longhaul.android.data.effortOf
 import org.longhaul.android.data.groupInbox
+import org.longhaul.android.data.matches
+import org.longhaul.android.data.select
 import org.longhaul.android.data.t3Endpoint
 
 internal enum class Connection { Offline, Restoring, Authorizing, Connected }
@@ -58,6 +62,9 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
         private set
     var model by mutableStateOf<Model?>(null)
         private set
+    private var effort by mutableStateOf(prefs.getString("effort", null))
+    /** What new work will run with. */
+    val newRun: Selection? get() = model?.let { select(it, null, effort) }
 
     var inbox by mutableStateOf(Inbox())
         private set
@@ -75,8 +82,11 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
         private set
     var threadProjectId by mutableStateOf<String?>(null)
         private set
-    var threadModel by mutableStateOf<String?>(null)
-        private set
+    private var threadRun by mutableStateOf<Selection?>(null)
+    private var nextRun by mutableStateOf<Selection?>(null)
+    private var reportedModel: String? = null
+    /** What the open thread's next reply will run with: a change made here, otherwise what T3 reports. */
+    val replyRun: Selection? get() = nextRun ?: threadRun
     var items by mutableStateOf<List<ThreadItem>>(emptyList())
         private set
     var status by mutableStateOf("idle")
@@ -159,8 +169,7 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
         models = client.models()
         api = client
         project = projects.firstOrNull { it.id == prefs.getString("project", null) } ?: projects.firstOrNull()
-        model = models.firstOrNull { "${it.providerId}/${it.id}" == prefs.getString("model", null) }
-            ?: models.firstOrNull { it.provider.contains("Long Haul", ignoreCase = true) } ?: models.firstOrNull()
+        model = models.firstOrNull { "${it.providerId}/${it.id}" == prefs.getString("model", null) } ?: models.firstOrNull()
         connection = Connection.Connected
         route = Route.Inbox
         restartWatch()
@@ -199,9 +208,16 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
         prefs.edit().putString("project", value.id).apply()
     }
 
-    fun chooseModel(value: Model) {
-        model = value
-        prefs.edit().putString("model", "${value.providerId}/${value.id}").apply()
+    fun chooseNewRun(value: Selection) {
+        val chosen = models.firstOrNull { it.matches(value) } ?: return
+        model = chosen
+        effort = effortOf(value, chosen) ?: effort
+        prefs.edit().putString("model", "${chosen.providerId}/${chosen.id}").putString("effort", effort).apply()
+    }
+
+    /** Takes effect when the next reply is sent. */
+    fun chooseReplyRun(value: Selection) {
+        nextRun = value.takeIf { it != threadRun }
     }
 
     fun openSettings() {
@@ -231,7 +247,9 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
     private fun closeThread() {
         thread = null
         threadProjectId = null
-        threadModel = null
+        threadRun = null
+        nextRun = null
+        reportedModel = null
         items = emptyList()
         older = null
         status = "idle"
@@ -274,6 +292,7 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
     private suspend fun watchThread(client: T3Chat, current: ThreadRef) {
         while (true) {
             val ok = sync { readNew(client, current) }
+            if (ok) readRun(client, current.id)
             delay(if (!ok) 5_000 else if (status in activeStatuses) 1_500 else 4_000)
         }
     }
@@ -293,10 +312,23 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
         }
     }
 
+    /** Asks T3 for the thread's options on opening it, and again if its model changes elsewhere. */
+    private suspend fun readRun(client: T3Chat, id: String) {
+        if (threadRun != null && (reportedModel == null || threadRun?.model == reportedModel)) return
+        try {
+            val run = client.selection(id)
+            if (thread?.id == id) threadRun = run
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            if (thread?.id == id) syncError = "Couldn’t read this thread’s model settings."
+        }
+    }
+
     private fun apply(page: ThreadPage, initial: Boolean) {
         thread = page.thread
         threadProjectId = page.projectId
-        threadModel = page.model
+        reportedModel = page.model
         status = page.status
         merge(page.items)
         if (initial) older = page.older
@@ -348,10 +380,10 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
     private fun launchThread(title: String, text: String, onSent: () -> Unit = {}) = perform {
         val client = api ?: return@perform
         val target = project ?: throw IllegalStateException("Choose a project for new work.")
-        val runner = model ?: throw IllegalStateException("Choose a model in Settings.")
+        val run = newRun ?: throw IllegalStateException("Choose a model.")
         require(text.length <= MAX_PROMPT_CHARS) { "That is too long to send. Shorten it below 100,000 characters." }
-        val submission = submission("launch:${target.id}:${runner.providerId}:${runner.id}", text)
-        val created = client.launch(target, runner, title, text, submission.id)
+        val submission = submission("launch:${target.id}:$run", text)
+        val created = client.launch(target, run, title, text, submission.id)
         retry = null
         onSent()
         open(created)
@@ -364,11 +396,21 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
         perform {
             val client = api ?: return@perform
             require(text.length <= MAX_PROMPT_CHARS) { "That is too long to send. Shorten it below 100,000 characters." }
+            applyRun(client, current.id)
             client.send(current, text, submission("thread:${current.id}", text).id)
             retry = null
             reply = ""
             restartWatch()
         }
+    }
+
+    private suspend fun applyRun(client: T3Chat, id: String) {
+        val change = nextRun ?: return
+        client.configure(id, change)
+        if (thread?.id != id) return
+        threadRun = change
+        reportedModel = change.model
+        if (nextRun == change) nextRun = null
     }
 
     /** Reuses the request id after a failed send so T3 can de-duplicate a retry of the same message. */

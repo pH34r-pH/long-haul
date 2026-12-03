@@ -18,8 +18,13 @@ T3's messages and activity and submits prompts as T3 tool calls.
    you only repeat this after revoking the phone in T3.
 4. **Work** is an inbox of your T3 threads: needs you, running, recent. Start new
    work from the workflow chips (research a paper, iterate on an idea, spec to
-   issues, implement an issue) or the "Ask the fleet" box. Choose the project and
-   the provider/model for new threads in the form or in Settings.
+   issues, implement an issue) or the "Ask the fleet" box. The model and effort
+   level are chosen under the message box, for new work and for replies; a change
+   in an open thread applies when you send. Choose the project at the top of Work.
+5. Messages render as Markdown, including tables, task lists and code. Mermaid
+   diagrams are drawn on the phone by the bundled Mermaid script, in a web view
+   with no network access; tap one to see it full screen and zoom. Remote images
+   are not fetched, and only web and mail links open.
 
 New threads are launched with T3's `full-access` runtime mode, so the agent acts
 without asking you to approve each step. Review the results and any pull requests

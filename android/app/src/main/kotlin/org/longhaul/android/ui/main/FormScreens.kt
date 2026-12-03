@@ -34,9 +34,9 @@ internal fun WorkflowScreen(work: WorkViewModel) {
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             for (field in workflow.fields) FormField(field, work.formValues[field.key].orEmpty()) { work.formValues[field.key] = it }
             Picker("Project", work.project?.title, work.projects, { it.title }, work::chooseProject)
-            Picker("Run with", work.model?.name, work.models, { it.name }, work::chooseModel)
         }
         Column(Modifier.padding(16.dp), verticalArrangement = Gap) {
+            RunControls(work.models, work.newRun, !work.sending, work::chooseNewRun)
             work.error?.let { ErrorLine(it) }
             Button(onClick = work::submitWorkflow, enabled = !work.sending, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                 Text(if (work.sending) "Starting…" else workflow.action)
@@ -67,7 +67,6 @@ internal fun SettingsScreen(work: WorkViewModel) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SectionLabel("New work")
             Picker("Project", work.project?.title, work.projects, { it.title }, work::chooseProject)
-            Picker("Run with", work.model?.name, work.models, { it.name }, work::chooseModel)
             Text("New threads run with full access, so the agent acts without asking you to approve each step. " +
                 "Review the results and pull requests it opens.", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)

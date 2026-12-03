@@ -53,7 +53,9 @@ internal fun InboxScreen(work: WorkViewModel) {
         }
         work.error?.let { Box(Modifier.padding(horizontal = 16.dp)) { ErrorLine(it) } }
         WorkflowChips(enabled = !work.sending, start = work::startWorkflow)
-        Composer(work.prompt, { work.prompt = it }, "Ask the fleet…", work.sending, work::ask)
+        Composer(work.prompt, { work.prompt = it }, "Ask the fleet…", work.sending, work::ask) {
+            RunControls(work.models, work.newRun, !work.sending, work::chooseNewRun)
+        }
     }
 }
 

@@ -46,7 +46,7 @@ class T3McpTest {
         try {
             val endpoint = t3Endpoint("http://127.0.0.1:${server.address.port}/mcp", allowLoopback = true)
             val thread = T3Chat(T3Mcp(endpoint, "fixture-token")).launch(
-                Project("p1", "Project"), Model("provider", "Fleet", "m1", "Model"), "A title", "A prompt", "request-1",
+                Project("p1", "Project"), Selection("provider", "m1", mapOf("effort" to "high")), "A title", "A prompt", "request-1",
             )
             assertEquals("thread-1", thread.id)
             val snapshot = synchronized(requests) { requests.toList() }
@@ -61,7 +61,9 @@ class T3McpTest {
             assertEquals("request-1", args.getString("clientRequestId"))
             assertEquals("full-access", args.getString("runtimeMode"))
             assertEquals("A title", args.getString("title"))
-            assertEquals("provider", args.getJSONObject("modelSelection").getString("instanceId"))
+            val run = args.getJSONObject("modelSelection")
+            assertEquals("provider", run.getString("instanceId"))
+            assertEquals("high", run.getJSONArray("options").getJSONObject(0).getString("value"))
         } finally {
             server.stop(0)
         }
