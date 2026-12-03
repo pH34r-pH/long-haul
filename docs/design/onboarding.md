@@ -89,3 +89,20 @@ What this does not protect against: any other program on one of the owner's own 
 
 - **Dependencies:** the wheel's own dependencies come from PyPI at install time. Pinning them with hashes, as the Kestrel qualification does with `requirements.lock`, is the next hardening step.
 - **Where the wheel comes from:** it is built from the Fleet host's source checkout. Serving a signed wheel from the Azure `releases` container would remove the need for a checkout and `uv` on that host.
+
+## Fleet models in T3 Code
+
+`python -m long_haul.bridge.t3_provider register` offers one local GGUF model to the T3 Code on the
+same machine as the provider **Long Haul Fleet**, and `serve` keeps it running:
+
+- `llama-server` listens on loopback only, requires a random key kept in the state folder, and frees
+  the GPU after 15 idle minutes.
+- The [Pi coding agent](https://github.com/earendil-works/pi) is the agent. T3 runs it with its own
+  config folder and does not load settings from the project being worked on.
+- A small Pi extension drops the regular expressions and length bounds from tool schemas, which
+  `llama-server` cannot compile. Tools still check their own arguments.
+- `register` keeps the rest of T3's settings and saves a copy of the previous file. `remove` takes
+  the provider out again.
+
+A thread on this provider has whatever access its T3 permission mode gives it, on that machine. Only
+a model on the machine running T3 is covered; models on other fleet devices are not yet connected.
