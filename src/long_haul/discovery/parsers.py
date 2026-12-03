@@ -16,7 +16,7 @@ def parse_nvidia_smi_csv(text: str, prefix: str = "GPU") -> list[Resource]:
         if len(bits) < 2 or not bits[0]:
             continue
         memory = bits[1].split()[0] if bits[1] else ""
-        driver = {"driver_version": bit for bit in bits[2:3] if bit}
+        driver = {"driver_version": bits[2]} if bits[2:] and bits[2] else {}
         if memory.isdigit():
             resources.append(Resource(id=f"{prefix}-{index}", kind=ResourceKind.GPU, model=bits[0], capacities=[Capacity(kind="memory", amount=float(memory), unit="MiB")], metadata={"discovery": "probe", **driver}))
         else:
@@ -24,9 +24,9 @@ def parse_nvidia_smi_csv(text: str, prefix: str = "GPU") -> list[Resource]:
     return resources
 def parse_lscpu(text: str) -> dict[str, object]:
     """Model name, logical processor count and top clock, each only if ``lscpu`` printed it."""
-    fields = dict(
-        (key.strip(), value.strip()) for key, _, value in (line.partition(":") for line in text.splitlines()) if value.strip()
-    )
+    fields = {
+        key.strip(): value.strip() for key, _, value in (line.partition(":") for line in text.splitlines()) if value.strip()
+    }
     observed: dict[str, object] = {}
     if model := fields.get("Model name"):
         observed["model"] = model
