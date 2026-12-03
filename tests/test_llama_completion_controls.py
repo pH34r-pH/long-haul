@@ -333,3 +333,32 @@ def test_each_device_control_changes_compatible_evidence_identity(tmp_path, fiel
     cutoff = datetime.now(UTC) - timedelta(minutes=1)
     assert len(store.query_compatible(req.profile, runtime, workload, cutoff)) == 1
     assert store.query_compatible(changed, runtime, workload, cutoff) == []
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='fixture shebang requires POSIX')
+def test_output_limit_never_reports_truncated_completion_as_success(tmp_path, monkeypatch):
+    binary = executable(tmp_path, "sys.stdout.write('abcdef'); sys.stdout.flush()\n")
+    monkeypatch.setattr(m, 'INFERENCE_OUTPUT_BYTES', 4)
+    result = m.LlamaCppAdapter(binary).execute(request(tmp_path))
+    assert result.success is False
+    assert result.error_class == FailureClass.RESOURCE
+    assert result.error_detail == 'llama.cpp output_limit'
+    assert result.output is None
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='fixture shebang requires POSIX')
+@pytest.mark.parametrize('status', ['cleanup_failed', 'io_error'])
+def test_bounded_infrastructure_failure_is_not_resource_exhaustion(tmp_path, monkeypatch, status):
+    from long_haul.bounded_process import BoundedResult
+
+    binary = executable(tmp_path, "print('unused')\n")
+    adapter = m.LlamaCppAdapter(binary)
+    assert adapter.identity().capabilities['identity_probe'] == 'ready'
+    real_bounded = m.run_bounded
+    def fail_inference(argv, **kwargs):
+        if '--version' in argv:
+            return real_bounded(argv, **kwargs)
+        return BoundedResult(status, b'', b'', None)
+    monkeypatch.setattr(m, 'run_bounded', fail_inference)
+    result = adapter.execute(request(tmp_path))
+    assert not result.success and result.error_class == FailureClass.SYSTEM

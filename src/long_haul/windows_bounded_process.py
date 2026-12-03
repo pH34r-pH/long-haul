@@ -1,0 +1,139 @@
+"""Windows Job Object launcher with a gate before the target may start."""
+from __future__ import annotations
+
+import ctypes
+import subprocess
+import sys
+import threading
+import time
+from ctypes import wintypes
+
+
+class _BasicLimits(ctypes.Structure):
+    _fields_ = [("ProcessUserTimeLimit", ctypes.c_longlong), ("JobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD)]
+
+
+class _IoCounters(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_ulonglong) for name in (
+        "ReadOperationCount", "WriteOperationCount", "OtherOperationCount", "ReadTransferCount",
+        "WriteTransferCount", "OtherTransferCount")]
+
+
+class _ExtendedLimits(ctypes.Structure):
+    _fields_ = [("BasicLimitInformation", _BasicLimits), ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
+def _create_job():
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.SetInformationJobObject.restype = wintypes.BOOL
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    limits = _ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        error = ctypes.get_last_error()
+        kernel.CloseHandle(job)
+        raise ctypes.WinError(error)
+    return kernel, job
+
+
+def _read_stream(stream, target, buffers, lock, exceeded, read_failed, limit):
+    try:
+        while chunk := stream.read1(4096):
+            with lock:
+                remaining = limit - sum(map(len, buffers))
+                target.extend(chunk[:max(0, remaining)])
+                if len(chunk) > remaining:
+                    exceeded.set()
+                    return
+    except (OSError, ValueError):
+        read_failed.set()
+    finally:
+        stream.close()
+
+
+def _await_result(process, threads, exceeded, read_failed, deadline):
+    while True:
+        if read_failed.is_set():
+            return "io_error"
+        if exceeded.is_set():
+            return "output_limit"
+        if process.poll() is not None and not any(thread.is_alive() for thread in threads):
+            if read_failed.is_set():
+                return "io_error"
+            return "output_limit" if exceeded.is_set() else "completed"
+        if time.monotonic() >= deadline:
+            return "timeout"
+        time.sleep(min(0.01, max(0, deadline - time.monotonic())))
+
+
+def _cleanup(kernel, job, process, threads, assigned):
+    closed = bool(kernel.CloseHandle(job))
+    if process is None:
+        return closed
+    deadline = time.monotonic() + 2
+    if process.poll() is None and (not closed or not assigned):
+        process.kill()
+    try:
+        process.wait(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        closed = False
+    for thread in threads:
+        thread.join(timeout=max(0, deadline - time.monotonic()))
+    if any(thread.is_alive() for thread in threads):
+        closed = False  # Readers close their own pipes when their read eventually returns.
+    if process.stdin is not None:
+        process.stdin.close()
+    return closed
+
+
+def run_windows(argv, *, env, timeout, max_output_bytes):
+    """Return status, byte streams and leader code; gate target until job assignment."""
+    kernel, job = _create_job()
+    process = None
+    assigned = False
+    buffers = [bytearray(), bytearray()]
+    lock = threading.Lock()
+    exceeded = threading.Event()
+    read_failed = threading.Event()
+    threads = []
+    status = "cleanup_failed"
+    deadline = time.monotonic() + timeout
+    # The only code before assignment waits on a one-byte parent-owned pipe.
+    launcher = ("import subprocess,sys; "
+                "gate=sys.stdin.buffer.read(1); "
+                "sys.exit(subprocess.call(sys.argv[1:],stdin=subprocess.DEVNULL) if gate==b'G' else 125)")
+    try:
+        process = subprocess.Popen([sys.executable, '-I', '-S', '-c', launcher, *argv], env=env,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if not kernel.AssignProcessToJobObject(job, wintypes.HANDLE(int(process._handle))):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        assigned = True
+
+        for index, stream in enumerate((process.stdout, process.stderr)):
+            thread = threading.Thread(target=_read_stream, args=(stream, buffers[index], buffers, lock, exceeded, read_failed, max_output_bytes), daemon=True)
+            thread.start()
+            threads.append(thread)
+        process.stdin.write(b'G')
+        process.stdin.close()
+        process.stdin = None
+        status = _await_result(process, threads, exceeded, read_failed, deadline)
+    finally:
+        if not _cleanup(kernel, job, process, threads, assigned):
+            status = "cleanup_failed"
+    return status, bytes(buffers[0]), bytes(buffers[1]), process.returncode
