@@ -19,9 +19,19 @@ internal data class VesselResource(val kind: String, val model: String?, val mem
     fun amount(): String? = memoryMiB?.let(::gib) ?: computeTops?.let { "${trim(it)} TOPS" }
 }
 
+/** The port the Fleet host listens on, in plain http. */
+private const val FLEET_PORT = 8787
+
+/** Typing https for the Fleet host's own port is an easy slip (T3's address is https), so read it as http. */
+private fun plainFleetPort(uri: URI): URI {
+    val slip = uri.scheme.equals("https", ignoreCase = true) && uri.port == FLEET_PORT &&
+        uri.host?.lowercase()?.endsWith(".ts.net") == true
+    return if (slip) URI("http" + uri.toString().substring("https".length)) else uri
+}
+
 /** Accepts an https address, plain http to a tailnet (ts.net) name since the tailnet encrypts it, or loopback when debugging. */
 internal fun fleetEndpoint(value: String, allowLoopback: Boolean = false): URI {
-    val uri = runCatching { URI(value.trim()) }.getOrNull()
+    val uri = runCatching { plainFleetPort(URI(value.trim())) }.getOrNull()
     val host = uri?.host?.lowercase()
     val trusted = host != null && (host.endsWith(".ts.net") || (allowLoopback && host == "127.0.0.1"))
     require(uri != null && host != null && uri.userInfo == null && uri.rawQuery == null && uri.rawFragment == null &&

@@ -47,8 +47,9 @@ internal class FleetViewModel(app: Application) : AndroidViewModel(app) {
     fun edit() { draft = url; editing = true; error = null }
 
     fun save() {
-        runCatching { fleetEndpoint(draft, BuildConfig.DEBUG) }.onFailure { error = it.message; return }
-        url = draft.trim().trimEnd('/')
+        val endpoint = runCatching { fleetEndpoint(draft, BuildConfig.DEBUG) }.getOrElse { error = it.message; return }
+        url = endpoint.resolve("/").toString().removeSuffix("/")
+        draft = url
         prefs.edit().putString("fleet-url", url).apply()
         editing = false; error = null; vessels = emptyList(); loaded = false
         setVisible(visible)

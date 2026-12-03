@@ -41,7 +41,8 @@ python -m long_haul.bridge.fleet --vessels <manifest dir> --releases <release di
   and any Vessel manifests, with online state and direct/relayed path from
   `tailscale status`. Unmeasured values stay unknown, never zero. Enter the
   address as `http://<host>.<tailnet>.ts.net:8787` (plain HTTP is allowed only
-  to `ts.net` names, since the tailnet encrypts it).
+  to `ts.net` names, since the tailnet encrypts it). `https` typed with port 8787 is
+  corrected to `http`.
 - **Updates (This phone tab):** `python android/scripts/publish_release.py <apk> --out <release dir>`
   writes a receipt (version, size, SHA-256, signer) read from the APK itself.
   The phone accepts an update only if the receipt's signer equals this install's

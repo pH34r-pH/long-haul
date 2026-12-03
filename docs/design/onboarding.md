@@ -61,6 +61,8 @@ Deploying from the app needs a second flag, `--allow-remote-deploy`, because it 
 - the `X-Long-Haul-Deploy` header and no `Origin` header, so a web page open on the owner's device cannot use that device's tailnet identity to start a run;
 - for a run, the hash of the current plan.
 
+A Fleet host that deploys must run from a source checkout, because it builds the release it sends from that source.
+
 The console and the app share one job queue, and app requests are recorded in `onboarding.jsonl` with the requesting device's tailnet name.
 
 What this does not protect against: any other program on one of the owner's own devices can send that header. Leave `--allow-remote-deploy` off if you do not trust everything running on every device signed in as you.
