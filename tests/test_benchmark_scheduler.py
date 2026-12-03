@@ -75,7 +75,7 @@ def _observation(profile, rate, *, error=None):
         profile=profile,
         plan_mode=ExecutionMode.LOCAL,
         resources=profile.participating_resources,
-        workload={"name": "exact-string"},
+        workload=Workload(name="exact-string", prompt_tokens=4, output_tokens=8, cold=False),
         provenance="measured",
         decode_tps=rate,
         error=error,
@@ -102,7 +102,7 @@ def test_scheduler_replay_ignores_failed_measurements_and_selects_fastest(tmp_pa
         ],
     )
 
-    result = run(str(vessel), str(matrix), str(benchmarks), workload="exact-string", current_runtimes=(RuntimeIdentity(runtime_id="llama.cpp", build_id="fixture"),), workload_spec=Workload(name="exact-string"), evidence_not_before=datetime(2000,1,1,tzinfo=UTC))
+    result = run(str(vessel), str(matrix), str(benchmarks), workload="exact-string", current_runtimes=(RuntimeIdentity(runtime_id="llama.cpp", build_id="fixture"),), workload_spec=Workload(name="exact-string", prompt_tokens=4, output_tokens=8, cold=False), evidence_not_before=datetime(2000,1,1,tzinfo=UTC))
 
     assert result["selected"]["plan"]["inference_profile_id"] == "gpu"
     gpu_candidate = next(
@@ -134,7 +134,7 @@ def test_prefill_replay_ranks_prompt_measurements_and_rejects_other_runtime(tmp_
     cpu = _profile("cpu", "ANC-C0")
     gpu = _profile("gpu", "ANC-G0")
     matrix = _write_matrix(tmp_path, [cpu, gpu])
-    workload = Workload(name="pp512", prompt_tokens=512)
+    workload = Workload(name="pp512", prompt_tokens=512, output_tokens=0, cold=False)
     observations = []
     for profile, rate in [(cpu, 100), (gpu, 200)]:
         observation = _observation(profile, rate)
@@ -149,3 +149,17 @@ def test_prefill_replay_ranks_prompt_measurements_and_rejects_other_runtime(tmp_
     assert result["candidates"][0]["evidence_id"] in result["candidates"][0]["explanation"]
     changed = run(str(vessel), str(matrix), str(benchmarks), workload="pp512", current_runtimes=(RuntimeIdentity(runtime_id="llama.cpp", build_id="different-binary"),), workload_spec=workload, evidence_not_before=datetime(2000, 1, 1, tzinfo=UTC))
     assert changed["selected"] is None
+
+def test_uncontrolled_cache_replays_throughput_but_cannot_answer_cold_or_warm_request(tmp_path):
+    profile = _profile("gpu", "ANC-G0")
+    observation = _observation(profile, 40)
+    observation.workload.cold = None
+    vessel = _write_vessel(tmp_path)
+    matrix = _write_matrix(tmp_path, [profile])
+    benchmarks = _write_benchmarks(tmp_path, [observation])
+    for cold in (None, False, True):
+        requested = observation.workload.model_copy(update={"cold": cold})
+        result = run(str(vessel), str(matrix), str(benchmarks), workload_spec=requested,
+                     current_runtimes=(observation.runtime,), evidence_not_before=datetime(2000, 1, 1, tzinfo=UTC))
+        assert result["requested_cold"] is cold
+        assert result["candidates"][0]["evidence_id"] == (observation.id if cold is None else None)

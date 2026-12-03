@@ -180,10 +180,15 @@ class Scheduler:
         value = benchmark.prefill_tps if prompt_only else benchmark.decode_tps
         return float("inf") if value is None else value
 
-    @staticmethod
-    def _compatible_observation(benchmark: BenchmarkObservation, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile, runtime: RuntimeIdentity) -> bool:
+    # Live selection needs a known cache condition. The offline matrix reader
+    # may describe observed throughput within an uncontrolled-cache cohort.
+    _historical_replay = False
+
+    @classmethod
+    def _compatible_observation(cls, benchmark: BenchmarkObservation, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile, runtime: RuntimeIdentity) -> bool:
         return (benchmark.profile.identity == profile.identity and benchmark.plan_mode is plan.mode
-                and benchmark.resources == plan.resources and benchmark.workload == mission.workload
+                and benchmark.resources == plan.resources
+                and benchmark.matches_workload(mission.workload, historical_replay=cls._historical_replay)
                 and benchmark.runtime == runtime and benchmark.error is None
                 and benchmark.provenance == "measured")
 

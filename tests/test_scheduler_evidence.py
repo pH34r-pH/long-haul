@@ -1,3 +1,5 @@
+import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -238,3 +240,60 @@ def test_nested_options_object_order_is_irrelevant_but_array_order_matters(tmp_p
     assert not result.eligible
     assert result.evidence is None
     assert store.query_compatible(reversed_array, runtime, mission.workload, mission.evidence_not_before) == []
+
+
+@pytest.mark.parametrize("missing", ["cold", "prompt_tokens", "output_tokens"])
+@pytest.mark.parametrize("schema_version", [1, 2])
+def test_unobserved_workload_stays_in_history_but_cannot_rank(tmp_path, missing, schema_version):
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    record = observation.model_dump(mode="json")
+    record["schema_version"] = schema_version
+    if schema_version == 1:
+        del record["workload"][missing]
+    else:
+        record["workload"][missing] = None
+    store = BenchmarkStore(tmp_path / "benchmarks.jsonl")
+    store.path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    historical, = store.query()
+    assert historical.id == observation.id
+    assert getattr(historical.workload, missing) is None
+    scheduler = Scheduler([vessel], benchmarks=[historical], validations=[validation], current_runtimes=[runtime])
+    plan = next(plan for plan in scheduler.generate([profile]) if plan.mode is ExecutionMode.LOCAL)
+    for requested in (mission.workload, historical.workload):
+        assert store.query_compatible(profile, runtime, requested, mission.evidence_not_before) == []
+        context = replace(mission, workload=requested)
+        assert scheduler.evaluate(context, plan, profile).evidence is None
+
+
+def test_fully_specified_v1_history_keeps_serialized_identity_and_explicit_zero(tmp_path):
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    observation.schema_version = 1
+    observation.workload.output_tokens = 0
+    observation.workload.cold = False
+    record = observation.model_dump(mode="json")
+    assert record["schema_version"] == 1 and "combined_tps" not in record
+    original = json.dumps(record, separators=(",", ":"))
+    store = BenchmarkStore(tmp_path / "benchmarks.jsonl")
+    store.path.write_text(original + "\n", encoding="utf-8")
+    historical, = store.query()
+    assert store.query_compatible(profile, runtime, observation.workload, mission.evidence_not_before) == []
+    scheduler = Scheduler([vessel], benchmarks=[historical], validations=[validation], current_runtimes=[runtime])
+    plan = next(plan for plan in scheduler.generate([profile]) if plan.mode is ExecutionMode.LOCAL)
+    assert scheduler.evaluate(replace(mission, workload=historical.workload), plan, profile).evidence is None
+    assert historical.model_dump_json() == original
+    del record["schema_version"]
+    unversioned = BenchmarkObservation.model_validate_json(json.dumps(record))
+    assert unversioned == historical
+
+
+def test_legacy_zero_length_workload_cannot_supply_throughput(tmp_path):
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    observation.workload = Workload(name="w", prompt_tokens=0, output_tokens=0, cold=True)
+    store = BenchmarkStore(tmp_path / "zero.jsonl")
+    store.append(observation)
+    assert store.query() == [observation]
+    context = replace(mission, workload=observation.workload)
+    assert store.query_compatible(profile, runtime, context.workload, context.evidence_not_before) == []
+    scheduler = Scheduler([vessel], benchmarks=[observation], validations=[validation], current_runtimes=[runtime])
+    plan = next(plan for plan in scheduler.generate([profile]) if plan.mode is ExecutionMode.LOCAL)
+    assert scheduler.evaluate(context, plan, profile).evidence is None

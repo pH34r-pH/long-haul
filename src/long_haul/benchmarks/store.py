@@ -5,14 +5,29 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, model_serializer, model_validator
 
 from ..models import ExecutionMode, InferenceProfile
-from ..runtime import RuntimeIdentity
+from ..runtime import RuntimeIdentity, Timing
 
 Provenance = Literal["measured", "imported", "simulated", "estimated"]
+
+
 class Workload(BaseModel):
-    name: str; prompt_tokens: int = 0; output_tokens: int = 0; cold: bool = False
+    name: str
+    prompt_tokens: int | None = Field(default=None, strict=True, ge=0)
+    output_tokens: int | None = Field(default=None, strict=True, ge=0)
+    cold: bool | None = Field(default=None, strict=True)
+
+    @classmethod
+    def from_timing(cls, name: str, timing: Timing) -> Workload:
+        return cls(
+            name=name,
+            prompt_tokens=timing.prompt_tokens,
+            output_tokens=timing.generated_tokens,
+        )
+
+
 class BenchmarkObservation(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4())); timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
     profile: InferenceProfile; plan_mode: ExecutionMode; resources: list[str]; workload: Workload
@@ -20,8 +35,37 @@ class BenchmarkObservation(BaseModel):
     prefill_tps: float | None = None; decode_tps: float | None = None
     residency_mib: dict[str, float] = Field(default_factory=dict); utilization: dict[str, float] = Field(default_factory=dict)
     network: dict[str, float | str] = Field(default_factory=dict); power_watts: float | None = None
-    error: str | None = None; schema_version: int = 1
+    error: str | None = None
+    schema_version: Literal[1, 2] = 2
     runtime: RuntimeIdentity | None = None  # unbound historical records remain readable
+    combined_tps: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    def matches_workload(self, requested: Workload | None, *, historical_replay: bool = False) -> bool:
+        # v1 producers wrote cache flags even when the source had no cache
+        # measurement. Preserve those labels for descriptive replay only.
+        if self.schema_version == 1 and not historical_replay:
+            return False
+        measured = self.workload
+        if measured.prompt_tokens is None or measured.output_tokens is None:
+            return False
+        if measured.cold is None and not historical_replay:
+            return False
+        return measured.prompt_tokens + measured.output_tokens > 0 and measured == requested
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_unversioned_history(cls, data, info: ValidationInfo):
+        if info.mode == "json" and isinstance(data, dict) and "schema_version" not in data:
+            return {**data, "schema_version": 1}
+        return data
+
+    @model_serializer(mode="wrap")
+    def serialize_observation(self, handler):
+        record = handler(self)
+        # Preserve the serialized evidence digest for fully specified v1 history.
+        if self.schema_version == 1 and self.combined_tps is None:
+            record.pop("combined_tps", None)
+        return record
 
 class BenchmarkStore:
     """Append-only JSONL history.  Records are UTF-8 with LF terminators whatever the platform or locale.
@@ -60,7 +104,7 @@ class BenchmarkStore:
     def query_compatible(self, profile: InferenceProfile, runtime: RuntimeIdentity, workload: Workload, not_before: datetime, mode: ExecutionMode | None = None) -> list[BenchmarkObservation]:
         """Retrieve bound successful measurements; repetition policy is a consumer gate."""
         return [x for x in self.query(mode=mode) if
-                x.profile.identity == profile.identity and x.runtime == runtime and x.workload == workload
+                x.profile.identity == profile.identity and x.runtime == runtime and x.matches_workload(workload)
                 and x.resources == profile.participating_resources
                 and x.provenance == "measured" and x.error is None
                 and evidence_is_fresh(x.timestamp, not_before)]

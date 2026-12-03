@@ -19,6 +19,12 @@ from .runtime import (
 from .scheduler import CandidateResult, MissionRequirements, Scheduler
 
 
+class _MatrixReplayScheduler(Scheduler):
+    """Describe throughput as recorded when the requested cache state is unspecified."""
+
+    _historical_replay = True
+
+
 def _load_observations(path: str | Path, workload: str | None) -> list[BenchmarkObservation]:
     values = [
         BenchmarkObservation.model_validate_json(line)
@@ -190,7 +196,7 @@ def run(
         raise ValueError("unsupported benchmark matrix report")
     profiles, validations = _profiles_and_validations(matrix)
     observations = _load_observations(benchmark_path, workload)
-    scheduler = Scheduler([vessel], benchmarks=observations, validations=validations, current_runtimes=current_runtimes)
+    scheduler = _MatrixReplayScheduler([vessel], benchmarks=observations, validations=validations, current_runtimes=current_runtimes)
     mission = MissionRequirements(
         id=f"benchmark-replay:{workload or 'all'}",
         allow_modes={ExecutionMode.LOCAL},
@@ -203,6 +209,7 @@ def run(
         "schema": "long-haul-benchmark-scheduler-replay/v1",
         "vessel": vessel.id,
         "workload": workload,
+        "requested_cold": workload_spec.cold if workload_spec is not None else None,
         "observation_count": len(observations),
         "validation_count": len(validations),
         "candidates": [_candidate_record(candidate) for candidate in ranked],
