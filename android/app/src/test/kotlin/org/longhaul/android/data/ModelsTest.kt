@@ -25,6 +25,14 @@ class ModelsTest {
         assertNull(plain.effort)
     }
 
+    @Test fun aThinkingSwitchCountsAsEffort() {
+        val local = parseModels(JSONObject("""{"providers":[{"providerInstanceId":"fleet","driverKind":"pi","models":[
+            {"id":"small","options":[{"id":"thinking","values":["off","high"],"default":"off"}]}]}]}""")).single()
+        assertEquals(mapOf("thinking" to "high"), select(local, null, "high").options)
+        assertEquals("Thinking off", local.effort?.summary("off"))
+        assertEquals("Extra high", big.effort?.summary("xhigh"))
+    }
+
     @Test fun changingEffortKeepsTheThreadsOtherOptions() {
         val current = Selection("claude", "big", mapOf("effort" to "low", "ultracode" to true))
         assertEquals(mapOf("effort" to "high", "ultracode" to true), select(big, current, "high").options)

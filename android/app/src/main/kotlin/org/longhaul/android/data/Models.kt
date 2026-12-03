@@ -13,7 +13,7 @@ internal data class Model(
 /** What a thread runs with, in T3's terms. Option values are strings or booleans. */
 internal data class Selection(val providerId: String, val model: String, val options: Map<String, Any> = emptyMap())
 
-private val effortOptions = setOf("effort", "reasoningEffort", "thought_level")
+private val effortOptions = setOf("effort", "reasoningEffort", "thought_level", "thinking")
 
 internal fun Model.matches(selection: Selection?) = selection != null && selection.providerId == providerId && selection.model == id
 
@@ -34,6 +34,10 @@ internal fun select(model: Model, current: Selection?, effort: String?): Selecti
 
 internal fun effortLabel(value: String): String =
     if (value == "xhigh") "Extra high" else value.replaceFirstChar(Char::uppercaseChar)
+
+/** What the closed control says. A bare "Off" would not say what is off. */
+internal fun Effort.summary(value: String): String =
+    if (optionId == "thinking") "Thinking ${effortLabel(value).lowercase()}" else effortLabel(value)
 
 internal fun Selection.toJson(): JSONObject {
     val result = json("instanceId" to providerId, "model" to model)

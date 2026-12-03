@@ -169,8 +169,7 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
         models = client.models()
         api = client
         project = projects.firstOrNull { it.id == prefs.getString("project", null) } ?: projects.firstOrNull()
-        model = models.firstOrNull { "${it.providerId}/${it.id}" == prefs.getString("model", null) }
-            ?: models.firstOrNull { it.provider.contains("Long Haul", ignoreCase = true) } ?: models.firstOrNull()
+        model = models.firstOrNull { "${it.providerId}/${it.id}" == prefs.getString("model", null) } ?: models.firstOrNull()
         connection = Connection.Connected
         route = Route.Inbox
         restartWatch()

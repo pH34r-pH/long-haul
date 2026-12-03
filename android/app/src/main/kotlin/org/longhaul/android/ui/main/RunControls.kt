@@ -25,6 +25,7 @@ import org.longhaul.android.data.effortLabel
 import org.longhaul.android.data.effortOf
 import org.longhaul.android.data.matches
 import org.longhaul.android.data.select
+import org.longhaul.android.data.summary
 import org.longhaul.android.ui.theme.LhIcons
 
 /** The model and effort choices that sit with a message being written. */
@@ -54,7 +55,7 @@ private fun ModelMenu(models: List<Model>, run: Selection?, enabled: Boolean, ch
 @Composable
 private fun EffortMenu(model: Model, run: Selection?, enabled: Boolean, choose: (Selection) -> Unit) {
     val current = effortOf(run, model)
-    Menu(current?.let(::effortLabel) ?: "Effort", "Effort", enabled) { close ->
+    Menu(current?.let { model.effort?.summary(it) } ?: "Effort", "Effort", enabled) { close ->
         for (value in model.effort?.values.orEmpty()) {
             Choice(effortLabel(value), value == current) { close(); choose(select(model, run, value)) }
         }
