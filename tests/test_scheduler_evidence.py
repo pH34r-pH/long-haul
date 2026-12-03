@@ -297,3 +297,59 @@ def test_legacy_zero_length_workload_cannot_supply_throughput(tmp_path):
     scheduler = Scheduler([vessel], benchmarks=[observation], validations=[validation], current_runtimes=[runtime])
     plan = next(plan for plan in scheduler.generate([profile]) if plan.mode is ExecutionMode.LOCAL)
     assert scheduler.evaluate(context, plan, profile).evidence is None
+
+
+def test_unverified_placement_stays_diagnostic_after_later_profile_validation(tmp_path):
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    unknown = observation.model_copy(update={'id': 'unknown-placement', 'schema_version': 3,
+                                              'placement_evidence': 'unverified'})
+    independently_observed = observation.model_copy(update={'id': 'observed', 'decode_tps': 10})
+    store = BenchmarkStore(tmp_path / 'history.jsonl')
+    store.append(unknown)
+    store.append(independently_observed)
+    assert len(store.query('p')) == 2
+    assert [row.id for row in store.query_compatible(profile, runtime, mission.workload, mission.evidence_not_before)] == ['observed']
+    scheduler = Scheduler([vessel], benchmarks=store.query('p'), validations=[validation], current_runtimes=[runtime])
+    plan = scheduler.generate([profile])[0]
+    candidate = scheduler.evaluate(mission, plan, profile, include_evidence_assessment=True)
+    assert candidate.eligible and candidate.evidence.id == 'observed'
+    assert {row['observation_id']: row['reason'] for row in candidate.evidence_assessment} == {
+        'observed': 'comparable', 'unknown-placement': 'placement-unverified'}
+    assert 'placement_evidence' not in observation.model_dump(mode='json')
+
+
+def test_unverified_placement_alone_never_supplies_performance_evidence(tmp_path):
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    unknown = observation.model_copy(update={'schema_version': 3, 'placement_evidence': 'unverified'})
+    store = BenchmarkStore(tmp_path / 'history.jsonl')
+    store.append(unknown)
+    assert store.query('p')[0].placement_evidence == 'unverified'
+    assert store.query_compatible(profile, runtime, mission.workload, mission.evidence_not_before) == []
+    candidate = Scheduler([vessel], benchmarks=store.query('p'), validations=[validation],
+                          current_runtimes=[runtime]).select(mission, [profile])
+    assert candidate.evidence is None
+
+
+def test_placement_marker_cannot_be_serialized_as_legacy_record():
+    from pydantic import ValidationError
+    observation = fixture()[4]
+    with pytest.raises(ValidationError, match='schema version 3'):
+        BenchmarkObservation.model_validate(observation.model_dump() | {'placement_evidence': 'unverified'})
+
+
+def test_invalid_legacy_placement_marker_cannot_be_appended(tmp_path):
+    observation = fixture()[4].model_copy(update={'placement_evidence': 'unverified'})
+    with pytest.raises(ValueError, match='schema version 3'):
+        BenchmarkStore(tmp_path / 'records.jsonl').append(observation)
+
+
+@pytest.mark.parametrize('placement', [None, 'absent'])
+def test_v3_without_explicit_placement_marker_fails_closed(placement):
+    from pydantic import ValidationError
+    row = fixture()[4].model_dump() | {'schema_version': 3}
+    if placement == 'absent':
+        row.pop('placement_evidence', None)
+    else:
+        row['placement_evidence'] = None
+    with pytest.raises(ValidationError, match='requires unverified placement'):
+        BenchmarkObservation.model_validate(row)

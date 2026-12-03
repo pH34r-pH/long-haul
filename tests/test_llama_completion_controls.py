@@ -362,3 +362,20 @@ def test_bounded_infrastructure_failure_is_not_resource_exhaustion(tmp_path, mon
     monkeypatch.setattr(m, 'run_bounded', fail_inference)
     result = adapter.execute(request(tmp_path))
     assert not result.success and result.error_class == FailureClass.SYSTEM
+
+
+def test_runtime_default_resident_explicitly_disables_gpu_offload(tmp_path):
+    req = request(tmp_path)
+    req.prompt_mode = 'runtime-default'
+    req.context_tokens = None
+    argv = m.LlamaCppAdapter(tmp_path / 'fixture')._command(req)
+    assert argv[argv.index('-ngl') + 1] == '0'
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='fixture shebang requires POSIX')
+def test_resident_placement_policy_changes_runtime_fingerprint(tmp_path):
+    identity = m.LlamaCppAdapter(executable(tmp_path, "print('fixture')\n")).identity()
+    historical = identity.model_copy(deep=True)
+    del historical.capabilities['placement_policy']
+    assert identity.build_id == historical.build_id
+    assert identity.fingerprint != historical.fingerprint

@@ -190,7 +190,7 @@ class Scheduler:
                 and benchmark.resources == plan.resources
                 and benchmark.matches_workload(mission.workload, historical_replay=cls._historical_replay)
                 and benchmark.runtime == runtime and benchmark.error is None
-                and benchmark.provenance == "measured")
+                and benchmark.provenance == "measured" and benchmark.placement_evidence is None)
 
     @staticmethod
     def _valid_metrics(benchmark: BenchmarkObservation) -> bool:
@@ -215,6 +215,8 @@ class Scheduler:
                 reason = "failed-observation"
             elif observation.provenance != "measured":
                 reason = "unmeasured-provenance"
+            elif observation.placement_evidence == "unverified":
+                reason = "placement-unverified"
             elif not self._compatible_observation(observation, mission, plan, profile, runtime):
                 reason = "identity-or-workload-mismatch"
             elif not evidence_is_fresh(observation.timestamp, mission.evidence_not_before):

@@ -36,9 +36,18 @@ class BenchmarkObservation(BaseModel):
     residency_mib: dict[str, float] = Field(default_factory=dict); utilization: dict[str, float] = Field(default_factory=dict)
     network: dict[str, float | str] = Field(default_factory=dict); power_watts: float | None = None
     error: str | None = None
-    schema_version: Literal[1, 2] = 2
+    schema_version: Literal[1, 2, 3] = 2
+    placement_evidence: Literal["unverified"] | None = None
     runtime: RuntimeIdentity | None = None  # unbound historical records remain readable
     combined_tps: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_placement_evidence(self) -> BenchmarkObservation:
+        if self.placement_evidence is not None and self.schema_version < 3:
+            raise ValueError("placement evidence requires benchmark schema version 3")
+        if self.schema_version == 3 and self.placement_evidence != "unverified":
+            raise ValueError("benchmark schema version 3 requires unverified placement evidence")
+        return self
 
     def matches_workload(self, requested: Workload | None, *, historical_replay: bool = False) -> bool:
         # v1 producers wrote cache flags even when the source had no cache
@@ -65,6 +74,8 @@ class BenchmarkObservation(BaseModel):
         # Preserve the serialized evidence digest for fully specified v1 history.
         if self.schema_version == 1 and self.combined_tps is None:
             record.pop("combined_tps", None)
+        if self.schema_version < 3:
+            record.pop("placement_evidence", None)
         return record
 
 class BenchmarkStore:
@@ -79,6 +90,7 @@ class BenchmarkStore:
         self.legacy_encoding = legacy_encoding
 
     def append(self, observation: BenchmarkObservation) -> BenchmarkObservation:
+        observation.validate_placement_evidence()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8", newline="\n") as f: f.write(observation.model_dump_json() + "\n")
         return observation
@@ -106,7 +118,7 @@ class BenchmarkStore:
         return [x for x in self.query(mode=mode) if
                 x.profile.identity == profile.identity and x.runtime == runtime and x.matches_workload(workload)
                 and x.resources == profile.participating_resources
-                and x.provenance == "measured" and x.error is None
+                and x.provenance == "measured" and x.error is None and x.placement_evidence is None
                 and evidence_is_fresh(x.timestamp, not_before)]
 
 
