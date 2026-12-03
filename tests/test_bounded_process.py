@@ -187,9 +187,12 @@ def test_launch_status_channel_rejects_missing_and_error_status():
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows Job Object fixture')
 def test_windows_distinguishes_failed_target_launch_from_exit_125(tmp_path):
+    from long_haul.adapters.llama_cpp import _version_probe
+
     env = fixture_environment()
     missing = run_bounded([str(tmp_path / 'missing.exe')], env=env, timeout=4, max_output_bytes=128)
     assert missing.status == 'missing'
+    assert _version_probe(tmp_path / 'missing.exe', 4) == ('missing', None)
     child = run_bounded([sys.executable, '-c', 'import sys; sys.exit(125)'],
                         env=env, timeout=4, max_output_bytes=128)
     assert child.status == 'completed'
