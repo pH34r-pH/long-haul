@@ -12,9 +12,10 @@ import json
 import platform
 import secrets
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +39,7 @@ from .identity import (
     TailscaleCli,
     self_login,
 )
+from .ratings import annotate
 from .releases import ReleaseStore
 from .remote_deploy import RemoteDeploy
 from .remotes import RemoteInventory
@@ -177,11 +179,24 @@ class FleetService:
     claim_key: bytes = b""
     remotes: Any = None
     _host: tuple[float, Vessel | None] | None = None
+    _probing: threading.Lock = field(default_factory=threading.Lock)
+
+    def _read_host(self, status: Mapping[str, Any] | None) -> None:
+        self._host = (time.monotonic(), self.discover(status))
+
+    def _refresh_host(self, status: Mapping[str, Any] | None) -> None:
+        try:
+            self._read_host(status)
+        finally:
+            self._probing.release()
 
     def host(self, status: Mapping[str, Any] | None) -> Vessel | None:
-        """Hardware changes rarely and probing takes seconds, so a reading is reused for a minute."""
-        if self._host is None or time.monotonic() - self._host[0] >= HOST_TTL_S:
-            self._host = (time.monotonic(), self.discover(status))
+        """Hardware changes rarely and probing takes seconds: only the first caller waits for it. Later
+        callers get the last reading at once, and one older than a minute is replaced in the background."""
+        if self._host is None:
+            self._read_host(status)
+        elif time.monotonic() - self._host[0] >= HOST_TTL_S and self._probing.acquire(blocking=False):
+            threading.Thread(target=self._refresh_host, args=(status,), name="host-probe", daemon=True).start()
         return self._host[1]
 
     def __post_init__(self) -> None:
@@ -203,7 +218,7 @@ class FleetService:
                 known[vessel["id"]]["priorSessions"] = vessel["priorSessions"]
             else:
                 rows.append(enrolled_view(vessel, paths))
-        return {"schemaVersion": SCHEMA_VERSION, "generatedAt": datetime.now(UTC).isoformat(), "vessels": rows}
+        return {"schemaVersion": SCHEMA_VERSION, "generatedAt": datetime.now(UTC).isoformat(), "vessels": annotate(rows)}
 
 
 def _json_headers(handler: BaseHTTPRequestHandler, status: HTTPStatus, content_type: str, length: int) -> None:

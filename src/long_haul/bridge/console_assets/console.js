@@ -57,6 +57,10 @@ function summary(vessel) {
   lines.push(`NPU: ${npuLine(vessel, of("npu"))}`);
   const memory = of("memory").map(amount).find(Boolean);
   if (memory) lines.push(`RAM: ${memory}`);
+  const rating = vessel.rating;
+  if (!rating) return [...lines, "AI: Not rated"];
+  const rank = rating.ranked > 1 ? `#${rating.rank} of ${rating.ranked} · ` : "";
+  lines.push(`GEN: ${rating.generation}`, `AI: ${rank}${rating.compute}`, `LLM: ${rating.llm}`);
   return lines;
 }
 

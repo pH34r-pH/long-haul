@@ -1,8 +1,16 @@
 import json
+import threading
 
-from long_haul.bridge.fleet import clean_resources, npu_probe, resource_view
+from long_haul.bridge.fleet import (
+    HOST_TTL_S,
+    FleetService,
+    clean_resources,
+    npu_probe,
+    resource_view,
+)
 from long_haul.discovery.accelerators import linux_npus
 from long_haul.discovery.linux import GenericLinuxDiscovery
+from long_haul.models import Vessel
 
 LSCPU = "CPU(s):                6\nModel name:            Cortex-A78AE\nCPU max MHz:           1728.0000\n"
 LSBLK = json.dumps({"blockdevices": [
@@ -58,3 +66,24 @@ def test_a_phones_report_is_bounded_and_keeps_how_it_knows():
     assert npu["details"] == ["x" * 80, "b"] and "extra" not in npu
     assert clean_resources([{"kind": "npu", "basis": "measured"}])[0]["basis"] is None
     assert clean_resources(["npu"]) is None
+
+
+def test_a_stale_host_reading_is_served_while_a_new_one_is_made():
+    release, readings = threading.Event(), []
+
+    def discover(_status):
+        if readings:
+            release.wait(5)
+        readings.append(len(readings))
+        return Vessel(id=f"reading-{readings[-1]}", name="host", class_name="station")
+
+    service = FleetService(None, lambda: None, discover)
+    assert service.host(None).id == "reading-0"
+    service._host = (service._host[0] - HOST_TTL_S, service._host[1])
+
+    assert service.host(None).id == "reading-0"
+    release.set()
+    for thread in threading.enumerate():
+        if thread.name == "host-probe":
+            thread.join(5)
+    assert service.host(None).id == "reading-1"

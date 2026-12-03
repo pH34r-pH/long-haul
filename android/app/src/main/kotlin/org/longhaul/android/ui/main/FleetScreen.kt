@@ -28,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import org.longhaul.android.data.Rating
+import org.longhaul.android.data.SummaryLine
 import org.longhaul.android.data.Vessel
 import org.longhaul.android.data.VesselResource
 import org.longhaul.android.data.summary
@@ -99,11 +101,19 @@ private fun Summary(vessel: Vessel) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val lines = vessel.summary()
     if (lines.isEmpty()) Text("No hardware reported", style = MaterialTheme.typography.bodyMedium, color = muted)
-    for (line in lines) {
-        Row {
-            Text(line.label, style = MaterialTheme.typography.labelMedium, color = muted, modifier = Modifier.width(40.dp))
-            Text(line.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        }
+    for (line in lines) LabelledLine(line, muted)
+    if (lines.isEmpty()) return
+    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+    val rating = vessel.rating
+    if (rating == null) LabelledLine(SummaryLine("AI", "Not rated"), muted)
+    for (line in rating?.summary().orEmpty()) LabelledLine(line, MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun LabelledLine(line: SummaryLine, label: Color) {
+    Row {
+        Text(line.label, style = MaterialTheme.typography.labelMedium, color = label, modifier = Modifier.width(40.dp))
+        Text(line.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
     }
 }
 
@@ -114,6 +124,18 @@ internal fun ResourceList(vessel: Vessel) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         for (resource in vessel.resources) ResourceDetail(resource)
         Text(provenance(vessel.source), style = MaterialTheme.typography.bodySmall, color = muted)
+        vessel.rating?.let { RatingNotes(it) }
+    }
+}
+
+@Composable
+private fun RatingNotes(rating: Rating) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column {
+        Text("About the AI figures", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Text("Published peaks, not measured here. Rank is by total GPU FP32. LLM is memory speed, which largely sets " +
+            "reply speed, and the model size that should fit at 4-bit.", style = MaterialTheme.typography.bodySmall, color = muted)
+        for (note in rating.notes) Text(note, style = MaterialTheme.typography.bodySmall, color = muted)
     }
 }
 
