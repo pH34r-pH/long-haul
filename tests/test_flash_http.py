@@ -121,6 +121,8 @@ def test_malformed_and_oversized_payloads_are_rejected_at_http_boundary():
     assert request(app, "/v1/jobs/claim", options=RequestOptions(raw=b"[]"))[0] == 400
     oversized = b" " * (16 * 1024 + 1)
     assert request(app, "/v1/jobs/claim", options=RequestOptions(raw=oversized))[0] == 413
+    huge_length = RequestOptions(raw=b"{}", content_length="9" * 5000)
+    assert request(app, "/v1/jobs/claim", options=huge_length)[0] == 413
     delivery = claim(app)
     assert request(app, f"/v1/jobs/{delivery['job_id']}/renew", {"lease_id": 4})[0] == 400
     assert request(app, f"/v1/jobs/{delivery['job_id']}/complete", {
@@ -167,11 +169,12 @@ def test_http_lost_completion_response_retry_and_accepted_result_is_immutable():
     assert request(app, "/v1/jobs/claim", {}) == (200, {"status": "no_work"})
 
 
-def test_private_verifier_diagnostics_are_not_reflected_by_http():
+@pytest.mark.parametrize("error_type", [RuntimeError, ValueError])
+def test_private_verifier_diagnostics_are_not_reflected_by_http(error_type):
     diagnostic = "private storage path /secret/partition and token=hidden"
 
     def failing_verify(contract, result):
-        raise RuntimeError(diagnostic)
+        raise error_type(diagnostic)
 
     app, _, _ = build(verifier=failing_verify)
     delivery = claim(app)
