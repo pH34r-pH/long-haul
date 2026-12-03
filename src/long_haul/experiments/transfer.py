@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass
 
 from ..benchmarks import BenchmarkObservation, BenchmarkStore
+from ..models import Vessel
 
 
 def _canonical(observation: BenchmarkObservation) -> str:
@@ -38,7 +39,23 @@ class TransferView:
                 [BenchmarkObservation.model_validate_json(value) for value in self.calibration_json])
 
 
-def freeze_transfer_view(store: BenchmarkStore, *, target_resources: frozenset[str],
+def _ownership(vessels: tuple[Vessel, ...], target_vessel_id: str) -> dict[str, str]:
+    owners: dict[str, str] = {}
+    vessel_ids: set[str] = set()
+    for vessel in vessels:
+        if not vessel.id or vessel.id in vessel_ids:
+            raise ValueError("inventory vessel IDs must be unique and nonempty")
+        vessel_ids.add(vessel.id)
+        for resource in vessel.resources:
+            if not resource.id or resource.id in owners:
+                raise ValueError("inventory resource ownership must be unambiguous")
+            owners[resource.id] = vessel.id
+    if target_vessel_id not in vessel_ids or target_vessel_id not in owners.values():
+        raise ValueError("target vessel must exist and have resources")
+    return owners
+
+
+def freeze_transfer_view(store: BenchmarkStore, *, vessels: tuple[Vessel, ...], target_vessel_id: str,
                          source_ids: tuple[str, ...], calibration_ids: tuple[str, ...],
                          calibration_budget: int) -> TransferView:
     """Freeze approved IDs; the budget counts target observations, not execution time.
@@ -46,8 +63,7 @@ def freeze_transfer_view(store: BenchmarkStore, *, target_resources: frozenset[s
     The same ordered ID lists and budget must be used for every compared policy.
     Unselected store records, including target evaluation results, are not returned.
     """
-    if not target_resources or any(not item for item in target_resources):
-        raise ValueError("target resources must be nonempty")
+    owners = _ownership(vessels, target_vessel_id)
     if type(calibration_budget) is not int or calibration_budget < 0 or len(calibration_ids) > calibration_budget:
         raise ValueError("invalid or exceeded calibration budget")
     ids = source_ids + calibration_ids
@@ -59,12 +75,15 @@ def freeze_transfer_view(store: BenchmarkStore, *, target_resources: frozenset[s
         raise ValueError("store has duplicate IDs or selected observations are missing")
     for item in ids:
         _bound(by_id[item])
-    if any(target_resources.intersection(by_id[item].resources) for item in source_ids):
-        raise ValueError("source observations cannot involve target resources")
-    if any(set(by_id[item].resources) != target_resources for item in calibration_ids):
-        raise ValueError("calibration observations must match target resources exactly")
+    for item in ids:
+        if not set(by_id[item].resources) <= owners.keys():
+            raise ValueError("selected observation has unknown resource ownership")
+    if any(any(owners[resource] == target_vessel_id for resource in by_id[item].resources) for item in source_ids):
+        raise ValueError("source observations cannot involve the target vessel")
+    if any(any(owners[resource] != target_vessel_id for resource in by_id[item].resources) for item in calibration_ids):
+        raise ValueError("calibration observations must use only target vessel resources")
     source = tuple(_canonical(by_id[item]) for item in source_ids)
     calibration = tuple(_canonical(by_id[item]) for item in calibration_ids)
-    payload = json.dumps({"target_resources": sorted(target_resources), "budget": calibration_budget,
+    payload = json.dumps({"target_vessel_id": target_vessel_id, "resource_owners": owners, "budget": calibration_budget,
                           "source": source, "calibration": calibration}, sort_keys=True, separators=(",", ":"))
     return TransferView(source, calibration, "sha256:" + hashlib.sha256(payload.encode()).hexdigest())
