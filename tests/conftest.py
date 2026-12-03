@@ -39,3 +39,23 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             marker = item.get_closest_marker("posix_only")
             marker_reason = (marker.kwargs.get("reason") if marker else None) or "POSIX-only test"
             item.add_marker(pytest.mark.skip(reason=f"POSIX-only ({marker_reason}); run on Linux or WSL"))
+
+
+@pytest.fixture
+def llama_environment_cli(tmp_path):
+    """Observe the adapter's launch environment before any packaged Python wrapper runs."""
+    binary = tmp_path / "environment cli"
+    binary.write_text("""#!/bin/sh
+set -eu
+test -z "${LONG_HAUL_TEST_SECRET+x}${OMP_NUM_THREADS+x}${LLAMA_ARG_THREADS+x}${GGML_TEST+x}${LD_LIBRARY_PATH+x}"
+if [ "$1" = "--version" ]; then
+    test -z "${CUDA_VISIBLE_DEVICES+x}${CUDA_DEVICE_ORDER+x}"
+    printf '%s\\n' probe-clean
+else
+    test "${CUDA_VISIBLE_DEVICES-}" = '0,1'
+    test "${CUDA_DEVICE_ORDER-}" = 'PCI_BUS_ID'
+    printf '%s\\n' inference-clean
+fi
+""", encoding="utf-8")
+    binary.chmod(0o700)
+    return binary

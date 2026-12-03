@@ -246,20 +246,15 @@ def test_cpu_profile_cannot_request_gpu_offload_in_rendered_mode(tmp_path):
 
 @pytest.mark.skipif(os.name != 'posix', reason='fixture shebang requires POSIX')
 @pytest.mark.parametrize('mode', ['rendered', 'runtime-default'])
-def test_real_inference_environment_and_identity_are_explicit(tmp_path, monkeypatch, mode):
+def test_real_inference_environment_and_identity_are_explicit(tmp_path, monkeypatch, mode, llama_environment_cli):
     for key in ('LONG_HAUL_TEST_SECRET', 'OMP_NUM_THREADS', 'LLAMA_ARG_THREADS',
                 'GGML_TEST', 'CUDA_DEVICE_ORDER', 'LD_LIBRARY_PATH'):
         monkeypatch.setenv(key, 'synthetic-ambient-value')
-    binary = executable(tmp_path, "import json, os\nprint(json.dumps(dict(os.environ)))\n")
     req = request(tmp_path, options={'cuda_visible_devices': '0,1', 'cuda_device_order': 'PCI_BUS_ID'})
     req.prompt_mode = mode
-    result = m.LlamaCppAdapter(binary).execute(req)
+    result = m.LlamaCppAdapter(llama_environment_cli).execute(req)
     assert result.success
-    environment = json.loads(result.output)
-    assert environment['CUDA_VISIBLE_DEVICES'] == '0,1'
-    assert environment['CUDA_DEVICE_ORDER'] == 'PCI_BUS_ID'
-    assert not {'LONG_HAUL_TEST_SECRET', 'OMP_NUM_THREADS', 'LLAMA_ARG_THREADS',
-                'GGML_TEST', 'LD_LIBRARY_PATH'} & environment.keys()
+    assert result.output.strip() == 'inference-clean'
     assert result.runtime.capabilities['inference_environment'] == 'minimal-v1'
     old = result.runtime.model_copy(deep=True)
     del old.capabilities['inference_environment']
