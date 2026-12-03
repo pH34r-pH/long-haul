@@ -2,6 +2,11 @@ from .core import CandidateResult, MissionRequirements, Scheduler, SelectionPoli
 
 __all__ = ["CandidateResult", "MissionRequirements", "Scheduler", "SelectionPolicy"]
 
-from .exploration import ExplorationPolicy, select_with_exploration
+from .exploration import (
+    ExplorationPolicy,
+    ExplorationSelection,
+    replay_exploration,
+    select_with_exploration,
+)
 
-__all__ += ["ExplorationPolicy", "select_with_exploration"]
+__all__ += ["ExplorationPolicy", "ExplorationSelection", "replay_exploration", "select_with_exploration"]

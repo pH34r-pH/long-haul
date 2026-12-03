@@ -7,8 +7,12 @@ from test_scheduler_evidence import fixture
 from long_haul.events import EventStore
 from long_haul.models import ExecutionMode
 from long_haul.runtime import ValidationState
-from long_haul.scheduler import ExplorationPolicy, Scheduler, select_with_exploration
+from long_haul.scheduler import ExplorationPolicy, Scheduler
+from long_haul.scheduler import select_with_exploration as select_decision
 
+
+def select_with_exploration(*args, **kwargs):
+    return select_decision(*args, **kwargs).decision
 
 def setup():
     profile, runtime, validation, mission, observation, vessel = fixture()
@@ -105,3 +109,51 @@ def test_unsupported_is_never_explored(tmp_path):
                                      policy=ExplorationPolicy("c", 1, 1, 1), decision_id="x")
     assert not result["exploratory"] and result["selected_profile_id"] == "p"
     assert any(not c["eligible"] and c["profile"]["id"] == "unmeasured" for c in result["candidates"])
+
+
+def test_historical_replay_and_current_admission(tmp_path):
+    from long_haul.events import materialize
+    from long_haul.scheduler import replay_exploration
+
+    scheduler, mission, profiles = setup()
+    store = EventStore(tmp_path / "events")
+    policy = ExplorationPolicy("c", 1, 1, 1)
+    selected = select_decision(scheduler, mission, profiles, store=store, policy=policy, decision_id="one")
+    assert selected.candidate.eligible and selected.candidate.plan.plan_id == selected.decision["selected_plan_id"]
+    assert store.read_replay(strict=True).events[0].event_type == "decision"
+    materialize(store.read_replay(strict=True).events)
+    scheduler.validations.clear()
+    assert replay_exploration(store, "c", "one") == selected.decision
+    with pytest.raises(ValueError):
+        select_decision(scheduler, mission, profiles, store=store, policy=policy, decision_id="one")
+
+
+def test_unmeasured_baseline_does_not_spend_budget(tmp_path):
+    scheduler, mission, profiles = setup()
+    scheduler.benchmarks.clear()
+    store = EventStore(tmp_path / "events")
+    # A sole feasible unmeasured candidate is exploitation, not an override.
+    result = select_with_exploration(scheduler, mission, profiles[:1], store=store,
+                                     policy=ExplorationPolicy("c", 1, 1, 1), decision_id="one")
+    assert not result["exploratory"] and result["budget_before"] == 0
+
+
+def test_evidence_rejection_is_structured(tmp_path):
+    scheduler, mission, profiles = setup()
+    scheduler.benchmarks[0] = scheduler.benchmarks[0].model_copy(update={"error": "failed"})
+    result = select_with_exploration(scheduler, mission, profiles, store=EventStore(tmp_path / "events"),
+                                     policy=ExplorationPolicy("c", 1, 0, 1), decision_id="one")
+    candidate = next(c for c in result["candidates"] if c["profile"]["id"] == "p")
+    assert candidate["evidence_assessment"][0]["observation_id"] == "b"
+    assert candidate["evidence_assessment"][0]["reason"] == "failed-observation"
+    assert len(candidate["evidence_assessment"][0]["observation_sha256"]) == 64
+
+
+def test_naive_cutoff_keeps_evidence_uncertain(tmp_path):
+    from datetime import datetime
+
+    scheduler, mission, profiles = setup()
+    mission = replace(mission, evidence_not_before=datetime(2000, 1, 1))  # noqa: DTZ001 - test intentionally supplies naive input
+    result = select_with_exploration(scheduler, mission, profiles, store=EventStore(tmp_path / "events"),
+                                     policy=ExplorationPolicy("c", 1, 0, 1), decision_id="one")
+    assert all(candidate["evidence"] is None for candidate in result["candidates"])

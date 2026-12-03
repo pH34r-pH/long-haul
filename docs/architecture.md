@@ -179,7 +179,7 @@ Multi-vessel execution modes obey strict topology semantics (`#286`, `#292`): `L
 
 | Subsystem | Current State (2026-11-27) | Next Milestones |
 | --- | --- | --- |
-| **Scheduler** | Hardened (`#286`, `#292` closed): topology/link policy enforced across all modes and pairwise edges; single-pass `rank()`. | Add explicit bounded exploration alongside measured candidates (`#287`). |
+| **Scheduler** | Topology admission and opt-in bounded exploration with replayable EventStore decisions. | Physical campaign execution and evidence collection remain separate. |
 | **EventStore** | Hardened (`#288`, `#289` closed): streaming replay, torn-tail recovery, schema quarantine, write locking, `fsync`, and SHA-256 hash chaining with trusted `ChainCheckpoint` anchors. | Broader duplicate/idempotency audit (`#280`) and optional SQLite read index. |
 | **DecisionEngine** | Event-backed positions and objections, bounded authenticated reveal exceptions, and a trusted-host decision gate for selected crew plans; the generic dispatcher remains fail-closed. | Qualify durable identity, runtime attestation, and production crew orchestration (`#290`). |
 | **MCP Gateway** | Default-deny policy admission merged (`#307`). | Add positive Cedar authorization and durable audit trail (`#294`, `#16`). |
@@ -188,3 +188,16 @@ Multi-vessel execution modes obey strict topology semantics (`#286`, `#292`): `L
 The reference runner's selected-plan seam executes eligible no-crew plans explicitly. A host may supply an exact crew list in mission requirements; the scheduler carries it into generated plans and rechecks it at dispatch. A crew plan requires a matching decision over the exact plan and request, the live resolving mTLS session, current objection replay, and an admitted runtime profile. Dispatch reevaluates the plan against the current runtime identity and lease time, but relies on the host to provide current resource state. Crew IDs are requirements, not identity or authorization evidence. The crew path is fixture-tested and requires a trusted host to protect grants, sessions, adapters, and event writers. A recorded runtime identity is not executable attestation, and the complete decision request is disclosed to contributors and retained in the event log.
 
 The opt-in scheduler exploration API records each campaign decision in the existing hash-chained EventStore before returning it. The default `Scheduler.select` remains deterministic exploitation. `ExplorationPolicy` freezes campaign seed, epsilon and exploration budget; SHA-256 draws are indexed by committed campaign decision ordinal. Only already eligible plans without comparable evidence enter the lexically ordered exploration subset. An empty subset or exhausted budget falls back to ordinary ranking. A decision ID retry returns the stored decision, without another draw; a changed campaign policy or changed retry inputs is rejected. Compare-and-append serializes competing decisions. Records describe candidate profiles, evidence and uncertainty; selecting a plan neither runs it nor validates or promotes it. The caller must keep campaign IDs and the EventStore under trusted durable ownership; loss or rollback of that store invalidates budget continuity.
+
+To select a bounded exploration plan and dispatch it through the existing admission boundary:
+
+```python
+selection = select_with_exploration(scheduler, mission, profiles, store=events,
+                               policy=ExplorationPolicy("campaign-1", seed=7, epsilon=0.1, budget=5),
+                               decision_id="attempt-1")
+profile = next(p for p in profiles if p.id == selection.candidate.plan.inference_profile_id)
+dispatch_selected(selection.candidate, adapter, request,
+                  admission=PlanAdmission(scheduler, mission, profile))
+```
+
+`dispatch_selected` rechecks current runtime and admission. `replay_exploration(events, "campaign-1", "attempt-1")` reads the historical record without claiming current eligibility. The budget counts deliberate deviations from the normal top-ranked plan, not ordinary selection of an unmeasured plan.

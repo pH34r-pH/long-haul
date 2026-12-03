@@ -459,3 +459,20 @@ def test_isolated_block_requires_independently_pinned_repository_evidence(govern
     assert dispatcher.execute(a, request).success
     assert lifecycle.record.resolved_objection_ids == ("o",)
     assert next(p for p in lifecycle.record.initial_positions if p.participant == "B").position.value == "block"
+
+
+def test_exploration_selection_dispatches_with_current_admission(tmp_path):
+    from long_haul.scheduler import ExplorationPolicy, select_with_exploration
+
+    profile = InferenceProfile(id="p", artifact=ModelArtifact(foundation="fixture"), runtime_id="fixture",
+                               strategy="resident", participating_resources=["cpu"])
+    request = ExecutionRequest(request_id="r", profile=profile, prompt="bounded")
+    adapter = _Adapter()
+    scheduler, mission, _, _ = _selection(request, adapter)
+    selected = select_with_exploration(scheduler, mission, [profile], store=EventStore(tmp_path / "events"),
+                                       policy=ExplorationPolicy("c", 1, 1, 1), decision_id="one")
+    assert dispatch_selected(selected.candidate, adapter, request,
+                             admission=PlanAdmission(scheduler, mission, profile)).success
+    scheduler.validations.clear()
+    with pytest.raises(ValueError, match="scheduler admission"):
+        dispatch_selected(selected.candidate, adapter, request, admission=PlanAdmission(scheduler, mission, profile))

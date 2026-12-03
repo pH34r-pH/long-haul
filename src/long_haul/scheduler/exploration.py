@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from ..events import ConcurrencyConflict, Event, EventStore
 from ..models import InferenceProfile
-from .core import MissionRequirements, Scheduler
+from .core import CandidateResult, MissionRequirements, Scheduler
 
 _KIND = "scheduler-exploration-v1"
 
@@ -33,9 +33,15 @@ def _draw(seed: int, ordinal: int, purpose: str) -> int:
     return int.from_bytes(hashlib.sha256(f"{_KIND}:{seed}:{ordinal}:{purpose}".encode()).digest(), "big")
 
 
+@dataclass(frozen=True)
+class ExplorationSelection:
+    candidate: CandidateResult
+    decision: dict
+
+
 def select_with_exploration(scheduler: Scheduler, mission: MissionRequirements,
                             profiles: Iterable[InferenceProfile], *, store: EventStore,
-                            policy: ExplorationPolicy, decision_id: str) -> dict:
+                            policy: ExplorationPolicy, decision_id: str) -> ExplorationSelection:
     """Commit and return one replayable decision; never execute a plan.
 
     Each campaign has immutable policy parameters and an append-only budget.
@@ -46,17 +52,20 @@ def select_with_exploration(scheduler: Scheduler, mission: MissionRequirements,
         raise ValueError("invalid decision id")
     if not store.chain_integrity:
         raise ValueError("exploration requires hash-chained event history")
-    ranked, profiles_by_id = scheduler.candidates(mission, profiles)
+    ranked, profiles_by_id = scheduler.candidates(mission, profiles, include_evidence_assessment=True)
     eligible = [c for c in ranked if c.eligible]
     candidates = [{"plan": c.plan.model_dump(mode="json"),
                    "profile": profiles_by_id[c.plan.inference_profile_id].model_dump(mode="json"),
                    "eligible": c.eligible, "reasons": c.reasons,
+                   "evidence_assessment": c.evidence_assessment,
                    "evidence": c.evidence.model_dump(mode="json") if c.evidence else None}
                   for c in ranked]
     mission_input = _mission_input(scheduler, mission)
     params = {"name": _KIND, "campaign": policy.campaign, "seed": policy.seed,
               "epsilon": float(policy.epsilon), "budget": policy.budget}
-    return _commit(store, policy, decision_id, eligible, candidates, mission_input, params)
+    decision = _commit(store, policy, decision_id, eligible, candidates, mission_input, params)
+    winner = next(candidate for candidate in eligible if candidate.plan.plan_id == decision["selected_plan_id"])
+    return ExplorationSelection(candidate=winner, decision=decision)
 
 
 def _mission_input(scheduler: Scheduler, mission: MissionRequirements) -> dict:
@@ -88,8 +97,9 @@ def _decision(policy, decision_id, eligible, candidates, mission_input, params, 
     spent = sum(p.get("exploratory") is True for p in campaign)
     subset = sorted((c for c in eligible if c.evidence is None), key=lambda c: c.plan.plan_id)
     draw = _draw(policy.seed, ordinal, "probability")
-    explore = bool(subset and spent < policy.budget and draw < int(float(policy.epsilon) * (1 << 256)))
-    winner = subset[_draw(policy.seed, ordinal, "candidate") % len(subset)] if explore else eligible[0]
+    override = [c for c in subset if c.plan.plan_id != eligible[0].plan.plan_id]
+    explore = bool(override and spent < policy.budget and draw < int(float(policy.epsilon) * (1 << 256)))
+    winner = override[_draw(policy.seed, ordinal, "candidate") % len(override)] if explore else eligible[0]
     return {"kind": _KIND, "policy": params, "decision_id": decision_id, "mission": mission_input,
             "ordinal": ordinal, "draw_sha256": f"{draw:064x}", "budget_before": spent,
             "exploratory": explore, "candidates": candidates,
@@ -107,7 +117,23 @@ def _commit(store, policy, decision_id, eligible, candidates, mission_input, par
             return existing[0]
         payload = _decision(policy, decision_id, eligible, candidates, mission_input, params, campaign)
         try:
-            store.append(Event(event_type="observation", source=_KIND, payload=payload), expected=checkpoint)
+            store.append(Event(event_type="decision", source=_KIND, payload=payload), expected=checkpoint)
             return payload
         except ConcurrencyConflict:
             continue
+
+
+
+def replay_exploration(store: EventStore, campaign: str, decision_id: str) -> dict:
+    """Read historical selection without evaluating today’s plans or drawing again."""
+    if not store.chain_integrity:
+        raise ValueError("exploration requires hash-chained event history")
+    replay = store.read_replay(strict=True)
+    if not replay.complete or (replay.events and replay.checkpoint is None):
+        raise ValueError("exploration requires complete hash-chained event history")
+    matches = [e.payload for e in replay.events if e.source == _KIND
+               and e.payload.get("policy", {}).get("campaign") == campaign
+               and e.payload.get("decision_id") == decision_id]
+    if len(matches) != 1:
+        raise ValueError("exploration decision missing or ambiguous")
+    return matches[0]

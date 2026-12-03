@@ -1,6 +1,7 @@
 """Runtime-agnostic plan selection over normalized evidence."""
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import math
@@ -61,6 +62,7 @@ class CandidateResult:
     # Set by ``Scheduler.select`` on the winner: other eligible plans whose rank is identical, i.e. plans the evidence
     # does not distinguish.  A non-empty list means the winner was chosen by tie-break, not by evidence.
     tied_with: list[str] = field(default_factory=list)
+    evidence_assessment: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def preemption_preference(self) -> int:
@@ -195,7 +197,32 @@ class Scheduler:
         metric = benchmark.prefill_tps if benchmark.workload.prompt_tokens and not benchmark.workload.output_tokens else benchmark.decode_tps
         return metric is not None and all(value is None or (math.isfinite(value) and value >= 0) for value in metrics)
 
-    def evaluate(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile) -> CandidateResult:
+    def _evidence_assessment(self, mission: MissionRequirements, plan: ExecutionPlan,
+                             profile: InferenceProfile) -> list[dict[str, str]]:
+        runtime = self.current_runtimes.get(profile.runtime_id)
+        result = []
+        for observation in sorted(self.benchmarks, key=lambda value: value.id):
+            if observation.profile.id != profile.id:
+                continue
+            if runtime is None or mission.workload is None or mission.evidence_not_before is None:
+                reason = "missing-comparison-context"
+            elif observation.error is not None:
+                reason = "failed-observation"
+            elif observation.provenance != "measured":
+                reason = "unmeasured-provenance"
+            elif not self._compatible_observation(observation, mission, plan, profile, runtime):
+                reason = "identity-or-workload-mismatch"
+            elif not evidence_is_fresh(observation.timestamp, mission.evidence_not_before):
+                reason = "stale-or-invalid-time"
+            elif not self._valid_metrics(observation):
+                reason = "invalid-metrics"
+            else:
+                reason = "comparable"
+            result.append({"observation_id": observation.id, "observation_sha256": hashlib.sha256(
+                observation.model_dump_json().encode("utf-8")).hexdigest(), "reason": reason})
+        return result
+
+    def evaluate(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile, *, include_evidence_assessment: bool = False) -> CandidateResult:
         reasons: list[str] = []
         validation = self._validation(profile)
         if validation is None: reasons.append("no runtime feasibility validation")
@@ -211,12 +238,18 @@ class Scheduler:
             for vessel_id in plan.vessels
         )
         preemption_penalty = int(mission.preemption_policy == "prefer" and not uses_preemptible)
+        assessment = self._evidence_assessment(mission, plan, profile) if include_evidence_assessment else []
+        if evidence is None:
+            for item in assessment:
+                if item["reason"] == "comparable":
+                    item["reason"] = "comparable-unresolved"
         return CandidateResult(
             plan,
             not reasons or reasons == ["no comparable benchmark evidence; uncertainty retained"],
             reasons,
             evidence,
             preemption_penalty,
+            evidence_assessment=assessment,
         )
 
     def _vessel_and_resource_reasons(
@@ -360,14 +393,14 @@ class Scheduler:
                 c.plan.plan_id,
             ),
         )
-    def candidates(self, mission: MissionRequirements, profiles: Iterable[InferenceProfile]) -> tuple[list[CandidateResult], dict[str, InferenceProfile]]:
+    def candidates(self, mission: MissionRequirements, profiles: Iterable[InferenceProfile], *, include_evidence_assessment: bool = False) -> tuple[list[CandidateResult], dict[str, InferenceProfile]]:
         """Evaluate and rank a single, validated profile set for selection policies."""
         profiles_by_id: dict[str, InferenceProfile] = {}
         for profile in profiles:
             earlier = profiles_by_id.setdefault(profile.id, profile)
             if earlier != profile:  # the same definition listed twice is harmless; two definitions of one id are not
                 raise ValueError(f"duplicate profile id with different definitions: {profile.id!r}")
-        candidates = [self.evaluate(mission, plan, profiles_by_id[plan.inference_profile_id]) for plan in self.generate(profiles_by_id.values(), crew=mission.crew)]
+        candidates = [self.evaluate(mission, plan, profiles_by_id[plan.inference_profile_id], include_evidence_assessment=include_evidence_assessment) for plan in self.generate(profiles_by_id.values(), crew=mission.crew)]
         ranked = self.rank(candidates)
         if not any(c.eligible for c in ranked): raise ValueError("no eligible plan: " + "; ".join(r for c in ranked for r in c.reasons))
         return ranked, profiles_by_id
