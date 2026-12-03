@@ -7,7 +7,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from .models import InferenceProfile
+from .models import InferenceProfile, canonical_json
 
 
 class ValidationState(str, Enum):
@@ -43,14 +43,14 @@ class RuntimeIdentity(BaseModel):
 
     @property
     def fingerprint(self) -> str:
-        return "|".join(
-            [
-                self.runtime_id,
-                self.version or "unknown",
-                self.build_id or "unknown",
-                ",".join(sorted(self.backends)),
-            ]
+        legacy = "|".join(
+            [self.runtime_id, self.version or "unknown", self.build_id or "unknown",
+             ",".join(sorted(self.backends))]
         )
+        keys = ("identity_probe_environment", "inference_environment")
+        policy = {key: self.capabilities[key] for key in keys if key in self.capabilities}
+        return legacy if not policy else legacy + "|environment-policy-v1:" + canonical_json(policy)
+
 
 
 class ProfileValidation(BaseModel):
