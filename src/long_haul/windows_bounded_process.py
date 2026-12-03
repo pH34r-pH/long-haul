@@ -117,6 +117,26 @@ def _cleanup(kernel, job, process, threads, assigned, reader_streams):
     return closed
 
 
+def _start_launcher(argv, env, launcher):
+    import msvcrt
+
+    read_fd, write_fd = os.pipe()
+    try:
+        handle = msvcrt.get_osfhandle(write_fd)
+        os.set_handle_inheritable(handle, True)
+        startup = subprocess.STARTUPINFO()
+        startup.lpAttributeList = {"handle_list": [handle]}
+        process = subprocess.Popen([sys.executable, '-I', '-S', '-c', launcher, str(handle), *argv], env=env,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   startupinfo=startup, close_fds=True)
+    except BaseException:
+        os.close(read_fd)
+        raise
+    finally:
+        os.close(write_fd)
+    return process, read_fd
+
+
 def run_windows(argv, *, env, timeout, max_output_bytes):
     """Return status, byte streams and leader code; gate target until job assignment."""
     kernel, job = _create_job()
@@ -146,22 +166,8 @@ def run_windows(argv, *, env, timeout, max_output_bytes):
                 "    os.write(control,b'E'); os.close(control); sys.exit(125)\n"
                 "os.write(control,b'S'); os.close(control); sys.exit(child.wait())")
     read_fd = None
-    write_fd = None
     try:
-        import msvcrt
-
-        read_fd, write_fd = os.pipe()
-        handle = msvcrt.get_osfhandle(write_fd)
-        os.set_handle_inheritable(handle, True)
-        startup = subprocess.STARTUPINFO()
-        startup.lpAttributeList = {"handle_list": [handle]}
-        try:
-            process = subprocess.Popen([sys.executable, '-I', '-S', '-c', launcher, str(handle), *argv], env=env,
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       startupinfo=startup, close_fds=True)
-        finally:
-            os.close(write_fd)
-            write_fd = None
+        process, read_fd = _start_launcher(argv, env, launcher)
         if not kernel.AssignProcessToJobObject(job, wintypes.HANDLE(int(process._handle))):
             raise ctypes.WinError(ctypes.get_last_error())
 
@@ -181,8 +187,6 @@ def run_windows(argv, *, env, timeout, max_output_bytes):
         process.stdin = None
         status = _await_result(process, threads, exceeded, read_failed, deadline)
     finally:
-        if write_fd is not None:
-            os.close(write_fd)
         if read_fd is not None:
             os.close(read_fd)
         if not _cleanup(kernel, job, process, threads, assigned, reader_streams):
