@@ -44,3 +44,27 @@ def test_replay_marks_unmeasured_values_unknown():
     assert result.task_success is True
     assert result.latency_ms is None and result.token_use is None
     assert result.false_consensus is None and result.coordination_overhead is None
+
+
+def test_tasks_have_equal_weight_despite_unequal_replicate_counts():
+    crew = {("a", "1"): 1.0, ("b", "1"): 0.0, ("b", "2"): 0.0, ("b", "3"): 0.0}
+    zero = dict.fromkeys(crew, 0.0)
+    assert paired_synergy(crew, zero, zero, zero) == pytest.approx(0.5)
+
+
+def test_baseline_comparison_uses_task_means_not_replicate_winners():
+    crew = {("a", "1"): 1.0, ("a", "2"): 1.0}
+    a = {("a", "1"): 1.0, ("a", "2"): 0.0}
+    b = {("a", "1"): 0.0, ("a", "2"): 1.0}
+    assert paired_synergy(crew, a, b, dict.fromkeys(crew, 0.0)) == pytest.approx(0.5)
+
+
+def test_fixture_provenance_cannot_be_overridden():
+    from dataclasses import FrozenInstanceError
+    from types import SimpleNamespace
+
+    from long_haul.experiments.harness import Scenario, replay
+
+    result = replay(Scenario("fixture", "expected"), lambda _: SimpleNamespace(plan_id="expected"))
+    with pytest.raises(FrozenInstanceError):
+        result.provenance = "measured"
