@@ -77,7 +77,7 @@ def test_windows_real_llama_probe_and_inference_output_limit(tmp_path, monkeypat
     monkeypatch.setattr(adapter, '_command', lambda _: [str(tmp_path / 'absent.exe')])
     failed_launch = adapter.execute(request)
     assert not failed_launch.success and failed_launch.error_class == FailureClass.SYSTEM
-    assert failed_launch.error_detail == 'llama.cpp io_error'
+    assert failed_launch.error_detail == 'llama.cpp missing'
 
 
 def test_windows_completion_rechecks_reader_limit_after_join_observation():
@@ -118,26 +118,78 @@ def test_cancellation_reaps_owned_process(monkeypatch):
     assert created[0].stdout.closed and created[0].stderr.closed
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX process-group implementation')
+@pytest.mark.parametrize(('clean', 'expected'), [(True, 'io_error'), (False, 'cleanup_failed')])
+def test_posix_read_error_is_typed_after_cleanup(monkeypatch, clean, expected):
+    from long_haul import bounded_process
+
+    real_cleanup = bounded_process.cleanup_process_group
+    def fail_read(*args, **kwargs):
+        raise OSError('injected read failure')
+    def cleanup(process):
+        assert real_cleanup(process)
+        return clean
+    monkeypatch.setattr(bounded_process, 'read_bounded', fail_read)
+    monkeypatch.setattr(bounded_process, 'cleanup_process_group', cleanup)
+    result = run_bounded([sys.executable, '-c', 'import time; time.sleep(2)'],
+                         env=fixture_environment(), timeout=1, max_output_bytes=32)
+    assert result.status == expected
+    assert result.stdout == result.stderr == b''
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX process-group implementation')
+def test_posix_cancellation_remains_cancellation_when_cleanup_is_unconfirmed(monkeypatch):
+    from long_haul import bounded_process
+
+    real_cleanup = bounded_process.cleanup_process_group
+    def cancel(*args, **kwargs):
+        raise KeyboardInterrupt
+    def cleanup(process):
+        real_cleanup(process)
+        return False
+    monkeypatch.setattr(bounded_process, 'read_bounded', cancel)
+    monkeypatch.setattr(bounded_process, 'cleanup_process_group', cleanup)
+    with pytest.raises(KeyboardInterrupt):
+        run_bounded([sys.executable, '-c', 'import time; time.sleep(2)'],
+                    env=fixture_environment(), timeout=1, max_output_bytes=32)
+
+
+def test_windows_cleanup_closes_pipes_without_started_readers():
+    import io
+    from types import SimpleNamespace
+
+    from long_haul.windows_bounded_process import _cleanup
+
+    process = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO(),
+                              poll=lambda: 0, wait=lambda timeout: 0)
+    assert _cleanup(SimpleNamespace(CloseHandle=lambda _: 1), object(), process, [], True, [])
+    assert process.stdin.closed and process.stdout.closed and process.stderr.closed
+
+
 def test_launch_status_channel_rejects_missing_and_error_status():
     import threading
 
     from long_haul.windows_bounded_process import _read_launch_status
 
-    for message, expected in ((b'S', False), (b'E', True), (b'', True)):
+    for message, expected, status in ((b'S', False, []), (b'M', True, ['missing']),
+                                      (b'D', True, ['denied']), (b'E', True, ['io_error']),
+                                      (b'', True, ['io_error'])):
         reader, writer = os.pipe()
         if message:
             os.write(writer, message)
         os.close(writer)
         failed = threading.Event()
-        _read_launch_status(reader, failed)
+        launch_failure = []
+        _read_launch_status(reader, failed, launch_failure)
         assert failed.is_set() is expected
+        assert launch_failure == status
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows Job Object fixture')
 def test_windows_distinguishes_failed_target_launch_from_exit_125(tmp_path):
     env = fixture_environment()
     missing = run_bounded([str(tmp_path / 'missing.exe')], env=env, timeout=4, max_output_bytes=128)
-    assert missing.status == 'io_error'
+    assert missing.status == 'missing'
     child = run_bounded([sys.executable, '-c', 'import sys; sys.exit(125)'],
                         env=env, timeout=4, max_output_bytes=128)
     assert child.status == 'completed'

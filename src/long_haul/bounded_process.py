@@ -97,9 +97,11 @@ def run_bounded(argv: list[str], *, env: dict[str, str], timeout: float, max_out
                                stderr=subprocess.PIPE, start_new_session=True)
     try:
         status, stdout, stderr = read_bounded(process, b"", deadline=deadline, max_output_bytes=max_output_bytes)
+    except OSError:
+        status = "io_error" if cleanup_process_group(process) else "cleanup_failed"
+        return BoundedResult(status, b"", b"", process.returncode)
     except BaseException:
-        if not cleanup_process_group(process):
-            raise RuntimeError("bounded process cleanup failed") from None
+        cleanup_process_group(process)
         raise
     if not cleanup_process_group(process):
         status = "cleanup_failed"

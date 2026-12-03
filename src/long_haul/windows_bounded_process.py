@@ -67,10 +67,13 @@ def _read_stream(stream, target, buffers, lock, exceeded, read_failed, limit):
         stream.close()
 
 
-def _read_launch_status(fd, read_failed):
+def _read_launch_status(fd, read_failed, launch_failure=None):
     try:
         with os.fdopen(fd, "rb", buffering=0) as stream:
-            if stream.read(1) != b"S":
+            code = stream.read(1)
+            if code != b"S":
+                if launch_failure is not None:
+                    launch_failure.append({b"M": "missing", b"D": "denied"}.get(code, "io_error"))
                 read_failed.set()
     except OSError:
         read_failed.set()
@@ -91,7 +94,7 @@ def _await_result(process, threads, exceeded, read_failed, deadline):
         time.sleep(min(0.01, max(0, deadline - time.monotonic())))
 
 
-def _cleanup(kernel, job, process, threads, assigned):
+def _cleanup(kernel, job, process, threads, assigned, reader_streams):
     closed = bool(kernel.CloseHandle(job))
     if process is None:
         return closed
@@ -108,6 +111,9 @@ def _cleanup(kernel, job, process, threads, assigned):
         closed = False  # Readers close their own pipes when their read eventually returns.
     if process.stdin is not None:
         process.stdin.close()
+    for stream in (process.stdout, process.stderr):
+        if stream is not None and stream not in reader_streams:
+            stream.close()
     return closed
 
 
@@ -120,7 +126,9 @@ def run_windows(argv, *, env, timeout, max_output_bytes):
     lock = threading.Lock()
     exceeded = threading.Event()
     read_failed = threading.Event()
+    launch_failure = []
     threads = []
+    reader_streams = []
     status = "cleanup_failed"
     deadline = time.monotonic() + timeout
     # Control handle is inherited only by the launcher, not the target.
@@ -130,6 +138,10 @@ def run_windows(argv, *, env, timeout, max_output_bytes):
                 "try:\n"
                 "    if gate!=b'G': raise OSError('launcher gate closed')\n"
                 "    child=subprocess.Popen(sys.argv[2:],stdin=subprocess.DEVNULL,close_fds=True)\n"
+                "except FileNotFoundError:\n"
+                "    os.write(control,b'M'); os.close(control); sys.exit(125)\n"
+                "except PermissionError:\n"
+                "    os.write(control,b'D'); os.close(control); sys.exit(125)\n"
                 "except OSError:\n"
                 "    os.write(control,b'E'); os.close(control); sys.exit(125)\n"
                 "os.write(control,b'S'); os.close(control); sys.exit(child.wait())")
@@ -154,7 +166,7 @@ def run_windows(argv, *, env, timeout, max_output_bytes):
             raise ctypes.WinError(ctypes.get_last_error())
 
         assigned = True
-        control_thread = threading.Thread(target=_read_launch_status, args=(read_fd, read_failed), daemon=True)
+        control_thread = threading.Thread(target=_read_launch_status, args=(read_fd, read_failed, launch_failure), daemon=True)
         control_thread.start()
         threads.append(control_thread)
         read_fd = None
@@ -163,6 +175,7 @@ def run_windows(argv, *, env, timeout, max_output_bytes):
             thread = threading.Thread(target=_read_stream, args=(stream, buffers[index], buffers, lock, exceeded, read_failed, max_output_bytes), daemon=True)
             thread.start()
             threads.append(thread)
+            reader_streams.append(stream)
         process.stdin.write(b'G')
         process.stdin.close()
         process.stdin = None
@@ -172,6 +185,8 @@ def run_windows(argv, *, env, timeout, max_output_bytes):
             os.close(write_fd)
         if read_fd is not None:
             os.close(read_fd)
-        if not _cleanup(kernel, job, process, threads, assigned):
+        if not _cleanup(kernel, job, process, threads, assigned, reader_streams):
             status = "cleanup_failed"
+    if status == "io_error" and launch_failure:
+        status = launch_failure[0]
     return status, bytes(buffers[0]), bytes(buffers[1]), process.returncode
