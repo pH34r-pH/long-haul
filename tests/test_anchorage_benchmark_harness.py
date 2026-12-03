@@ -81,13 +81,7 @@ def test_accelerated_profile_requires_explicit_exploration(fixture_runtime, tmp_
     assert measured.timings.decode_tps == pytest.approx(100)
 
 
-@pytest.mark.parametrize("report_counts", [True, False])
-def test_manifest_matrix_records_cpu_and_exploratory_gpu(fixture_runtime, tmp_path, report_counts):
-    if not report_counts:
-        source = fixture_runtime.read_text()
-        fixture_runtime.write_text(source.replace("4 tokens", "unknown tokens").replace("8 runs", "unknown runs"))
-    model = tmp_path / "model.gguf"
-    model.write_bytes(b"fixture")
+def _write_cpu_gpu_manifest(tmp_path):
     manifest = tmp_path / "matrix.yaml"
     manifest.write_text(
         yaml.safe_dump(
@@ -120,6 +114,17 @@ def test_manifest_matrix_records_cpu_and_exploratory_gpu(fixture_runtime, tmp_pa
             }
         )
     )
+    return manifest
+
+
+@pytest.mark.parametrize("report_counts", [True, False])
+def test_manifest_matrix_records_cpu_and_exploratory_gpu(fixture_runtime, tmp_path, report_counts):
+    if not report_counts:
+        source = fixture_runtime.read_text()
+        fixture_runtime.write_text(source.replace("4 tokens", "unknown tokens").replace("8 runs", "unknown runs"))
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"fixture")
+    manifest = _write_cpu_gpu_manifest(tmp_path)
 
     output = tmp_path / "result"
     report = run(
