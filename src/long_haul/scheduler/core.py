@@ -360,7 +360,8 @@ class Scheduler:
                 c.plan.plan_id,
             ),
         )
-    def select(self, mission: MissionRequirements, profiles: Iterable[InferenceProfile]) -> CandidateResult:
+    def candidates(self, mission: MissionRequirements, profiles: Iterable[InferenceProfile]) -> tuple[list[CandidateResult], dict[str, InferenceProfile]]:
+        """Evaluate and rank a single, validated profile set for selection policies."""
         profiles_by_id: dict[str, InferenceProfile] = {}
         for profile in profiles:
             earlier = profiles_by_id.setdefault(profile.id, profile)
@@ -369,6 +370,10 @@ class Scheduler:
         candidates = [self.evaluate(mission, plan, profiles_by_id[plan.inference_profile_id]) for plan in self.generate(profiles_by_id.values(), crew=mission.crew)]
         ranked = self.rank(candidates)
         if not any(c.eligible for c in ranked): raise ValueError("no eligible plan: " + "; ".join(r for c in ranked for r in c.reasons))
+        return ranked, profiles_by_id
+
+    def select(self, mission: MissionRequirements, profiles: Iterable[InferenceProfile]) -> CandidateResult:
+        ranked, _ = self.candidates(mission, profiles)
         winner = next(c for c in ranked if c.eligible)
         winner.tied_with = [c.plan.plan_id for c in ranked if c.eligible and c is not winner and c.rank == winner.rank]
         return winner
