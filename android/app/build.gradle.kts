@@ -10,8 +10,8 @@ android {
     applicationId = "org.longhaul.android"
     minSdk = 28
     targetSdk = 36
-    versionCode = 5
-    versionName = "0.3.2"
+    versionCode = 6
+    versionName = "0.4.0"
   }
   // Release signing comes from the environment (android/scripts/release.py reads the key from Azure Key Vault).
   val releaseKeystore = System.getenv("LH_KEYSTORE")
@@ -52,7 +52,43 @@ kotlin {
   jvmToolchain(17)
 }
 
+// Mermaid's browser script comes out of its published package at build time rather than being committed here.
+val mermaidPackage = configurations.create("mermaidPackage") { isTransitive = false }
+
+abstract class MermaidAssets @Inject constructor(
+  private val files: FileSystemOperations, private val archives: ArchiveOperations,
+) : DefaultTask() {
+  @get:InputFiles abstract val source: ConfigurableFileCollection
+  @get:OutputDirectory abstract val output: DirectoryProperty
+
+  @TaskAction fun unpack() {
+    files.sync {
+      from(archives.zipTree(source.singleFile)) {
+        include("**/dist/mermaid.min.js", "**/LICENSE")
+        eachFile { path = "mermaid/$name" }
+        includeEmptyDirs = false
+      }
+      into(output)
+    }
+  }
+}
+
+androidComponents {
+  onVariants { variant ->
+    val unpack = tasks.register<MermaidAssets>("${variant.name}MermaidAssets") { source.from(mermaidPackage) }
+    variant.sources.assets?.addGeneratedSourceDirectory(unpack, MermaidAssets::output)
+  }
+}
+
 dependencies {
+  mermaidPackage(variantOf(libs.mermaid) { artifactType("jar") })
+
+  implementation(libs.commonmark)
+  implementation(libs.commonmark.autolink)
+  implementation(libs.commonmark.strikethrough)
+  implementation(libs.commonmark.tables)
+  implementation(libs.commonmark.tasks)
+
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
   androidTestImplementation(composeBom)

@@ -1,9 +1,6 @@
 package org.longhaul.android.data
 
 internal data class Project(val id: String, val title: String)
-internal data class Model(val providerId: String, val provider: String, val id: String, val label: String) {
-    val name: String get() = "$provider · $label"
-}
 internal data class ThreadRef(val id: String, val title: String)
 internal data class ThreadSummary(
     val id: String, val projectId: String?, val title: String, val status: String,
@@ -25,13 +22,15 @@ internal class T3Chat(private val mcp: T3Mcp) {
     suspend fun projects(): List<Project> = mcp.tool("t3_project_list", json("limit" to 100))
         .getJSONArray("projects").objects().map { Project(it.getString("id"), it.getString("title")) }
 
-    suspend fun models(): List<Model> = mcp.tool("orchestrator_capabilities").getJSONArray("providers").objects().flatMap { provider ->
-        val instance = provider.getString("providerInstanceId")
-        val label = provider.stringOrNull("displayName") ?: provider.getString("driverKind")
-        provider.optJSONArray("models").objects().map { entry ->
-            val id = entry.getString("id")
-            Model(instance, label, id, entry.stringOrNull("label") ?: id)
-        }
+    suspend fun models(): List<Model> = parseModels(mcp.tool("orchestrator_capabilities"))
+
+    /** The thread's provider, model and options. */
+    suspend fun selection(threadId: String): Selection =
+        parseSelection(mcp.tool("t3_thread_configure", json("threadId" to threadId)).getJSONObject("modelSelection"))
+
+    /** Changes what the thread's next turns run with. Its permission mode stays as it was. */
+    suspend fun configure(threadId: String, selection: Selection) {
+        mcp.tool("t3_thread_configure", json("threadId" to threadId, "modelSelection" to selection.toJson()))
     }
 
     /** Recent threads across every project, newest first. */
@@ -64,11 +63,11 @@ internal class T3Chat(private val mcp: T3Mcp) {
         )
     }
 
-    suspend fun launch(project: Project, model: Model, title: String, text: String, requestId: String): ThreadRef {
+    suspend fun launch(project: Project, run: Selection, title: String, text: String, requestId: String): ThreadRef {
         val result = mcp.tool("t3_thread_launch", json(
             "projectId" to project.id, "title" to title, "message" to text,
             "runtimeMode" to RUNTIME_MODE, "clientRequestId" to requestId,
-            "modelSelection" to json("instanceId" to model.providerId, "model" to model.id),
+            "modelSelection" to run.toJson(),
         ))
         return ThreadRef(result.getString("threadId"), title)
     }

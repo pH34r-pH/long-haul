@@ -80,14 +80,17 @@ internal fun Banner(text: String) {
     }
 }
 
-/** The rounded single-line input with a send button used for new work and replies. */
+/** The rounded input used for new work and replies, with what it will run on and a send button underneath. */
 @Composable
-internal fun Composer(value: String, onValueChange: (String) -> Unit, placeholder: String, sending: Boolean, onSend: () -> Unit) {
+internal fun Composer(
+    value: String, onValueChange: (String) -> Unit, placeholder: String, sending: Boolean, onSend: () -> Unit,
+    controls: @Composable () -> Unit,
+) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(26.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(Modifier.padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.padding(horizontal = 4.dp)) {
             TextField(
-                value = value, onValueChange = onValueChange, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                value = value, onValueChange = onValueChange, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 placeholder = { Text(placeholder) }, maxLines = 5, enabled = !sending,
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
@@ -95,16 +98,23 @@ internal fun Composer(value: String, onValueChange: (String) -> Unit, placeholde
                     unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent,
                 ),
             )
-            val ready = value.isNotBlank() && !sending
-            FilledIconButton(
-                onClick = onSend, enabled = ready, modifier = Modifier.size(44.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-            ) { Icon(LhIcons.Send, contentDescription = if (sending) "Sending" else "Send") }
+            Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { controls() }
+                SendButton(value.isNotBlank() && !sending, sending, onSend)
+            }
         }
     }
+}
+
+@Composable
+private fun SendButton(ready: Boolean, sending: Boolean, onSend: () -> Unit) {
+    FilledIconButton(
+        onClick = onSend, enabled = ready, modifier = Modifier.size(44.dp),
+        colors = IconButtonDefaults.filledIconButtonColors(
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+    ) { Icon(LhIcons.Send, contentDescription = if (sending) "Sending" else "Send") }
 }
 
 /** A labelled dropdown; `label` is announced with the current value. */

@@ -31,13 +31,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.longhaul.android.data.ThreadItem
 import org.longhaul.android.data.TranscriptEntry
+import org.longhaul.android.data.activeStatuses
 import org.longhaul.android.data.groupTranscript
 import org.longhaul.android.data.label
+import org.longhaul.android.ui.markdown.MarkdownText
 import org.longhaul.android.ui.theme.LhIcons
 
 @Composable
 internal fun ThreadScreen(work: WorkViewModel) {
-    val subtitle = listOfNotNull(work.projectName(work.threadProjectId), work.threadModel, work.status.replace('_', ' '))
+    val subtitle = listOfNotNull(work.projectName(work.threadProjectId), work.status.replace('_', ' '))
         .joinToString(" · ")
     Column(Modifier.fillMaxSize()) {
         TopBar(work.thread?.title ?: "Thread", subtitle, work::back)
@@ -48,7 +50,9 @@ internal fun ThreadScreen(work: WorkViewModel) {
         work.syncError?.let { Row(Modifier.padding(horizontal = 16.dp)) { ErrorLine(it) } }
         Transcript(work, Modifier.weight(1f))
         work.error?.let { Row(Modifier.padding(horizontal = 16.dp)) { ErrorLine(it) } }
-        Composer(work.reply, { work.reply = it }, "Reply or steer…", work.sending, work::sendReply)
+        Composer(work.reply, { work.reply = it }, "Reply or steer…", work.sending, work::sendReply) {
+            RunControls(work.models, work.replyRun, !work.sending, work::chooseReplyRun)
+        }
     }
 }
 
@@ -83,14 +87,16 @@ private fun MessageBlock(item: ThreadItem) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
                 modifier = Modifier.padding(start = 48.dp)) {
-                SelectionContainer { Text(item.text.orEmpty(), modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) }
+                SelectionContainer {
+                    MarkdownText(item.text.orEmpty(), Modifier.padding(horizontal = 14.dp, vertical = 10.dp), keepLineBreaks = true)
+                }
             }
         }
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Agent", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        SelectionContainer { Text(item.text.orEmpty()) }
+        SelectionContainer { MarkdownText(item.text.orEmpty(), Modifier.fillMaxWidth(), streaming = item.status in activeStatuses) }
         if (item.truncated) {
             Text("This message is longer than the app shows. Open it in T3 Code for the rest.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
