@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -27,6 +29,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import org.longhaul.android.data.Vessel
+import org.longhaul.android.data.VesselResource
 import org.longhaul.android.data.summary
 
 @Composable
@@ -84,7 +87,7 @@ private fun VesselCard(vessel: Vessel) {
                 Text(vessel.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Text(reach(vessel), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
-            Text(vessel.summary(), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            Summary(vessel)
             if (vessel.sessions.isNotEmpty()) SessionLine(vessel)
             if (open) ResourceList(vessel)
         }
@@ -92,18 +95,45 @@ private fun VesselCard(vessel: Vessel) {
 }
 
 @Composable
-private fun ResourceList(vessel: Vessel) {
-    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (resource in vessel.resources) {
-            Row(horizontalArrangement = Gap) {
-                Text(resource.kind.uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(end = 4.dp))
-                Text(listOfNotNull(resource.model ?: "Unidentified", resource.amount()).joinToString(" · "), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            }
+private fun Summary(vessel: Vessel) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val lines = vessel.summary()
+    if (lines.isEmpty()) Text("No hardware reported", style = MaterialTheme.typography.bodyMedium, color = muted)
+    for (line in lines) {
+        Row {
+            Text(line.label, style = MaterialTheme.typography.labelMedium, color = muted, modifier = Modifier.width(40.dp))
+            Text(line.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         }
-        Text(if (vessel.source == "discovered") "Read from the host itself." else "From a vessel manifest; not a live measurement.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+@Composable
+internal fun ResourceList(vessel: Vessel) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        for (resource in vessel.resources) ResourceDetail(resource)
+        Text(provenance(vessel.source), style = MaterialTheme.typography.bodySmall, color = muted)
+    }
+}
+
+@Composable
+private fun ResourceDetail(resource: VesselResource) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column {
+        Text(listOfNotNull(resource.kind.uppercase(), resource.amount()).joinToString(" · "),
+            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+        Text(resource.model ?: "Unidentified", style = MaterialTheme.typography.bodyMedium)
+        for (line in resource.details) Text(line, style = MaterialTheme.typography.bodySmall, color = muted)
+        if (resource.fromSpec) Text("Listed from the chip’s published design; not probed.", style = MaterialTheme.typography.bodySmall, color = muted)
+    }
+}
+
+private fun provenance(source: String) = when (source) {
+    "discovered", "remote" -> "Read from the device itself."
+    "enrolled" -> "Reported by the device when it enrolled."
+    "phone" -> "Read from this phone."
+    else -> "From a vessel manifest; not a live measurement."
 }
 
 internal fun dotColor(online: Boolean?, on: Color, other: Color) = if (online == true) on else other

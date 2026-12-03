@@ -1,6 +1,5 @@
 package org.longhaul.android.data
 
-import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import java.net.URI
@@ -19,15 +18,7 @@ internal class PhoneIdentity(private val context: Context) {
     val name: String
         get() = "${Build.MANUFACTURER.replaceFirstChar { it.titlecase(Locale.ROOT) }} ${Build.MODEL}"
 
-    /** Only what the OS reports; unmeasured values stay null. */
-    fun resources(): JSONArray {
-        val memory = ActivityManager.MemoryInfo()
-        context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
-        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.takeIf { it != Build.UNKNOWN } else null
-        return JSONArray()
-            .put(json("kind" to "cpu", "model" to (soc ?: Build.HARDWARE)))
-            .put(json("kind" to "memory", "model" to "RAM", "memoryMiB" to memory.totalMem / (1024.0 * 1024.0)))
-    }
+    fun resources(): JSONArray = PhoneHardware.resources(context)
 
     fun body(vararg extra: Pair<String, Any?>): JSONObject =
         json(*extra, "vessel" to json("id" to id, "name" to name, "resources" to resources()))

@@ -27,23 +27,37 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-const gib = (mib) => `${+(mib / 1024).toFixed(1)} GiB`;
+const gib = (mib) => (mib >= 1024 * 1024 ? `${+(mib / 1024 / 1024).toFixed(1)} TiB` : `${+(mib / 1024).toFixed(1)} GiB`);
 
 function amount(resource) {
-  if (resource.memoryMiB != null) return gib(resource.memoryMiB);
+  const size = resource.memoryMiB ?? resource.storageMiB;
+  if (size != null) return gib(size);
   if (resource.computeTops != null) return `${resource.computeTops} TOPS`;
   return null;
 }
 
+function counted(items) {
+  const names = new Map();
+  for (const r of items) {
+    const name = [r.model ?? "Unidentified", amount(r) && `(${amount(r)})`].filter(Boolean).join(" ");
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
+  return [...names].map(([name, count]) => (count > 1 ? `${count}× ${name}` : name)).join(", ");
+}
+
+function npuLine(vessel, found) {
+  if (found.length) return counted(found) + (found.some((r) => r.basis === "specification") ? " · per chip spec" : "");
+  return { none: "None found", failed: "Check failed" }[vessel.npuProbe] ?? "Not checked";
+}
+
 function summary(vessel) {
-  const labels = { cpu: "CPU", gpu: "GPU", npu: "NPU", memory: "RAM" };
-  const groups = new Map();
-  for (const r of vessel.resources) if (labels[r.kind]) groups.set(r.kind, [...(groups.get(r.kind) ?? []), r]);
-  const parts = [...groups].map(([kind, items]) => {
-    const size = items.map(amount).find(Boolean);
-    return [items.length > 1 ? `${items.length}×` : null, labels[kind], kind === "memory" ? size : null].filter(Boolean).join(" ");
-  });
-  return parts.join(" · ") || "No hardware reported";
+  if (!vessel.resources.length) return ["No hardware reported"];
+  const of = (kind) => vessel.resources.filter((r) => r.kind === kind);
+  const lines = ["cpu", "gpu"].filter((kind) => of(kind).length).map((kind) => `${kind.toUpperCase()}: ${counted(of(kind))}`);
+  lines.push(`NPU: ${npuLine(vessel, of("npu"))}`);
+  const memory = of("memory").map(amount).find(Boolean);
+  if (memory) lines.push(`RAM: ${memory}`);
+  return lines;
 }
 
 function reach(vessel) {
@@ -66,14 +80,14 @@ function vesselCard(vessel) {
   const open = openCards.has(vessel.id);
   const details = open ? el("div", { class: "resources" },
     vessel.resources.flatMap((r) => [el("span", { class: "kind" }, r.kind.toUpperCase()),
-      el("span", {}, [r.model ?? "Unidentified", amount(r)].filter(Boolean).join(" · "))]),
+      el("span", {}, [r.model ?? "Unidentified", amount(r), ...(r.details ?? [])].filter(Boolean).join(" · "))]),
     el("span", {}), el("span", { class: "muted small" }, vessel.source === "discovered" ? "Read from the host itself."
       : vessel.source === "enrolled" ? "Reported by the device when it enrolled." : "From a vessel manifest; not a live measurement.")) : null;
   return el("button", { class: "card", type: "button", "aria-expanded": String(open),
     onclick: () => { open ? openCards.delete(vessel.id) : openCards.add(vessel.id); refresh(); } },
     el("div", { class: "row" }, el("span", { class: `dot${vessel.online ? " on" : ""}`, "aria-hidden": "true" }),
       el("span", { class: "name grow" }, vessel.name), el("span", { class: "muted small" }, reach(vessel))),
-    el("div", { class: "muted" }, summary(vessel)), evidence(vessel), details);
+    summary(vessel).map((line) => el("div", { class: "muted" }, line)), evidence(vessel), details);
 }
 
 function peerRow(peer) {

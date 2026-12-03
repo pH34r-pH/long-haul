@@ -56,8 +56,24 @@ internal class FlashViewModel(private val app: Application) : AndroidViewModel(a
         run(onError = { message = it }) {
             withContext(Dispatchers.IO) { client.enroll(phone) }
             enrolled = true
-            prefs.edit().putBoolean("enrolled", true).apply()
+            prefs.edit().putBoolean("enrolled", true).putInt(REPORTED, BuildConfig.VERSION_CODE).apply()
             message = "This phone is enrolled."
+        }
+    }
+
+    /** An updated app may describe the phone better than the enrolment on file, so report it once per build. */
+    private fun refreshHardware() {
+        if (!enrolled || prefs.getInt(REPORTED, 0) == BuildConfig.VERSION_CODE) return
+        val client = client() ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { client.enroll(phone) }
+                prefs.edit().putInt(REPORTED, BuildConfig.VERSION_CODE).apply()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                // Tried again the next time the app comes forward.
+            }
         }
     }
 
@@ -80,6 +96,7 @@ internal class FlashViewModel(private val app: Application) : AndroidViewModel(a
 
     fun setForeground(value: Boolean) {
         foreground = value
+        if (value) refreshHardware()
         restartLoop()
     }
 
@@ -130,6 +147,7 @@ internal class FlashViewModel(private val app: Application) : AndroidViewModel(a
 
     private companion object {
         const val UNEXPECTED = "Fleet returned something unexpected."
+        const val REPORTED = "hardware-reported"
         val STATUS_MESSAGES = mapOf(
             404 to "That code isn’t valid or has expired. Make a new one on the website.",
             429 to "Too many tries. Wait a few minutes.",

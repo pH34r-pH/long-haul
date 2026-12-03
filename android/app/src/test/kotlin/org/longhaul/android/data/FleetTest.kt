@@ -15,9 +15,31 @@ class FleetTest {
 
     @Test fun parsesUnknownsAsNullAndSummarisesHardware() {
         val vessels = parseFleet(JSONObject(payload))
-        assertEquals("CPU · 2× GPU · RAM 24 GiB", vessels[0].summary())
+        assertEquals(listOf("CPU Ryzen", "GPU 2× GTX (8 GiB)", "NPU Not checked", "RAM 24 GiB"),
+            vessels[0].summary().map { "${it.label} ${it.text}" })
         assertNull(vessels[1].online)
-        assertEquals("No hardware reported", vessels[1].summary())
+        assertEquals(emptyList<SummaryLine>(), vessels[1].summary())
+    }
+
+    @Test fun saysWhetherAnNpuWasFoundAbsentOrOnlyListed() {
+        fun npu(extra: String, resources: String) = parseFleet(JSONObject(
+            """{"schemaVersion":1,"vessels":[{"id":"v"$extra,"resources":[$resources]}]}""",
+        )).single().summary().single { it.label == "NPU" }.text
+        val cpu = """{"kind":"cpu","model":"AMD Ryzen 9 7900X 12-Core Processor"}"""
+        assertEquals("None found", npu(""","npuProbe":"none"""", cpu))
+        assertEquals("Check failed", npu(""","npuProbe":"failed"""", cpu))
+        assertEquals("Qualcomm Hexagon NPU (SM8850) · per chip spec",
+            npu("", """{"kind":"npu","model":"Qualcomm Hexagon NPU (SM8850)","basis":"specification"}"""))
+        assertEquals("Ryzen 9 7900X", shortName("AMD Ryzen 9 7900X 12-Core Processor"))
+        assertEquals("Radeon Graphics", shortName("AMD Radeon(TM) Graphics"))
+    }
+
+    @Test fun namesAnNpuOnlyForKnownChipFamilies() {
+        assertEquals("Qualcomm Hexagon NPU (SM8850)", npuFromSpec("QTI", "SM8850"))
+        assertEquals("Google Tensor TPU (Tensor G3)", npuFromSpec("Google", "Tensor G3"))
+        assertNull(npuFromSpec("Qualcomm", "SM7250"))
+        assertNull(npuFromSpec("Mediatek", "MT6989"))
+        assertNull(npuFromSpec(null, null))
     }
 
     @Test fun peersAreDeployableOnlyWhenTheHostAcceptsItAndTheMethodIsSsh() {
