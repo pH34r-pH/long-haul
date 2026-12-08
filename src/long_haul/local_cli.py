@@ -8,6 +8,8 @@ import sys
 import uuid
 from pathlib import Path
 
+from .adapters.local_llama import PROFILES
+
 
 def add_commands(parent) -> None:
     local = parent.add_parser("local", help="implement and evaluate a local task on Windows")
@@ -17,8 +19,14 @@ def add_commands(parent) -> None:
         command = sub.add_parser(action, help=description)
         command.add_argument("--llama-server", type=Path, required=True)
         command.add_argument("--model", type=Path, required=True, help="GGUF file or first shard")
-        command.add_argument("--profile", choices=("resident-mtp2", "partial-mmap-mtp2", "cpu"), default="resident-mtp2")
-        command.add_argument("--devices", help="comma-separated CUDA device IDs; defaults to 0,1 on CUDA profiles")
+        command.add_argument("--profile", choices=PROFILES, default="resident-mtp2")
+        command.add_argument("--devices", help="select CUDA device IDs; defaults to 0 for single-cuda or 0,1 for a pair")
+        command.add_argument("--cpu-moe-layers", type=int, choices=range(33), metavar="0-32",
+                             help="single-cuda: host-backed expert layers (default 32; 0 keeps experts on GPU)")
+        command.add_argument("--draft-depth", type=int, choices=(0, 1, 2),
+                             help="single-cuda: speculative MTP depth (default 2; 0 disables MTP)")
+        command.add_argument("--kv-cache", choices=("f16", "q8_0"), help="single-cuda: target KV cache type (default f16)")
+        command.add_argument("--expert-io", choices=("mmap", "direct"), help="single-cuda: host-backed expert reads (default mmap)")
         command.add_argument("--out", type=Path, help="new output directory")
         command.add_argument("--mode", choices=("auto", "direct", "deterministic", "rlm"), default="auto")
         if action == "run":
@@ -46,7 +54,9 @@ def run(args: argparse.Namespace) -> int:
 
         def session(attempt, deadline):
             return local_completion(binary=args.llama_server, model=args.model, strategy=args.profile,
-                                    devices=args.devices, out=attempt, deadline=deadline)
+                                    devices=args.devices, out=attempt, deadline=deadline,
+                                    cpu_moe_layers=args.cpu_moe_layers, draft_depth=args.draft_depth,
+                                    kv_cache=args.kv_cache, expert_io=args.expert_io)
 
         result = run_task(git, task, out, mode=args.mode, session_factory=session)
     except (OSError, ValueError, RuntimeError) as error:

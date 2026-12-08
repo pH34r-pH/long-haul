@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -10,11 +11,64 @@ from contextlib import contextmanager
 
 import pytest
 
+from long_haul.adapters.local_llama import _server_config
+from long_haul.local_cli import add_commands
 from long_haul.work.local_context import Source, implement
 from long_haul.work.local_executor import _replacements, demo, run_task
 from long_haul.work.local_git import windows_path
 
 WINDOWS = pytest.mark.skipif(os.name != "nt", reason="native AppContainer test")
+
+
+def test_single_cuda_defaults_through_cli():
+    parser = argparse.ArgumentParser()
+    add_commands(parser.add_subparsers(required=True))
+    args = parser.parse_args(["local", "demo", "--llama-server", "llama-server.exe", "--model", "qwen.gguf",
+                              "--profile", "single-cuda"])
+    command, devices, env = _server_config(args.llama_server, args.model, 12345, args.profile, args.devices,
+                                           cpu_moe_layers=args.cpu_moe_layers, draft_depth=args.draft_depth,
+                                           kv_cache=args.kv_cache, expert_io=args.expert_io)
+    assert devices == ["0"]
+    assert command[command.index("-sm") + 1] == "none"
+    assert "-ts" not in command
+    assert command[command.index("-ncmoe") + 1] == "32"
+    assert command[command.index("--moe-cache-mib") + 1] == "1024"
+    assert command[command.index("--spec-draft-n-max") + 1] == "2"
+    assert env == {"LLAMA_MOE_CACHE_DIRECT_IO": "0"}
+
+
+def test_single_cuda_separates_weight_placement_draft_depth_and_cache():
+    command, devices, env = _server_config("llama-server.exe", "qwen.gguf", 12345, "single-cuda", "GPU-abc",
+                                           cpu_moe_layers=0, draft_depth=0, kv_cache="q8_0")
+    assert devices == ["GPU-abc"]
+    assert env == {}
+    assert "-ncmoe" not in command and "--moe-cache-mib" not in command
+    assert command[command.index("--spec-type") + 1] == "none"
+    assert "--spec-draft-n-max" not in command
+    assert command[command.index("-ctk") + 1] == command[command.index("-ctv") + 1] == "q8_0"
+
+    command, _, env = _server_config("llama-server.exe", "qwen.gguf", 12345, "single-cuda", None,
+                                     cpu_moe_layers=16, draft_depth=1, expert_io="direct")
+    assert command[command.index("-ncmoe") + 1] == "16"
+    assert command[command.index("--spec-draft-n-max") + 1] == "1"
+    assert env == {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}
+
+
+def test_cuda_device_counts_and_placement_options_are_validated():
+    command, devices, env = _server_config("llama-server.exe", "qwen.gguf", 12345, "partial-mmap-mtp2", None)
+    assert devices == ["0", "1"]
+    assert command[command.index("-ts") + 1] == "48,52"
+    assert command[command.index("-ncmoe") + 1] == "16"
+    assert env == {}
+    with pytest.raises(ValueError, match="requires 1"):
+        _server_config("llama-server.exe", "qwen.gguf", 12345, "single-cuda", "0,1")
+    with pytest.raises(ValueError, match="requires 2"):
+        _server_config("llama-server.exe", "qwen.gguf", 12345, "resident-mtp2", "0,0")
+    with pytest.raises(ValueError, match="require --profile single-cuda"):
+        _server_config("llama-server.exe", "qwen.gguf", 12345, "cpu", None, draft_depth=0)
+    with pytest.raises(ValueError, match="requires CPU-backed experts"):
+        _server_config("llama-server.exe", "qwen.gguf", 12345, "single-cuda", None,
+                       cpu_moe_layers=0, expert_io="direct")
 
 
 class FixtureCompletion:

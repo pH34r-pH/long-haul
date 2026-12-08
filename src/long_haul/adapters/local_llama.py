@@ -21,7 +21,7 @@ from .llama_cpp import LlamaCppAdapter, _device_environment, _probe_environment
 from .llama_server import LlamaServerAdapter
 
 CONTEXT = 8192
-PROFILES = ("resident-mtp2", "partial-mmap-mtp2", "cpu")
+PROFILES = ("resident-mtp2", "partial-mmap-mtp2", "single-cuda", "cpu")
 TEMPLATE = {"enable_thinking": False, "conversational_mode": False}
 
 
@@ -76,21 +76,35 @@ def _owns_listener(port: int, pid: int) -> bool:
                for row in range(1, 1 + 6 * values[0], 6))
 
 
-def _args(binary, model, port, strategy, devices):
+def _server_config(binary, model, port, strategy, devices, *, cpu_moe_layers=None,
+                   draft_depth=None, kv_cache=None, expert_io=None):
+    single = strategy == "single-cuda"
+    if not single and any(value is not None for value in (cpu_moe_layers, draft_depth, kv_cache, expert_io)):
+        raise ValueError("expert placement, MTP depth, KV cache and expert I/O overrides require --profile single-cuda")
     args = [str(binary), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--alias", "long-haul-local",
             "--no-webui", "-c", str(CONTEXT), "-np", "1", "--no-context-shift", "--no-warmup",
             "--jinja", "--reasoning", "off", "--cache-ram", "0", "--fit", "off", "-t", "6"]
     if strategy == "cpu":
-        return [*args, "--device", "none", "-ngl", "0"], []
-    resources = (devices or "0,1").split(",")
-    if len(resources) != 2 or len(set(resources)) != 2:
-        raise ValueError("the Qwen Pascal profiles require exactly two distinct CUDA device IDs")
-    args += ["-ngl", "99", "-b", "256", "-ub", "256", "-tb", "6", "-fa", "on", "-ctk", "f16", "-ctv", "f16",
-             "--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU",
-             "-sm", "layer", "-ts", "48,52", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
-    if strategy == "partial-mmap-mtp2":
-        args += ["-ncmoe", "16", "--moe-cache-mib", "1024", "--moe-cache-cpu-share", "0"]
-    return args, resources
+        return [*args, "--device", "none", "-ngl", "0"], [], {}
+    resources = (devices or ("0" if single else "0,1")).split(",")
+    required = 1 if single else 2
+    if len(resources) != required or len(set(resources)) != required or not all(resources):
+        raise ValueError(f"{strategy} requires {required} distinct CUDA device ID(s)")
+    layers = cpu_moe_layers if cpu_moe_layers is not None else {"single-cuda": 32, "partial-mmap-mtp2": 16}.get(strategy, 0)
+    depth = 2 if draft_depth is None else draft_depth
+    cache = kv_cache or "f16"
+    if expert_io and not layers:
+        raise ValueError("--expert-io requires CPU-backed experts")
+    args += ["-ngl", "99", "-b", "256", "-ub", "256", "-tb", "6", "-fa", "on", "-ctk", cache, "-ctv", cache,
+             "--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"]
+    args += ["-sm", "none"] if single else ["-sm", "layer", "-ts", "48,52"]
+    args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(depth)] if depth else ["--spec-type", "none"]
+    placement_env = {}
+    if layers:
+        args += ["-ncmoe", str(layers), "--moe-cache-mib", "1024", "--moe-cache-cpu-share", "0"]
+        if single:
+            placement_env["LLAMA_MOE_CACHE_DIRECT_IO"] = "1" if expert_io == "direct" else "0"
+    return args, resources, placement_env
 
 
 class LocalCompletion:
@@ -128,7 +142,9 @@ class LocalCompletion:
 
 @contextmanager
 def local_completion(*, binary: Path, model: Path, strategy: str, devices: str | None,
-                     out: Path, deadline: float) -> Iterator[LocalCompletion]:
+                     out: Path, deadline: float, cpu_moe_layers: int | None = None,
+                     draft_depth: int | None = None, kv_cache: str | None = None,
+                     expert_io: str | None = None) -> Iterator[LocalCompletion]:
     if strategy not in PROFILES:
         raise ValueError(f"unknown local profile {strategy}")
     binary, model = binary.resolve(strict=True), model.resolve(strict=True)
@@ -136,20 +152,24 @@ def local_completion(*, binary: Path, model: Path, strategy: str, devices: str |
         identity = LlamaCppAdapter(binary).identity()
         if not identity.build_id:
             raise RuntimeError(f"llama-server identity probe failed: {identity.capabilities}")
-        shards = {path.name: _digest(path) for path in _shards(model)}
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
             port = reserve.getsockname()[1]
-        args, resources = _args(binary, model, port, strategy, devices)
+        args, resources, placement_env = _server_config(
+            binary, model, port, strategy, devices, cpu_moe_layers=cpu_moe_layers,
+            draft_depth=draft_depth, kv_cache=kv_cache, expert_io=expert_io,
+        )
         env = _probe_environment("nt", os.environ) | _device_environment(
-            {"cuda_visible_devices": ",".join(resources) if resources else "-1"})
+            {"cuda_visible_devices": ",".join(resources) if resources else "-1"}) | placement_env
+        shards = {path.name: _digest(path) for path in _shards(model)}
         # A received answer does not certify accelerator placement.
         identity = identity.model_copy(update={"backends": [], "capabilities": {
             **identity.capabilities, "resident": False, "placement_policy": "local-server-unverified-v1"}})
         profile = InferenceProfile(
             id=strategy, runtime_id="llama.cpp", strategy=strategy, participating_resources=resources or ["cpu"],
             artifact=ModelArtifact(foundation=model.name, auxiliary_artifacts=list(shards.values())),
-            options={"transport": "llama-server", "server_port": port, "context_size": CONTEXT, "argv": args[1:]},
+            options={"transport": "llama-server", "server_port": port, "context_size": CONTEXT, "argv": args[1:],
+                     **({"placement_environment": placement_env} if placement_env else {})},
         )
         binding = ProfileValidation(runtime=identity, profile_id=profile.id, artifact_key=profile.artifact.key,
                                     resources=profile.participating_resources, strategy=strategy, options=profile.options,
