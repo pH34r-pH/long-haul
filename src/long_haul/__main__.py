@@ -54,6 +54,10 @@ def _parser() -> argparse.ArgumentParser:
     native.add_argument("--profile-id", required=True)
     native.add_argument("--raw", required=True)
     native.add_argument("--output", required=True)
+
+    from .local_cli import add_commands
+
+    add_commands(sub)
     return parser
 
 
@@ -133,6 +137,10 @@ def _replay_trajectory(args) -> None:
 def main() -> None:
     parser = _parser()
     args = parser.parse_args()
+    if args.command == "local":
+        from .local_cli import run
+
+        raise SystemExit(run(args))
     handlers = {
         "show": _show,
         "discover": _discover,

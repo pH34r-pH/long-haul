@@ -221,8 +221,12 @@ class LlamaServerAdapter:
                                              'parse_special': True, 'with_pieces': False}, deadline)
         return _tokens(reply.get('tokens'))
 
-    def apply_template(self, messages: list[dict], *, deadline: float) -> str:
-        prompt = self._post('/apply-template', {'messages': messages}, deadline).get('prompt')
+    def apply_template(self, messages: list[dict], *, deadline: float,
+                       template_kwargs: dict | None = None) -> str:
+        payload = {'messages': messages}
+        if template_kwargs is not None:
+            payload['chat_template_kwargs'] = template_kwargs
+        prompt = self._post('/apply-template', payload, deadline).get('prompt')
         if not isinstance(prompt, str) or not prompt:
             raise ValueError("native template did not produce a prompt")
         return prompt
