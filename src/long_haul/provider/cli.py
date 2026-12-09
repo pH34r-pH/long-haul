@@ -87,8 +87,10 @@ def run(args: argparse.Namespace) -> int:
             return 0
         scheduler = _scheduler()
         if args.action == "install":
-            report = lifecycle.install(args.config, layout=layout, settings=settings, scheduler=scheduler, pi=args.pi,
-                                       runtime=args.runtime, source=args.source, replace_legacy=args.replace_legacy)
+            options = lifecycle.InstallOptions(pi=args.pi, runtime=args.runtime, source=args.source,
+                                               replace_legacy=args.replace_legacy)
+            report = lifecycle.install(args.config, layout=layout, settings=settings, scheduler=scheduler,
+                                       options=options)
             print(json.dumps(report, indent=2))
             print(f"Installed and off. Turn it on with: {report['commands']['on']}")
             return 0

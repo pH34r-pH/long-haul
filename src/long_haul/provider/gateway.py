@@ -100,54 +100,77 @@ class Manager:
         entry = self.config.model(model_id)
         if entry is None:
             raise ProviderUnavailable(404, f"unknown model {model_id!r}", "model_not_found")
+        ready, previous = self._claim(model_id)
+        if ready is not None:
+            return ready
+        try:
+            backend = self._start_claimed(entry, previous)
+        except ProviderUnavailable:
+            self._abandon_claim()
+            raise
+        except BaseException as error:
+            self._abandon_claim()
+            raise ProviderUnavailable(502, f"{model_id} could not start: {error}", "backend_failed") from error
+        return self._complete_claim(backend)
+
+    def _claim(self, model_id: str) -> tuple[backends.BackendProcess | None, backends.BackendProcess | None]:
+        """Wait for a turn. Returns (running server to use, None) or (None, server to replace) once claimed."""
         deadline = time.monotonic() + self.wait_seconds
         with self._cond:
             while True:
-                if self._closed:
-                    raise ProviderUnavailable(503, "the Long Haul provider is shutting down", "shutting_down")
-                active = self._active
-                if active is not None and not active.alive() and self._in_flight == 0:
-                    self._event("backend_exited", model=active.model_id, code=active.process.returncode)
-                    self._active = None
-                    self._slot.release()
-                    active = None
-                if active is not None and active.model_id == model_id and self._starting is None:
-                    self._in_flight += 1
-                    self._last_used = time.monotonic()
-                    return active
+                ready = self._ready_for(model_id)
+                if ready is not None:
+                    return ready, None
                 if self._starting is None and self._in_flight == 0:
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    busy = self._starting or (active.model_id if active else "another request")
-                    raise ProviderUnavailable(503, f"{busy} is busy; retry when it finishes", "busy")
-                self._cond.wait(timeout=min(remaining, 1.0))
-            previous, self._active = self._active, None
-            self._starting = model_id
+                    previous, self._active = self._active, None
+                    self._starting = model_id
+                    return None, previous
+                self._wait_turn(deadline)
+
+    def _ready_for(self, model_id: str) -> backends.BackendProcess | None:
+        """With the lock held: the running server for `model_id`, counted as in use, or None."""
+        if self._closed:
+            raise ProviderUnavailable(503, "the Long Haul provider is shutting down", "shutting_down")
+        active = self._active
+        if active is not None and not active.alive() and self._in_flight == 0:
+            self._event("backend_exited", model=active.model_id, code=active.process.returncode)
+            self._active = None
+            self._slot.release()
+            return None
+        if active is None or active.model_id != model_id or self._starting is not None:
+            return None
+        self._in_flight += 1
+        self._last_used = time.monotonic()
+        return active
+
+    def _wait_turn(self, deadline: float) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            busy = self._starting or (self._active.model_id if self._active else "another request")
+            raise ProviderUnavailable(503, f"{busy} is busy; retry when it finishes", "busy")
+        self._cond.wait(timeout=min(remaining, 1.0))
+
+    def _start_claimed(self, entry: ModelEntry, previous: backends.BackendProcess | None) -> backends.BackendProcess:
+        if previous is not None:
+            self._stop(previous, "switch")
+        decision = self.admission.get(max_age=15)
+        if not decision.admitted:
+            raise ProviderUnavailable(503, f"local inference is deferred: {decision.reason}", "admission_deferred")
+        if not self._slot.try_acquire():
+            raise ProviderUnavailable(503, "another Long Haul local model session owns this workstation's model slot",
+                                      "slot_busy")
         try:
-            if previous is not None:
-                self._stop(previous, "switch")
-            decision = self.admission.get(max_age=15)
-            if not decision.admitted:
-                raise ProviderUnavailable(503, f"local inference is deferred: {decision.reason}", "admission_deferred")
-            if not self._slot.try_acquire():
-                raise ProviderUnavailable(503, "another Long Haul local model session owns this workstation's "
-                                               "model slot", "slot_busy")
-            try:
-                backend = self._launch(entry)
-            except BaseException:
-                self._slot.release()
-                raise
-        except ProviderUnavailable:
-            with self._cond:
-                self._starting = None
-                self._cond.notify_all()
+            return self._launch(entry)
+        except BaseException:
+            self._slot.release()
             raise
-        except BaseException as error:
-            with self._cond:
-                self._starting = None
-                self._cond.notify_all()
-            raise ProviderUnavailable(502, f"{model_id} could not start: {error}", "backend_failed") from error
+
+    def _abandon_claim(self) -> None:
+        with self._cond:
+            self._starting = None
+            self._cond.notify_all()
+
+    def _complete_claim(self, backend: backends.BackendProcess) -> backends.BackendProcess:
         with self._cond:
             self._starting = None
             self._active = backend
@@ -380,71 +403,92 @@ class _Handler(BaseHTTPRequestHandler):
             return self._proxy(path)
         return self._error(404, "not found", "not_found")
 
-    def _proxy(self, path: str) -> None:
+    def _read_payload(self) -> tuple[bytes, dict[str, Any]] | None:
+        """The request body and its JSON object, or None after answering with the error."""
         length = self.headers.get("Content-Length")
         if length is None or not length.isdigit():
-            return self._error(411, "a Content-Length is required", "length_required")
+            self._error(411, "a Content-Length is required", "length_required")
+            return None
         if int(length) > MAX_BODY:
-            return self._error(413, "request body too large", "too_large")
+            self._error(413, "request body too large", "too_large")
+            return None
         body = self.rfile.read(int(length))
         try:
             payload = json.loads(body)
         except ValueError:
-            return self._error(400, "request body is not JSON", "invalid_json")
+            payload = None
         if not isinstance(payload, dict):
-            return self._error(400, "request body is not a JSON object", "invalid_json")
-        config = self.server.config
-        model_id = payload.get("model") or config.default_model
+            self._error(400, "request body is not a JSON object", "invalid_json")
+            return None
+        return body, payload
+
+    def _proxy(self, path: str) -> None:
+        read = self._read_payload()
+        if read is None:
+            return None
+        body, payload = read
+        manager = self.server.manager
+        model_id = str(payload.get("model") or self.server.config.default_model)
         record: dict[str, Any] = {"ts": _iso(), "event": "request", "path": path, "model": model_id,
                                   **summarize(payload)}
         started = time.monotonic()
         try:
-            backend = self.server.manager.acquire(str(model_id))
+            backend = manager.acquire(model_id)
         except ProviderUnavailable as unavailable:
             record.update(status=unavailable.status, error=unavailable.kind, message=unavailable.message,
                           duration_s=round(time.monotonic() - started, 3))
-            self.server.manager.telemetry.write(record)
+            manager.telemetry.write(record)
             return self._error(unavailable.status, unavailable.message, unavailable.kind)
         record["cold_start"] = backend.started >= started
-        sent_headers = False
+        try:
+            record.update(self._forward(backend, path, body, started, record["stream"]))
+        finally:
+            manager.release()
+            record["duration_s"] = round(time.monotonic() - started, 3)
+            manager.telemetry.write(record)
+        return None
+
+    def _forward(self, backend: backends.BackendProcess, path: str, body: bytes, started: float,
+                 stream: bool) -> dict[str, Any]:
         connection = http.client.HTTPConnection("127.0.0.1", backend.port, timeout=3600)
+        relayed = False
         try:
             connection.request("POST", path, body=body, headers={
                 "Content-Type": "application/json", "Accept": self.headers.get("Accept", "*/*"),
                 "Authorization": f"Bearer {backend.api_key}"})
             response = connection.getresponse()
-            self.send_response(response.status)
-            content_type = response.getheader("Content-Type")
-            if content_type:
-                self.send_header("Content-Type", content_type)
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            sent_headers = True
-            tail, first, total = bytearray(), None, 0
-            while True:
-                chunk = response.read1(65536)
-                if not chunk:
-                    break
-                if first is None:
-                    first = round(time.monotonic() - started, 3)
-                self.wfile.write(chunk)
-                self.wfile.flush()
-                total += len(chunk)
-                tail += chunk
-                if len(tail) > 262_144:
-                    del tail[:-262_144]
-            record.update(status=response.status, ttfb_s=first, response_bytes=total,
-                          **usage_from(bytes(tail), record["stream"]))
+            self._relay_headers(response)
+            relayed = True
+            first, total, tail = self._relay_body(response, started)
+            return {"status": response.status, "ttfb_s": first, "response_bytes": total, **usage_from(tail, stream)}
         except (OSError, http.client.HTTPException) as error:
-            record.update(status=502, error="backend_connection", message=str(error))
-            if not sent_headers:
-                self._error(502, f"{model_id} connection failed: {error}", "backend_connection")
+            if not relayed:
+                self._error(502, f"{backend.model_id} connection failed: {error}", "backend_connection")
+            return {"status": 502, "error": "backend_connection", "message": str(error)}
         finally:
             connection.close()
-            self.server.manager.release()
-            record["duration_s"] = round(time.monotonic() - started, 3)
-            self.server.manager.telemetry.write(record)
-        return None
+
+    def _relay_headers(self, response: http.client.HTTPResponse) -> None:
+        self.send_response(response.status)
+        content_type = response.getheader("Content-Type")
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+
+    def _relay_body(self, response: http.client.HTTPResponse, started: float) -> tuple[float | None, int, bytes]:
+        """Stream the body through as it arrives; keep its end for usage and timing fields."""
+        tail, first, total = bytearray(), None, 0
+        while chunk := response.read1(65536):
+            if first is None:
+                first = round(time.monotonic() - started, 3)
+            self.wfile.write(chunk)
+            self.wfile.flush()
+            total += len(chunk)
+            tail += chunk
+            if len(tail) > 262_144:
+                del tail[:-262_144]
+        return first, total, bytes(tail)
 
 
 def _configure_logging(layout: Layout) -> None:

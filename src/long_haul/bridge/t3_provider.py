@@ -1,8 +1,8 @@
 """Offer a model running on this fleet machine as a provider in the local T3 Code.
 
 ``llama-server`` serves one model on loopback behind a random key, the Pi coding agent talks to
-it, and T3 Code lists Pi as the provider "Long Haul Fleet". The module uses the standard library
-only, so a host can keep a copy and run it as a script.
+it, and T3 Code lists Pi as the provider "Long Haul Fleet". It uses the standard library only
+and runs as `python -m long_haul.bridge.t3_provider`. `long-haul provider` supersedes it on Windows.
 """
 
 from __future__ import annotations
@@ -19,29 +19,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from ..provider.pi_files import SCHEMA_EXTENSION as _SCHEMA_EXTENSION
+from ..provider.pi_files import write_json as _write_json
+
 INSTANCE_ID = "long_haul_fleet"
 DISPLAY_NAME = "Long Haul Fleet"
 PI_PROVIDER = "long-haul-fleet"
 _LOG_LIMIT = 5_000_000
-# llama-server compiles tool schemas into a grammar and rejects some regular expressions and large
-# bounds in them. The tools still check their own arguments, so the model is not told those limits.
-_SCHEMA_EXTENSION = """const BOUNDS = ["pattern", "minLength", "maxLength", "minItems", "maxItems"];
-
-// A property that happens to share a keyword's name has an object as its value and is kept.
-const relax = (node) => {
-  if (Array.isArray(node)) return node.map(relax);
-  if (node === null || typeof node !== "object") return node;
-  const kept = Object.entries(node).filter(([key, value]) => !BOUNDS.includes(key) || typeof value === "object");
-  return Object.fromEntries(kept.map(([key, value]) => [key, relax(value)]));
-};
-
-export default function (pi) {
-  pi.on("before_provider_request", (event) => {
-    if (!Array.isArray(event.payload?.tools)) return undefined;
-    return { ...event.payload, tools: relax(event.payload.tools) };
-  });
-}
-"""
 
 
 @dataclass(frozen=True)
@@ -109,13 +93,6 @@ def t3_instance(node: ModelNode, agent_dir: Path) -> dict[str, Any]:
             "launchArgs": "--no-approve",
         },
     }
-
-
-def _write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".partial")
-    partial.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
-    partial.replace(path)
 
 
 def set_instance(settings: Path, instance: dict[str, Any] | None) -> None:

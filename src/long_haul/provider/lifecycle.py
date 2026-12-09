@@ -16,11 +16,13 @@ import http.client
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ from .config import ProviderConfig, load, missing_files
 from .gateway import SERVICE
 from .layout import Layout
 from .pi_agent import write_agent_dir
+from .pi_files import write_json
 from .scheduler import TASK_NAME, TaskScheduler, current_user, task_enabled, task_xml
 
 LEGACY_TASK = "Long Haul Fleet model"
@@ -46,13 +49,6 @@ class ProviderError(RuntimeError):
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-def _write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".partial")
-    partial.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
-    partial.replace(path)
 
 
 def read_manifest(layout: Layout) -> dict[str, Any]:
@@ -251,44 +247,70 @@ def _restore_legacy(scheduler: TaskScheduler, settings: Path, legacy: dict[str, 
 
 
 # -- commands ----------------------------------------------------------------------------------
-def install(config_path: Path, *, layout: Layout, settings: Path, scheduler: TaskScheduler,
-            pi: Path | None = None, runtime: str = "venv", source: Path | None = None,
-            replace_legacy: bool = False) -> dict[str, Any]:
+@dataclass(frozen=True)
+class InstallOptions:
+    pi: Path | None = None  # an existing pi or pi.cmd; otherwise the configured one or a fresh npm install
+    runtime: str = "venv"  # "venv": private environment under the root; "current": this interpreter
+    source: Path | None = None  # Long Haul source for the private environment
+    replace_legacy: bool = False
+
+
+def _validated(config_path: Path, layout: Layout) -> ProviderConfig:
     config = load(config_path)
     missing = missing_files(config)
     if missing:
         raise ProviderError("files named in the configuration are missing:\n  " + "\n  ".join(missing))
-    for entry in config.models:  # validates each profile's option combination before anything is written
+    for entry in config.models:  # each profile's option combination is checked before anything is written
         launch_spec(entry, 1, layout.state / "backend.key", "check")
-    previous = json.loads(layout.manifest.read_text(encoding="utf-8")) if layout.manifest.exists() else None
-    if previous and gateway_up(_config(layout).port):
-        raise ProviderError("the provider is on; run `long-haul provider off` before reinstalling")
-    if previous and previous.get("instance_id") not in (None, config.instance_id):
-        t3_settings.remove_instance(settings, previous["instance_id"])
+    return config
 
+
+def _previous_install(layout: Layout, settings: Path, config: ProviderConfig) -> dict[str, Any] | None:
+    if not layout.manifest.exists():
+        return None
+    previous = json.loads(layout.manifest.read_text(encoding="utf-8"))
+    if gateway_up(_config(layout).port):
+        raise ProviderError("the provider is on; run `long-haul provider off` before reinstalling")
+    if previous.get("instance_id") not in (None, config.instance_id):
+        t3_settings.remove_instance(settings, previous["instance_id"])
+    return previous
+
+
+def _write_config_and_key(layout: Layout, config: ProviderConfig) -> str:
     layout.ensure()
     layout.config.write_text(config.model_dump_json(indent=2) + "\n", encoding="utf-8")
     if not layout.gateway_key.exists():
-        import secrets
-
         layout.gateway_key.write_text(secrets.token_urlsafe(32) + "\n", encoding="ascii")
-    key = layout.gateway_key.read_text(encoding="ascii").strip()
-    python, windowed, runtime_owned = _prepare_runtime(layout, runtime, source)
-    pi_binary, pi_owned = _prepare_pi(config, layout, pi)
-    write_agent_dir(layout.agent, config, key)
-    shim = write_shim(layout, python.with_name("long-haul.exe")) if runtime_owned else None
+    return layout.gateway_key.read_text(encoding="ascii").strip()
 
+
+def _register(layout: Layout, settings: Path, scheduler: TaskScheduler, config: ProviderConfig,
+              windowed: Path, pi_binary: Path) -> bool:
+    """Create the disabled task and the hidden T3 entry. Returns True when the T3 backup was taken now."""
     arguments = f'-m long_haul provider serve --root "{layout.root}"'
     scheduler.create(TASK_NAME, task_xml(user=current_user(), command=windowed, arguments=arguments,
                                          working_directory=layout.root, enabled=False))
     backed_up = t3_settings.backup_once(settings, layout.t3_backup)
     t3_settings.put_instance(settings, config.instance_id,
                              t3_settings.instance(config, layout.agent, pi_binary, enabled=False))
-    legacy = previous.get("legacy") if previous else None
-    if replace_legacy:
-        legacy = _retire_legacy(scheduler, settings, layout) or legacy
+    return backed_up
 
-    manifest = {
+
+def install(config_path: Path, *, layout: Layout, settings: Path, scheduler: TaskScheduler,
+            options: InstallOptions | None = None) -> dict[str, Any]:
+    options = options or InstallOptions()
+    config = _validated(config_path, layout)
+    previous = _previous_install(layout, settings, config)
+    key = _write_config_and_key(layout, config)
+    python, windowed, runtime_owned = _prepare_runtime(layout, options.runtime, options.source)
+    pi_binary, pi_owned = _prepare_pi(config, layout, options.pi)
+    write_agent_dir(layout.agent, config, key)
+    shim = write_shim(layout, python.with_name("long-haul.exe")) if runtime_owned else None
+    backed_up = _register(layout, settings, scheduler, config, windowed, pi_binary)
+    legacy = previous.get("legacy") if previous else None
+    if options.replace_legacy:
+        legacy = _retire_legacy(scheduler, settings, layout) or legacy
+    write_json(layout.manifest, {
         "schema_version": 1,
         "installed": previous["installed"] if previous else _now(),
         "updated": _now(),
@@ -301,8 +323,7 @@ def install(config_path: Path, *, layout: Layout, settings: Path, scheduler: Tas
         "t3_backup": str(layout.t3_backup) if layout.t3_backup.exists() else None,
         "shim": str(shim) if shim else None,
         "legacy": legacy,
-    }
-    _write_json(layout.manifest, manifest)
+    })
     command = "long-haul-provider" if shim else f'"{python.with_name("long-haul.exe")}" provider'
     return {"installed": str(layout.root), "state": "off", "models": [entry.id for entry in config.models],
             "default_model": config.default_model, "t3_backup_created": backed_up, "legacy": legacy,

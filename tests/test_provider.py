@@ -26,6 +26,8 @@ from long_haul.provider.layout import Layout
 from long_haul.provider.scheduler import TASK_NAME, task_enabled, task_xml
 
 FAKE_SERVER = Path(__file__).parent / "fixtures" / "fake_openai_server.py"
+CURRENT = lifecycle.InstallOptions(runtime="current")
+LEGACY = lifecycle.InstallOptions(runtime="current", replace_legacy=True)
 
 
 def _free_port() -> int:
@@ -219,7 +221,7 @@ def test_install_then_switch_on_and_off_then_uninstall(tmp_path, fake_gateway):
     scheduler = FakeScheduler(on_run=lambda: fake_gateway.update(up=True))
     args = {"layout": layout, "settings": settings, "scheduler": scheduler}
 
-    report = lifecycle.install(_write_config(tmp_path), runtime="current", **args)
+    report = lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
     assert report["state"] == "off" and report["default_model"] == "qwen4-35b-a3b"
     assert not task_enabled(scheduler.export(TASK_NAME)) and not fake_gateway["up"]
     assert t3_settings.get_instance(settings, "long_haul")["enabled"] is False
@@ -246,12 +248,12 @@ def test_reinstall_requires_off_and_keeps_the_original_backup(tmp_path, fake_gat
     layout = Layout(tmp_path / "root")
     scheduler = FakeScheduler(on_run=lambda: fake_gateway.update(up=True))
     args = {"layout": layout, "settings": settings, "scheduler": scheduler}
-    lifecycle.install(_write_config(tmp_path), runtime="current", **args)
+    lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
     lifecycle.turn_on(**args)
     with pytest.raises(lifecycle.ProviderError, match="provider is on"):
-        lifecycle.install(_write_config(tmp_path), runtime="current", **args)
+        lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
     lifecycle.turn_off(**args)
-    lifecycle.install(_write_config(tmp_path, idle_seconds=600), runtime="current", **args)
+    lifecycle.install(_write_config(tmp_path, idle_seconds=600), options=CURRENT, **args)
     assert json.loads(layout.t3_backup.read_text(encoding="utf-8")) == {"providerInstances": {}}
     assert json.loads(layout.config.read_text(encoding="utf-8"))["idle_seconds"] == 600
 
@@ -273,7 +275,7 @@ def test_shim_runs_the_private_cli_from_path_and_uninstall_removes_it(tmp_path, 
 
     settings = tmp_path / "settings.json"
     args = {"layout": layout, "settings": settings, "scheduler": FakeScheduler()}
-    lifecycle.install(_write_config(tmp_path), runtime="current", **args)
+    lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
     manifest = json.loads(layout.manifest.read_text(encoding="utf-8"))
     layout.manifest.write_text(json.dumps(manifest | {"shim": str(shim)}), encoding="utf-8")
     assert str(shim) in lifecycle.uninstall(**args)["removed"] and not shim.exists()
@@ -282,7 +284,7 @@ def test_shim_runs_the_private_cli_from_path_and_uninstall_removes_it(tmp_path, 
 def test_uninstall_from_the_private_environment_defers_the_folder_delete(tmp_path, fake_gateway, monkeypatch):
     layout = Layout(tmp_path / "root")
     args = {"layout": layout, "settings": tmp_path / "settings.json", "scheduler": FakeScheduler()}
-    lifecycle.install(_write_config(tmp_path), runtime="current", **args)
+    lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
     deferred = []
     monkeypatch.setattr(lifecycle.sys, "executable", str(layout.venv / "Scripts" / "python.exe"))
     monkeypatch.setattr(lifecycle, "_delete_after_exit", lambda root, shim: deferred.append((root, shim)))
@@ -302,7 +304,7 @@ def test_replace_legacy_retires_the_single_model_provider_and_can_restore_it(tmp
     scheduler.create(lifecycle.LEGACY_TASK, legacy_xml)
     args = {"layout": layout, "settings": settings, "scheduler": scheduler}
 
-    report = lifecycle.install(_write_config(tmp_path), runtime="current", replace_legacy=True, **args)
+    report = lifecycle.install(_write_config(tmp_path), options=LEGACY, **args)
     assert lifecycle.LEGACY_TASK not in scheduler.tasks
     assert t3_settings.get_instance(settings, lifecycle.LEGACY_INSTANCE) is None
     assert report["legacy"]["instance"]["value"] == legacy_entry
@@ -320,7 +322,7 @@ def test_install_lists_missing_model_files(tmp_path, fake_gateway):
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(lifecycle.ProviderError, match="absent.gguf"):
         lifecycle.install(path, layout=Layout(tmp_path / "root"), settings=tmp_path / "s.json",
-                          scheduler=FakeScheduler(), runtime="current")
+                          scheduler=FakeScheduler(), options=CURRENT)
     assert not (tmp_path / "root").exists()
 
 
@@ -387,28 +389,42 @@ def test_gateway_needs_its_key_and_lists_every_model(gateway):
     assert _call(port, "POST", "/v1/chat/completions", {"model": "gamma", "messages": []})[0] == 404
 
 
+def _records(layout: Layout) -> list[dict]:
+    lines = (layout.logs / "requests.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]
+
+
 def test_gateway_starts_switches_and_streams_one_model_at_a_time(gateway):
-    server, layout = gateway()
+    server, _ = gateway()
     port = server.config.port
     tool = {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}
     status, body = _chat(port, "alpha", tools=[tool])
-    assert status == 200 and json.loads(body)["choices"][0]["message"]["content"] == "alpha:alpha"
-    first = server.manager.status()["backend"]
-    assert first["model"] == "alpha" and first["state"] == "ready"
+    assert status == 200
+    assert json.loads(body)["choices"][0]["message"]["content"] == "alpha:alpha"
+    assert server.manager.status()["backend"]["model"] == "alpha"
+    assert server.manager.status()["backend"]["state"] == "ready"
 
     status, body = _chat(port, "beta", stream=True)
-    assert status == 200 and b"data: [DONE]" in body and b'"beta"' in body
+    assert status == 200
+    assert b"data: [DONE]" in body
+    assert b'"beta"' in body
     assert server.manager.status()["backend"]["model"] == "beta"
 
-    records = [json.loads(line) for line in (layout.logs / "requests.jsonl").read_text(encoding="utf-8").splitlines()]
-    events = [r["event"] for r in records]
-    assert events.count("backend_ready") == 2 and {"event": "backend_stopped", "model": "alpha",
-                                                     "reason": "switch"}.items() <= next(
-        r for r in records if r["event"] == "backend_stopped").items()
-    requests = [r for r in records if r["event"] == "request"]
-    assert requests[0]["tools"] == 1 and requests[0]["tool_names"] == ["read"] and requests[0]["cold_start"]
-    assert requests[0]["usage"]["prompt_tokens"] == 11 and requests[1]["timings"]["predicted_n"] == 3
-    assert requests[1]["stream"] is True and requests[1]["chars"]["user"] > 0
+
+def test_gateway_logs_switches_and_request_sizes(gateway):
+    server, layout = gateway()
+    tool = {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}
+    _chat(server.config.port, "alpha", tools=[tool])
+    _chat(server.config.port, "beta", stream=True)
+    records = _records(layout)
+    assert [r["model"] for r in records if r["event"] == "backend_ready"] == ["alpha", "beta"]
+    stopped = [r for r in records if r["event"] == "backend_stopped"]
+    assert [(r["model"], r["reason"]) for r in stopped] == [("alpha", "switch")]
+    first, second = (r for r in records if r["event"] == "request")
+    assert (first["tools"], first["tool_names"], first["cold_start"]) == (1, ["read"], True)
+    assert first["usage"]["prompt_tokens"] == 11
+    assert (second["stream"], second["timings"]["predicted_n"]) == (True, 3)
+    assert second["chars"]["user"] > 0
 
 
 def test_gateway_defers_when_the_admission_policy_says_no(gateway):
