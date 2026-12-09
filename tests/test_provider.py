@@ -315,6 +315,19 @@ def test_replace_legacy_retires_the_single_model_provider_and_can_restore_it(tmp
     assert t3_settings.get_instance(settings, lifecycle.LEGACY_INSTANCE) == legacy_entry
 
 
+def test_private_environment_always_receives_the_current_source(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(lifecycle.subprocess, "run", lambda argv, **_: calls.append(argv))
+    layout = Layout(tmp_path / "root")
+    python = lifecycle._venv_python(layout.venv)
+    python.parent.mkdir(parents=True)
+    python.write_text("", encoding="utf-8")  # an existing environment: no `venv` call
+    lifecycle._prepare_runtime(layout, "venv", tmp_path / "src")
+    assert [call[-1] for call in calls] == [str(tmp_path / "src")] * 2
+    assert "--force-reinstall" not in calls[0]  # dependencies first
+    assert {"--force-reinstall", "--no-deps"} <= set(calls[1])  # same version, new code: replace it
+
+
 def test_install_lists_missing_model_files(tmp_path, fake_gateway):
     raw = _three_models(tmp_path)
     raw["models"][0]["backend"]["model"] = str(tmp_path / "absent.gguf")

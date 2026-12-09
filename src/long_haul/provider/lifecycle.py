@@ -163,8 +163,11 @@ def _prepare_runtime(layout: Layout, runtime: str, source: Path | None) -> tuple
     if not _venv_python(layout.venv).is_file():
         subprocess.run([sys.executable, "-m", "venv", str(layout.venv)], check=True, creationflags=_NO_WINDOW)
     python = _venv_python(layout.venv)
-    subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--quiet",
-                    "--upgrade", str(source or _source_root())], check=True, creationflags=_NO_WINDOW)
+    pip = [str(python), "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--quiet"]
+    tree = str(source or _source_root())
+    subprocess.run([*pip, tree], check=True, creationflags=_NO_WINDOW)  # dependencies
+    # The package version does not change between source revisions, so replace the package itself explicitly.
+    subprocess.run([*pip, "--force-reinstall", "--no-deps", tree], check=True, creationflags=_NO_WINDOW)
     windowed = _venv_python(layout.venv, windowed=True)
     return python, windowed if windowed.is_file() else python, True
 
