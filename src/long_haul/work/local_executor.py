@@ -1,0 +1,229 @@
+"""Run a specified local task against pinned Git source on Windows."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+from dataclasses import replace
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .contracts import (
+    EvidenceState,
+    PredicateEvidence,
+    PredicateKind,
+    WorkContract,
+    WorkDisposition,
+    evaluate_work,
+)
+from .local_context import Source, TaskContext, implement
+from .local_git import LocalGit, windows_path
+
+
+class SourceLines(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str
+    start: int = Field(ge=1)
+    end: int = Field(ge=1)
+
+
+class LocalTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str
+    contract: WorkContract
+    core: list[str | SourceLines] = Field(min_length=1)
+    evidence: list[str | SourceLines] = Field(default_factory=list)
+    research: list[str] = Field(default_factory=list)
+    output_reserve: int = Field(default=2048, ge=512, le=6144)
+
+
+class Edit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str
+    before: str | None
+    after: str
+
+
+class CandidateEdits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    edits: list[Edit] = Field(min_length=1)
+
+
+def _json(path, data):
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _source(git, entries, selection):
+    path = windows_path(selection if isinstance(selection, str) else selection.path)
+    if path not in entries:
+        raise ValueError(f"source is absent from the pinned revision: {path}")
+    text = git.source_text(entries[path])
+    if isinstance(selection, str):
+        return Source(path, text)
+    lines = text.splitlines(keepends=True)
+    if not selection.start <= selection.end <= len(lines):
+        raise ValueError(f"invalid source range for {path}")
+    return Source(f"{path}:{selection.start}-{selection.end}", "".join(lines[selection.start - 1:selection.end]))
+
+
+def _replacements(git, contract, entries, proposal):
+    found = set()
+    replacements = {}
+    for edit in CandidateEdits.model_validate(proposal).edits:
+        path = windows_path(edit.path)
+        if not contract.permits_path(path) or path.casefold() in found:
+            raise ValueError(f"candidate edit is out of scope or repeated: {path}")
+        found.add(path.casefold())
+        if edit.before is None:
+            if path in entries or any(key.casefold() == path.casefold() for key in entries):
+                raise ValueError(f"candidate creation would overwrite a tracked path: {path}")
+            replacements[path] = ("100644", edit.after.encode("utf-8"))
+            continue
+        if path not in entries:
+            raise ValueError(f"candidate replacement target is missing: {path}")
+        old = git.source_text(entries[path])
+        if not edit.before or old.count(edit.before) != 1 or edit.before == edit.after:
+            raise ValueError(f"candidate edit needs a unique exact match and a change: {path}")
+        replacements[path] = (entries[path][0], old.replace(edit.before, edit.after, 1).encode("utf-8"))
+    return replacements
+
+
+def _validate_checks(contract, entries):
+    for predicate in contract.success_predicates:
+        if predicate.kind == PredicateKind.ARTIFACT and predicate.artifact_path:
+            windows_path(predicate.artifact_path)
+            continue
+        command = predicate.command
+        if len(command) < 2 or command[0] != "python":
+            raise ValueError(f"{predicate.predicate_id} requires a pinned Python check entry point")
+        program = windows_path(command[1])
+        if (program not in entries or entries[program][0] not in {"100644", "100755"}
+                or contract.permits_path(program)):
+            raise ValueError(f"checker must be a tracked file outside candidate edit scope: {program}")
+
+
+def _evaluate(git, commit, contract, out, deadline):
+    from .windows_local_check import python_check
+
+    evidence = []
+    with tempfile.TemporaryDirectory(prefix="long-haul-eval-") as directory:
+        arena = Path(directory)
+        candidate = arena / "candidate"
+        candidate.mkdir()
+        git.materialize(commit, candidate)
+        for predicate in contract.success_predicates:
+            if predicate.kind == PredicateKind.ARTIFACT:
+                state = EvidenceState.PASS if (candidate / predicate.artifact_path).is_file() else EvidenceState.FAIL
+                detail = f"artifact {predicate.artifact_path}"
+            elif time.monotonic() >= deadline:
+                state, detail = EvidenceState.UNKNOWN, "wall budget expired before check"
+            else:
+                _, program, *arguments = predicate.command
+                result = python_check(arena, candidate, program, arguments, timeout=max(.001, deadline - time.monotonic()))
+                index = len(evidence) + 1
+                (out / f"check-{index}.stdout").write_bytes(result.stdout)
+                (out / f"check-{index}.stderr").write_bytes(result.stderr)
+                if result.status != "completed":
+                    state, detail = EvidenceState.UNKNOWN, f"Windows AppContainer: {result.status}"
+                elif result.returncode != 0:
+                    state = EvidenceState.FAIL
+                    text = (result.stderr or result.stdout)[-3500:].decode("utf-8", errors="replace").strip()
+                    detail = f"exit {result.returncode}\n{text}"
+                else:
+                    state, detail = EvidenceState.PASS, "Windows AppContainer check passed"
+            evidence.append(PredicateEvidence(predicate_id=predicate.predicate_id, state=state, source="local-evaluator",
+                                              detail=detail, artifact_fingerprint=f"git:{commit}"))
+    return evidence
+
+
+def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
+    contract = task.contract
+    core = [_source(git, entries, item) for item in task.core]
+    evidence = [_source(git, entries, item) for item in task.evidence]
+    specification = (contract.objective + "\n" + contract.context +
+                     "\nAllowed paths: " + ", ".join(contract.allowed_paths) +
+                     "\nAcceptance: " + "\n".join(item.description for item in contract.success_predicates))
+    return TaskContext(specification, core, evidence, task.research)
+
+
+def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory) -> dict:
+    if os.name != "nt":
+        raise NotImplementedError("native local evaluation currently requires Windows")
+    base = git.require_commit(task.revision)
+    contract = task.contract
+    if contract.repository_work is not None or contract.flash_execution is not None:
+        raise ValueError("use a local work contract with locally defined checks")
+    entries = {path: (permissions, oid) for path, permissions, oid in git.entries(base)}
+    _validate_checks(contract, entries)
+    initial_context = context = _task_context(git, task, entries)
+    out.mkdir(parents=True, exist_ok=True)
+    _json(out / "task.json", task.model_dump(mode="json"))
+    deadline = time.monotonic() + contract.budget.wall_seconds
+    attempts = []
+    summary = {"contract": contract.contract_id, "base_commit": base, "attempts": attempts,
+               "disposition": WorkDisposition.INCOMPLETE.value}
+    _json(out / "result.json", summary)
+    for index in range(1, contract.budget.max_attempts + 1):
+        if time.monotonic() >= deadline:
+            break
+        attempt = out / f"attempt-{index}"
+        attempt.mkdir()
+        with session_factory(attempt, deadline) as session:
+            proposal, route = implement(session, context, mode=mode,
+                                        reserve=task.output_reserve, max_tokens=contract.budget.max_tokens_per_attempt)
+        _json(attempt / "proposal.json", proposal)
+        _json(attempt / "route.json", route)
+        replacements = _replacements(git, contract, entries, proposal)
+        commit = git.commit(base, replacements, attempt / "candidate.index")
+        if git.changed(base, commit) != replacements.keys():
+            raise ValueError("actual Git commit fails the edit scope check")
+        (attempt / "candidate.patch").write_bytes(git.run("diff", "--binary", "--no-ext-diff", "--no-textconv", base, commit))
+        observations = _evaluate(git, commit, contract, attempt, deadline)
+        result = evaluate_work(contract, observations)
+        receipt = {"commit": commit, "route": route, "evaluation": result.model_dump(mode="json"),
+                   "evidence": [item.model_dump(mode="json") for item in observations]}
+        attempts.append(receipt)
+        summary.update(disposition=result.disposition.value, candidate_commit=commit)
+        _json(out / "result.json", summary)
+        if result.disposition is WorkDisposition.ACCEPTED:
+            worktree = out / "worktree"
+            git.review_worktree(commit, worktree)
+            summary["worktree"] = str(worktree)
+            break
+        if not any(item.state is EvidenceState.FAIL for item in observations):
+            break
+        details = "\n".join(item.detail for item in observations if item.state is EvidenceState.FAIL)
+        context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
+                          core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
+                          research=[])
+        mode = "auto"
+    _json(out / "result.json", summary)
+    return summary
+
+
+def demo(root: Path) -> tuple[LocalGit, LocalTask]:
+    root.mkdir(parents=True)
+    git = LocalGit(root)
+    git.run("init", "--quiet", "--template=")
+    (root / "counter.py").write_bytes(b'def counter_label(count: int) -> str:\n    return f"{count} items"\n')
+    (root / "verify.py").write_bytes(
+        b'from counter import counter_label\n\n'
+        b'assert counter_label(1) == "1 item"\nassert counter_label(0) == "0 items"\n'
+        b'assert counter_label(12) == "12 items"\n'
+    )
+    git.run("add", "--", "counter.py", "verify.py")
+    git.run("commit", "--quiet", "-m", "Seed the local executor demo")
+    return git, LocalTask.model_validate({
+        "revision": git.run("rev-parse", "HEAD").decode().strip(),
+        "contract": {
+            "contract_id": "local-demo-counter", "mission_id": "local-demo",
+            "objective": "Fix counter_label so one item is singular and all other counts use the plural.",
+            "allowed_paths": ["counter.py"], "budget": {"wall_seconds": 600, "max_attempts": 2},
+            "success_predicates": [{"predicate_id": "counter-labels", "kind": "test",
+                                    "description": "Render 0 items, 1 item, and 12 items.",
+                                    "command": ["python", "verify.py"]}],
+        },
+        "core": ["counter.py"],
+    })

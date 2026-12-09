@@ -82,6 +82,8 @@ See [repository boundary](docs/repository-boundary.md) and [exact-source Fleet h
 
 ## Development
 
+On Windows, the local executor can turn a pinned task into a reviewed Git worktree using a local `llama-server` and native AppContainer checks. Start with the [Windows local executor](docs/windows-local-executor.md).
+
 Use the pinned repository environment (`pyproject.toml`, `uv.lock`, and the checked-in `devenv` definition) rather than copying tool versions from old notes. Run the repository CI-equivalent tests before submitting changes.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.

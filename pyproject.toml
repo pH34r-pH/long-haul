@@ -13,6 +13,9 @@ dependencies = [
   "PyYAML>=6.0",
 ]
 
+[project.scripts]
+long-haul = "long_haul.__main__:main"
+
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0",
