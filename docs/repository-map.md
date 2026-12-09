@@ -31,6 +31,7 @@ The normal data flow is discovery or a checked-in fixture → normalized domain 
 | Planning and evidence | [`src/long_haul/scheduler/core.py`](../src/long_haul/scheduler/core.py), [`src/long_haul/benchmarks/`](../src/long_haul/benchmarks/) | Validations and measured observations produce eligible/ranked candidates | Require exact profile, placement, runtime, workload, and compatible evidence |
 | Durable state | [`src/long_haul/events/store.py`](../src/long_haul/events/store.py) | Append-only events materialize fleet state | Never rewrite historical events or turn a projection into authority |
 | Work and acceptance | [`src/long_haul/work/`](../src/long_haul/work/) | Contracts produce bounded attempts, checkpoints, progress telemetry, and evidence packets | External predicates decide completion; worker self-report does not |
+| Local model provider for T3 | [`src/long_haul/provider/`](../src/long_haul/provider/), [`docs/local-provider.md`](local-provider.md) | Configuration becomes a Pi agent folder, a per-user task, a T3 settings entry and a loopback gateway that starts one model server at a time | Keep install reversible and `off` distinct from `uninstall`; keep admission and the shared model slot on every start path |
 | Decisions | [`src/long_haul/decisions/engine.py`](../src/long_haul/decisions/engine.py) | Independent positions become a recorded resolution | Preserve dissent and enforce scoped authority |
 | Public contracts | [`contracts/`](../contracts/), [`crew/`](../crew/) | Requirements tooling and registry fixtures | Keep machine-readable contracts durable and fixtures labelled |
 | Public infrastructure | [`infra/azure/`](../infra/azure/) | Reference-only deployment/IaC | Do not put private Fleet state or credentials here |
@@ -56,6 +57,7 @@ Use the narrowest command that covers the changed boundary, then run the full re
 | Vessel leases and resource lifecycle | `python -m pytest -q tests/test_ephemeral.py tests/test_models.py tests/test_core.py` |
 | Scheduler/runtime/benchmark evidence | `python -m pytest -q tests/test_scheduler_evidence.py tests/test_benchmark_scheduler.py tests/test_anchorage_benchmark_harness.py tests/test_llama_preflight.py tests/test_llama_bench_import.py` |
 | Work contracts, evaluator, checkpoints, progress, Pi adapter | `python -m pytest -q tests/test_work_contracts.py tests/test_evaluator.py tests/test_checkpoints.py tests/test_progress.py tests/test_pi_rpc.py` |
+| Local executor and T3 provider | `python -m pytest -q tests/test_provider.py tests/test_local_executor.py tests/test_bridge_t3_provider.py` |
 | Discovery/parsers | `python -m pytest -q tests/test_parsers.py tests/test_windows_discovery.py tests/test_reference.py` |
 | Contracts/requirements | `python -m unittest tools.test_requirements tools.test_requirements_boundaries` |
 | Packaging | `python -m pytest -q tests/test_offline_package.py && python scripts/build_offline_package.py --output-dir /tmp/long-haul-offline-package` |

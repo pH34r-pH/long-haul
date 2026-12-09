@@ -1,0 +1,497 @@
+"""Loopback OpenAI-compatible gateway in front of the provider's model servers.
+
+Pi sends every request here with the model id the user picked in T3. The gateway starts that
+model's server on first use (when the admission policy allows it), switches servers when another
+model is requested, unloads after `idle_seconds` or when the policy defers local inference, and
+records a size and timing line per request. Only one model server runs at a time: the GPUs hold one
+model, and the slot lock is shared with `long-haul local`.
+"""
+from __future__ import annotations
+
+import hmac
+import http.client
+import json
+import logging
+import os
+import secrets
+import socket
+import threading
+import time
+from collections import deque
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
+from typing import Any
+from urllib.parse import urlsplit
+
+from . import backends
+from .admission import AdmissionCache
+from .config import ModelEntry, ProviderConfig
+from .layout import Layout
+
+SERVICE = "long-haul-provider"
+MAX_BODY = 32 * 1024 * 1024
+_log = logging.getLogger("long_haul.provider")
+
+
+def _iso(epoch: float | None = None) -> str:
+    return datetime.fromtimestamp(time.time() if epoch is None else epoch, UTC).isoformat(timespec="seconds")
+
+
+class ProviderUnavailable(Exception):
+    def __init__(self, status: int, message: str, kind: str):
+        super().__init__(message)
+        self.status, self.message, self.kind = status, message, kind
+
+
+class Telemetry:
+    """One JSON line per request and lifecycle event, for status and for benchmarking the T3 form."""
+
+    def __init__(self, path):
+        self.path = path
+        self._lock = threading.Lock()
+
+    def write(self, record: dict[str, Any]) -> None:
+        line = json.dumps(record, ensure_ascii=True, default=str) + "\n"
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self.path.exists() and self.path.stat().st_size > 64 * 1024 * 1024:
+                self.path.replace(self.path.with_suffix(self.path.suffix + ".1"))
+            with self.path.open("a", encoding="utf-8") as stream:
+                stream.write(line)
+
+
+class Manager:
+    """Owns the single running model server."""
+
+    def __init__(self, config: ProviderConfig, layout: Layout, *, telemetry: Telemetry,
+                 slot: backends.SlotLock | None = None, idle_seconds: float | None = None,
+                 wait_seconds: float = 900):
+        self.config = config
+        self.layout = layout
+        self.telemetry = telemetry
+        self.idle_seconds = config.idle_seconds if idle_seconds is None else idle_seconds
+        self.wait_seconds = wait_seconds
+        self.admission = AdmissionCache(config.admission)
+        self._slot = slot or backends.SlotLock()
+        self._cond = threading.Condition()
+        self._active: backends.BackendProcess | None = None
+        self._starting: str | None = None
+        self._in_flight = 0
+        self._last_used = time.monotonic()
+        self._closed = False
+        self._events: deque[dict[str, Any]] = deque(maxlen=50)
+        self._job = None
+        if os.name == "nt":
+            from ..windows_bounded_process import _create_job
+
+            self._job = _create_job()  # closing it (or the gateway dying) ends every model server
+
+    # -- events -------------------------------------------------------------------------------
+    def _event(self, kind: str, **fields: Any) -> None:
+        record = {"ts": _iso(), "event": kind, **fields}
+        self._events.append(record)
+        self.telemetry.write(record)
+        _log.info("%s %s", kind, fields)
+
+    # -- request path -------------------------------------------------------------------------
+    def acquire(self, model_id: str) -> backends.BackendProcess:
+        """Return the running server for `model_id`, starting or switching to it first."""
+        entry = self.config.model(model_id)
+        if entry is None:
+            raise ProviderUnavailable(404, f"unknown model {model_id!r}", "model_not_found")
+        deadline = time.monotonic() + self.wait_seconds
+        with self._cond:
+            while True:
+                if self._closed:
+                    raise ProviderUnavailable(503, "the Long Haul provider is shutting down", "shutting_down")
+                active = self._active
+                if active is not None and not active.alive() and self._in_flight == 0:
+                    self._event("backend_exited", model=active.model_id, code=active.process.returncode)
+                    self._active = None
+                    self._slot.release()
+                    active = None
+                if active is not None and active.model_id == model_id and self._starting is None:
+                    self._in_flight += 1
+                    self._last_used = time.monotonic()
+                    return active
+                if self._starting is None and self._in_flight == 0:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    busy = self._starting or (active.model_id if active else "another request")
+                    raise ProviderUnavailable(503, f"{busy} is busy; retry when it finishes", "busy")
+                self._cond.wait(timeout=min(remaining, 1.0))
+            previous, self._active = self._active, None
+            self._starting = model_id
+        try:
+            if previous is not None:
+                self._stop(previous, "switch")
+            decision = self.admission.get(max_age=15)
+            if not decision.admitted:
+                raise ProviderUnavailable(503, f"local inference is deferred: {decision.reason}", "admission_deferred")
+            if not self._slot.try_acquire():
+                raise ProviderUnavailable(503, "another Long Haul local model session owns this workstation's "
+                                               "model slot", "slot_busy")
+            try:
+                backend = self._launch(entry)
+            except BaseException:
+                self._slot.release()
+                raise
+        except ProviderUnavailable:
+            with self._cond:
+                self._starting = None
+                self._cond.notify_all()
+            raise
+        except BaseException as error:
+            with self._cond:
+                self._starting = None
+                self._cond.notify_all()
+            raise ProviderUnavailable(502, f"{model_id} could not start: {error}", "backend_failed") from error
+        with self._cond:
+            self._starting = None
+            self._active = backend
+            self._in_flight += 1
+            self._last_used = time.monotonic()
+            self._cond.notify_all()
+            return backend
+
+    def release(self) -> None:
+        with self._cond:
+            self._in_flight = max(0, self._in_flight - 1)
+            self._last_used = time.monotonic()
+            self._cond.notify_all()
+
+    def _launch(self, entry: ModelEntry) -> backends.BackendProcess:
+        port = backends.free_port()
+        api_key = secrets.token_urlsafe(32)
+        key_file = self.layout.state / "backend.key"
+        key_file.parent.mkdir(parents=True, exist_ok=True)
+        key_file.write_text(api_key + "\n", encoding="ascii")
+        launch = backends.launch_spec(entry, port, key_file, api_key)
+        backend = backends.start(entry.id, launch, port, api_key, self.layout.logs / f"backend-{entry.id}.log", self._job)
+        self._event("backend_starting", model=entry.id, pid=backend.process.pid, port=port)
+        try:
+            backends.wait_ready(backend, entry.startup_seconds)
+        except BaseException:
+            backends.stop(backend)
+            self._event("backend_failed", model=entry.id, code=backend.process.returncode)
+            raise
+        self._event("backend_ready", model=entry.id, pid=backend.process.pid, ready_seconds=backend.ready_seconds)
+        return backend
+
+    def _stop(self, backend: backends.BackendProcess, reason: str) -> None:
+        backends.stop(backend)
+        self._slot.release()
+        self._event("backend_stopped", model=backend.model_id, reason=reason,
+                    uptime_seconds=round(time.monotonic() - backend.started, 1))
+
+    # -- housekeeping -------------------------------------------------------------------------
+    def _take_if_unused(self, backend: backends.BackendProcess) -> bool:
+        with self._cond:
+            if self._active is backend and self._in_flight == 0 and self._starting is None:
+                self._active = None
+                return True
+            return False
+
+    def maintain(self) -> None:
+        """Unload after idle time, when the policy defers local inference, or after a crash."""
+        with self._cond:
+            active = self._active
+            if active is None or self._starting is not None or self._in_flight:
+                return
+            idle = time.monotonic() - self._last_used
+        if not active.alive():
+            if self._take_if_unused(active):
+                self._slot.release()
+                self._event("backend_exited", model=active.model_id, code=active.process.returncode)
+            return
+        reason = None
+        if idle >= self.idle_seconds:
+            reason = f"idle for {idle:.0f} s"
+        elif self.config.admission is not None:
+            decision = self.admission.get()
+            if not decision.admitted:
+                reason = f"admission: {decision.reason}"
+        if reason and self._take_if_unused(active):
+            self._stop(active, reason)
+
+    def unload(self, reason: str) -> bool:
+        """Stop the running model now, even mid-request (operator request or shutdown)."""
+        with self._cond:
+            active, self._active = self._active, None
+        if active is None:
+            return False
+        self._stop(active, reason)
+        return True
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+        self.unload("gateway shutdown")
+        if self._job is not None:
+            kernel, handle = self._job
+            kernel.CloseHandle(handle)
+            self._job = None
+
+    def status(self) -> dict[str, Any]:
+        with self._cond:
+            active, starting, in_flight, last_used = self._active, self._starting, self._in_flight, self._last_used
+        backend = None
+        if starting is not None:
+            backend = {"model": starting, "state": "starting"}
+        elif active is not None:
+            backend = {"model": active.model_id, "state": "ready" if active.alive() else "exited",
+                       "pid": active.process.pid, "port": active.port, "since": _iso(active.started_wall),
+                       "ready_seconds": active.ready_seconds, "in_flight": in_flight,
+                       "idle_seconds": round(time.monotonic() - last_used, 1)}
+        decision = self.admission.last
+        return {
+            "backend": backend,
+            "slot_held": self._slot.held,
+            "admission": None if decision is None else {"admitted": decision.admitted, "reason": decision.reason,
+                                                        "checked": _iso(decision.checked)},
+            "events": list(self._events)[-20:],
+        }
+
+
+def summarize(payload: dict[str, Any]) -> dict[str, Any]:
+    """Sizes of what a request carries, without its content."""
+    chars: dict[str, int] = {}
+    messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+    for message in messages:
+        if isinstance(message, dict):
+            role = str(message.get("role", "?"))
+            chars[role] = chars.get(role, 0) + len(json.dumps(message.get("content"), ensure_ascii=False))
+    tools = payload.get("tools") if isinstance(payload.get("tools"), list) else []
+    names = [str((tool.get("function") or {}).get("name", "?")) for tool in tools if isinstance(tool, dict)]
+    return {
+        "stream": bool(payload.get("stream")),
+        "messages": len(messages),
+        "chars": chars,
+        "tools": len(tools),
+        "tools_chars": len(json.dumps(tools, ensure_ascii=False)) if tools else 0,
+        "tool_names": names[:200],
+        "max_tokens": payload.get("max_tokens") or payload.get("max_completion_tokens"),
+    }
+
+
+def usage_from(tail: bytes, stream: bool) -> dict[str, Any]:
+    """Pull `usage` and llama.cpp `timings` from the end of a response, when present."""
+    text = tail.decode("utf-8", errors="replace")
+    candidates = []
+    if stream:
+        candidates = [line[5:].strip() for line in reversed(text.splitlines()) if line.startswith("data:")]
+    else:
+        candidates = [text]
+    for candidate in candidates:
+        try:
+            value = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and ("usage" in value or "timings" in value):
+            found: dict[str, Any] = {}
+            if isinstance(value.get("usage"), dict):
+                found["usage"] = value["usage"]
+            if isinstance(value.get("timings"), dict):
+                found["timings"] = {key: value["timings"][key] for key in
+                                    ("prompt_n", "prompt_ms", "predicted_n", "predicted_ms", "prompt_per_second",
+                                     "predicted_per_second", "cache_n") if key in value["timings"]}
+            return found
+    return {}
+
+
+class Gateway(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # never share the port with a second gateway
+
+    def __init__(self, config: ProviderConfig, manager: Manager, api_key: str):
+        self.config = config
+        self.manager = manager
+        self.api_key = api_key
+        self.started = time.time()
+        super().__init__(("127.0.0.1", config.port), _Handler)
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def status(self) -> dict[str, Any]:
+        return {"service": SERVICE, "pid": os.getpid(), "port": self.config.port, "started": _iso(self.started),
+                "default_model": self.config.default_model, "models": [entry.id for entry in self.config.models],
+                **self.manager.status()}
+
+    def stop(self) -> None:
+        self.manager.close()
+        self.shutdown()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server: Gateway
+    protocol_version = "HTTP/1.0"
+    server_version = "LongHaulProvider/1"
+
+    def log_message(self, format, *args):
+        _log.debug("%s %s", self.address_string(), format % args)
+
+    def _json(self, status: int, value: Any) -> None:
+        body = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, status: int, message: str, kind: str) -> None:
+        self._json(status, {"error": {"message": message, "type": kind, "code": kind}})
+
+    def _authorized(self) -> bool:
+        header = self.headers.get("Authorization", "")
+        token = header[7:].strip() if header.startswith("Bearer ") else self.headers.get("x-api-key", "")
+        return hmac.compare_digest(token.encode(), self.server.api_key.encode())
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path == "/healthz":
+            return self._json(200, {"ok": True, "service": SERVICE, "pid": os.getpid()})
+        if not self._authorized():
+            return self._error(401, "missing or invalid API key", "unauthorized")
+        if path in ("/v1/models", "/models"):
+            data = [{"id": entry.id, "object": "model", "owned_by": "long-haul", "name": entry.label,
+                     "context_length": entry.context} for entry in self.server.config.models]
+            return self._json(200, {"object": "list", "data": data})
+        if path == "/admin/status":
+            return self._json(200, self.server.status())
+        return self._error(404, "not found", "not_found")
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if not self._authorized():
+            return self._error(401, "missing or invalid API key", "unauthorized")
+        if path == "/admin/shutdown":
+            self._json(202, {"stopping": True})
+            threading.Thread(target=self.server.stop, name="provider-shutdown", daemon=True).start()
+            return None
+        if path == "/admin/unload":
+            return self._json(200, {"unloaded": self.server.manager.unload("operator request")})
+        if path in ("/v1/chat/completions", "/v1/completions"):
+            return self._proxy(path)
+        return self._error(404, "not found", "not_found")
+
+    def _proxy(self, path: str) -> None:
+        length = self.headers.get("Content-Length")
+        if length is None or not length.isdigit():
+            return self._error(411, "a Content-Length is required", "length_required")
+        if int(length) > MAX_BODY:
+            return self._error(413, "request body too large", "too_large")
+        body = self.rfile.read(int(length))
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return self._error(400, "request body is not JSON", "invalid_json")
+        if not isinstance(payload, dict):
+            return self._error(400, "request body is not a JSON object", "invalid_json")
+        config = self.server.config
+        model_id = payload.get("model") or config.default_model
+        record: dict[str, Any] = {"ts": _iso(), "event": "request", "path": path, "model": model_id,
+                                  **summarize(payload)}
+        started = time.monotonic()
+        try:
+            backend = self.server.manager.acquire(str(model_id))
+        except ProviderUnavailable as unavailable:
+            record.update(status=unavailable.status, error=unavailable.kind, message=unavailable.message,
+                          duration_s=round(time.monotonic() - started, 3))
+            self.server.manager.telemetry.write(record)
+            return self._error(unavailable.status, unavailable.message, unavailable.kind)
+        record["cold_start"] = backend.started >= started
+        sent_headers = False
+        connection = http.client.HTTPConnection("127.0.0.1", backend.port, timeout=3600)
+        try:
+            connection.request("POST", path, body=body, headers={
+                "Content-Type": "application/json", "Accept": self.headers.get("Accept", "*/*"),
+                "Authorization": f"Bearer {backend.api_key}"})
+            response = connection.getresponse()
+            self.send_response(response.status)
+            content_type = response.getheader("Content-Type")
+            if content_type:
+                self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            sent_headers = True
+            tail, first, total = bytearray(), None, 0
+            while True:
+                chunk = response.read1(65536)
+                if not chunk:
+                    break
+                if first is None:
+                    first = round(time.monotonic() - started, 3)
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                total += len(chunk)
+                tail += chunk
+                if len(tail) > 262_144:
+                    del tail[:-262_144]
+            record.update(status=response.status, ttfb_s=first, response_bytes=total,
+                          **usage_from(bytes(tail), record["stream"]))
+        except (OSError, http.client.HTTPException) as error:
+            record.update(status=502, error="backend_connection", message=str(error))
+            if not sent_headers:
+                self._error(502, f"{model_id} connection failed: {error}", "backend_connection")
+        finally:
+            connection.close()
+            self.server.manager.release()
+            record["duration_s"] = round(time.monotonic() - started, 3)
+            self.server.manager.telemetry.write(record)
+        return None
+
+
+def _configure_logging(layout: Layout) -> None:
+    layout.logs.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(layout.logs / "gateway.log", maxBytes=8 * 1024 * 1024, backupCount=2,
+                                  encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    root = logging.getLogger("long_haul.provider")
+    root.handlers[:] = [handler]
+    root.setLevel(logging.INFO)
+
+
+def serve(layout: Layout) -> int:
+    """Run the gateway until `/admin/shutdown` (used by `long-haul provider off`)."""
+    from .config import ProviderConfig
+
+    _configure_logging(layout)
+    config = ProviderConfig.model_validate_json(layout.config.read_text(encoding="utf-8"))
+    api_key = layout.gateway_key.read_text(encoding="ascii").strip()
+    telemetry = Telemetry(layout.logs / "requests.jsonl")
+    manager = Manager(config, layout, telemetry=telemetry)
+    try:
+        server = Gateway(config, manager, api_key)
+    except OSError as error:
+        _log.error("cannot listen on 127.0.0.1:%s: %s", config.port, error)
+        manager.close()
+        return 3
+    layout.gateway_state.write_text(json.dumps({"pid": os.getpid(), "port": config.port, "started": _iso()}) + "\n",
+                                    encoding="utf-8")
+    stop = threading.Event()
+
+    def housekeeping():
+        while not stop.wait(5):
+            try:
+                manager.maintain()
+            except Exception:  # noqa: BLE001 - housekeeping must keep running; the error is logged
+                _log.exception("housekeeping failed")
+
+    threading.Thread(target=housekeeping, name="provider-housekeeping", daemon=True).start()
+    _log.info("listening on 127.0.0.1:%s with models %s", config.port, [entry.id for entry in config.models])
+    telemetry.write({"ts": _iso(), "event": "gateway_started", "pid": os.getpid(), "port": config.port})
+    try:
+        server.serve_forever(poll_interval=0.5)
+    finally:
+        stop.set()
+        manager.close()
+        server.server_close()
+        layout.gateway_state.unlink(missing_ok=True)
+        telemetry.write({"ts": _iso(), "event": "gateway_stopped", "pid": os.getpid()})
+    return 0

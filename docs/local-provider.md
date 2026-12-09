@@ -1,0 +1,158 @@
+# Local model provider for T3 Code
+
+`long-haul provider` offers the models on a Windows workstation to the T3 Code on that machine as
+one provider. T3 lists every configured model under it, so a user picks the model per thread the
+same way as for a cloud provider. The [Pi coding agent](https://github.com/earendil-works/pi) runs
+the conversation and sends each request to a loopback gateway, which starts the server for the
+selected model when it is first needed.
+
+## Lifecycle
+
+Install once. After that, one command turns the provider on and one turns it off. Turning it off
+stops everything it runs and hides it in T3, but keeps the installation, so `on` brings it straight
+back. Only `uninstall` removes it.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Off: install
+    Off --> On: on
+    On --> Off: off
+    Off --> Off: install (update)
+    Off --> [*]: uninstall
+    On --> [*]: uninstall (turns off first)
+    state On {
+        [*] --> Idle
+        Idle --> Loaded: request admitted
+        Loaded --> Loaded: request for the same model
+        Loaded --> Loaded: request for another model (switch)
+        Loaded --> Idle: idle timeout, policy deferral or unload
+    }
+```
+
+| Command | What it does | What stays |
+| --- | --- | --- |
+| `long-haul provider install --config <file>` | Writes the configuration, a private gateway environment and the generated Pi agent folder under one root, registers a disabled per-user logon task, and adds the provider to T3 hidden. Re-running it updates a provider that is off. | Nothing runs yet |
+| `long-haul provider on` | Enables and starts the task, waits for the gateway, and shows the provider in T3 | No model loads until a request needs one |
+| `long-haul provider off` | Stops the gateway and its model server, disables the task, and hides the provider in T3 | The whole installation |
+| `long-haul provider status [--json]` | Reports on/off, the T3 entry, the admission decision, the loaded model and the model list | — |
+| `long-haul provider unload` | Stops the loaded model now to free GPU memory; the provider stays on | The provider stays on |
+| `long-haul provider uninstall` | Turns the provider off, deletes the task and the T3 entry, and deletes the root | Model files, which are referenced by path |
+
+The task runs as the current user with least privilege, so no command needs an elevated shell. The
+root defaults to `%LOCALAPPDATA%\LongHaul\provider`; `--root` selects another folder for every
+command. `--t3-settings` selects a T3 settings file other than `~/.t3/userdata/settings.json`.
+
+When `~/.local/bin` is on `PATH`, install also writes `long-haul-provider.cmd` there. It runs the
+provider's private copy of Long Haul, so `long-haul-provider on`, `long-haul-provider off` and
+`long-haul-provider status` work from any shell. Install prints the full path to use instead when
+that folder is not on `PATH`. Uninstall removes the shim with everything else.
+
+## Configuration
+
+One JSON file names the models. Each has a T3 label, a serving context and the server the gateway
+starts for it. Relative file paths are resolved from the configuration file's folder. The first
+release is pinned to these three backend kinds:
+
+| `backend.kind` / `profile` | Server | Use |
+| --- | --- | --- |
+| `llama-server` with `resident-mtp2`, `partial-mmap-mtp2`, `single-cuda` or `cpu` | llama.cpp with the measured flags of the [Windows executor](windows-local-executor.md), including MTP drafting and host-backed expert placement, at the configured context | Qwen4 35B A3B GGUF |
+| `llama-server` with `generic` | llama.cpp with every layer on the selected device and a quantized KV cache | A dense GGUF that fits one GPU |
+| `command` | Any OpenAI-compatible server started from a command line, such as a LookAtMyQuant server | Models that need their own runtime |
+
+```json
+{
+  "port": 8812,
+  "default_model": "qwen4-35b-a3b",
+  "idle_seconds": 900,
+  "admission": {"command": ["pwsh", "-NoProfile", "-File", "C:/ops/Invoke-AnchoragePolicy.ps1", "admit", "local_inference"]},
+  "pi": {"binary": "C:/Users/me/.long-haul/pi/node_modules/.bin/pi.cmd"},
+  "models": [
+    {"id": "qwen4-35b-a3b", "label": "Qwen4 35B A3B (GGUF, MTP)", "context": 32768, "max_output": 4096,
+     "backend": {"kind": "llama-server", "server": "C:/models/llama-b13041/llama-server.exe",
+                 "model": "C:/models/qwen4/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+                 "profile": "resident-mtp2", "devices": "0,1"}},
+    {"id": "qwen4-35b-a3b-lamq", "label": "Qwen4 35B A3B (LookAtMyQuant)", "context": 8192, "max_output": 2048,
+     "backend": {"kind": "command", "health_path": "/health", "api_key_environment": "LAMQ_API_KEY",
+                 "command": ["C:/lamq/.venv-pascal/Scripts/python.exe", "-I", "-X", "utf8", "-u",
+                             "C:/lamq/serve_anchorage.py", "C:/lamq/snapshot", "--port", "{port}", "--context", "{context}"],
+                 "environment": {"CUDA_VISIBLE_DEVICES": "GPU-<uuid>"}}},
+    {"id": "qwen3.5-9b", "label": "Qwen3.5 9B", "context": 49152, "max_output": 8192,
+     "backend": {"kind": "llama-server", "server": "C:/models/llama-b10443/llama-server.exe",
+                 "model": "C:/models/Qwen3.5-9B-Q4_K_M.gguf", "profile": "generic", "devices": "1"}}
+  ]
+}
+```
+
+`command` and `environment` accept `{port}` and `{context}`; an environment value may also use
+`{api_key}`. The key never appears on a command line: the gateway hands it to a llama.cpp server as
+`--api-key-file` and to a command backend through `api_key_environment`.
+
+## Request path
+
+```mermaid
+flowchart LR
+    T3["T3 thread with a selected model"] --> Pi["Pi with the generated agent folder"]
+    Pi -->|"OpenAI request naming the model"| Gateway["Loopback gateway with its own key"]
+    Gateway --> Admit{"Admission policy"}
+    Admit -->|deferred| Deferred["HTTP 503 with the policy's reason"]
+    Admit -->|admitted| Slot{"Workstation model slot"}
+    Slot -->|held by a native run| Busy["HTTP 503 slot_busy"]
+    Slot -->|free| Server["Server for that model, started or switched"]
+    Server --> Stream["Streamed reply to Pi"]
+    Gateway --> Log["Request sizes, usage and timings"]
+```
+
+- **One model at a time.** A request for another model waits for in-flight requests, then stops the
+  current server and starts the requested one. The gateway holds the same workstation lock as
+  `long-haul local`, so a T3 thread and a native task run never load models onto the GPUs together.
+- **Admission.** An optional command decides whether local inference may run. It admits work by
+  exiting 0 and printing a JSON object with `"admitted": true`; exit code 3, `false`, an error or a
+  timeout defers it. The answer is cached for `recheck_seconds` (default 60). A loaded model is
+  unloaded once the policy defers and no request is in flight; new requests receive HTTP 503 with
+  the policy's reason.
+- **Unloading.** A model unloads after `idle_seconds` without requests. Every server runs in a
+  Windows job owned by the gateway, so stopping or killing the gateway also ends the server.
+
+## Sizing in T3
+
+Pi compacts a conversation when it exceeds the model's `contextWindow` minus a reserve. Pi's defaults
+(16,384 reserved and 20,000 recent tokens kept) cannot work in an 8K or 32K window, so the generated
+`settings.json` scales both per model. `pi.tools` in the configuration becomes Pi's `--tools`
+allowlist.
+
+The earlier single-model provider logged T3/Pi requests of about 19,600 tokens before the first user
+turn grew, against about 2,500 for a request without tools. The gateway records every request's
+message, tool and character counts and the tool names in `logs/requests.jsonl`, so the size and
+source of that overhead can be measured per model before tool selection is narrowed. A model whose
+serving context is smaller than T3's opening request cannot answer in T3 until that overhead is
+reduced.
+
+## Files
+
+| Path under the root | Contents |
+| --- | --- |
+| `config.json`, `manifest.json` | Normalized configuration; what install created, including the original T3 settings backup |
+| `venv/` | Private Python environment for the gateway (omitted with `--runtime current`) |
+| `pi/` | Pi, when install placed it there rather than using `--pi` or `pi.binary` |
+| `pi-agent/` | Generated `models.json`, `settings.json` and schema extension; Pi keeps its sessions here |
+| `state/` | Gateway and current model-server keys, gateway process record |
+| `logs/` | `gateway.log`, `backend-<model>.log` per model, `requests.jsonl` |
+| `backups/` | T3 settings before the first install; retired legacy provider, when replaced |
+| `~/.local/bin/long-haul-provider.cmd` | The command shim, the only file install writes outside the root |
+
+T3 owns its settings file. Each change is a short read, modify and atomic write of the provider's
+own `providerInstances` entry, read back to confirm it was kept. The file as it was before the first
+install is copied once and never overwritten.
+
+`install --replace-legacy` retires the earlier `long_haul.bridge.t3_provider` setup: it saves and
+deletes the `Long Haul Fleet model` task, stops the llama.cpp server that task supervised and
+removes the `long_haul_fleet` T3 entry. `uninstall --restore-legacy` puts the task and entry back.
+
+## Current limits
+
+- Windows only, because the task, the job object and the model slot use Windows facilities.
+- The configured contexts are serving targets. The VRAM fit of each model at that context on the
+  host's GPUs has to be measured before treating a profile as qualified.
+- The native `long-haul local` executor and the benchmark harnesses still start their own servers;
+  they share the model slot with the gateway but not its request path. T3-form benchmarks should
+  drive Pi against an installed provider so that the measured path is the one users run.

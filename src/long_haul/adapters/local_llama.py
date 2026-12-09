@@ -97,12 +97,13 @@ def _cuda_devices(strategy: str, devices: str | None) -> list[str]:
     return resources
 
 
-def _server_config(binary, model, port, strategy, devices, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS):
+def _server_config(binary, model, port, strategy, devices, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS,
+                   *, context: int = CONTEXT):
     single = strategy == "single-cuda"
     if not single and options != _DEFAULT_CUDA_OPTIONS:
         raise ValueError("expert placement, MTP depth, KV cache and expert I/O overrides require --profile single-cuda")
     args = [str(binary), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--alias", "long-haul-local",
-            "--no-webui", "-c", str(CONTEXT), "-np", "1", "--no-context-shift", "--no-warmup",
+            "--no-webui", "-c", str(context), "-np", "1", "--no-context-shift", "--no-warmup",
             "--jinja", "--reasoning", "off", "--cache-ram", "0", "--fit", "off", "-t", "6"]
     if strategy == "cpu":
         return [*args, "--device", "none", "-ngl", "0"], [], {}

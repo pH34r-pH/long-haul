@@ -92,6 +92,12 @@ What this does not protect against: any other program on one of the owner's own 
 
 ## Fleet models in T3 Code
 
+[`long-haul provider`](../local-provider.md) replaces this single-model setup on Windows. It installs
+once, switches on and off with one command each, offers every configured model under one T3
+provider, applies the host's admission policy and shares the GPU slot with `long-haul local`.
+`install --replace-legacy` retires a machine's earlier setup and `uninstall --restore-legacy` puts
+it back. The earlier bridge stays available for machines that still run it:
+
 `python -m long_haul.bridge.t3_provider register` offers one local GGUF model to the T3 Code on the
 same machine as the provider **Long Haul Fleet**, and `serve` keeps it running:
 
