@@ -34,6 +34,9 @@ class SingleCudaOptions:
     expert_io: str | None = None
 
 
+_DEFAULT_CUDA_OPTIONS = SingleCudaOptions()
+
+
 def _shards(model: Path) -> list[Path]:
     split = re.fullmatch(r"(.+)-(\d{5})-of-(\d{5})\.gguf", model.name)
     if not split:
@@ -94,9 +97,9 @@ def _cuda_devices(strategy: str, devices: str | None) -> list[str]:
     return resources
 
 
-def _server_config(binary, model, port, strategy, devices, options: SingleCudaOptions = SingleCudaOptions()):
+def _server_config(binary, model, port, strategy, devices, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS):
     single = strategy == "single-cuda"
-    if not single and options != SingleCudaOptions():
+    if not single and options != _DEFAULT_CUDA_OPTIONS:
         raise ValueError("expert placement, MTP depth, KV cache and expert I/O overrides require --profile single-cuda")
     args = [str(binary), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--alias", "long-haul-local",
             "--no-webui", "-c", str(CONTEXT), "-np", "1", "--no-context-shift", "--no-warmup",
@@ -191,7 +194,7 @@ def _ready_server(args, env, log_path: Path, adapter: LlamaServerAdapter, port: 
 
 @contextmanager
 def local_completion(*, binary: Path, model: Path, strategy: str, devices: str | None,
-                     out: Path, deadline: float, options: SingleCudaOptions = SingleCudaOptions()) -> Iterator[LocalCompletion]:
+                     out: Path, deadline: float, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS) -> Iterator[LocalCompletion]:
     if strategy not in PROFILES:
         raise ValueError(f"unknown local profile {strategy}")
     binary, model = binary.resolve(strict=True), model.resolve(strict=True)
