@@ -8,7 +8,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from .adapters.local_llama import PROFILES
+from .adapters.local_llama import PROFILES, SingleCudaOptions
 
 
 def add_commands(parent) -> None:
@@ -52,11 +52,12 @@ def run(args: argparse.Namespace) -> int:
         if args.action == "demo":
             git, task = demo(out / "demo-source")
 
+        cuda_options = SingleCudaOptions(cpu_moe_layers=args.cpu_moe_layers, draft_depth=args.draft_depth,
+                                         kv_cache=args.kv_cache, expert_io=args.expert_io)
+
         def session(attempt, deadline):
             return local_completion(binary=args.llama_server, model=args.model, strategy=args.profile,
-                                    devices=args.devices, out=attempt, deadline=deadline,
-                                    cpu_moe_layers=args.cpu_moe_layers, draft_depth=args.draft_depth,
-                                    kv_cache=args.kv_cache, expert_io=args.expert_io)
+                                    devices=args.devices, out=attempt, deadline=deadline, options=cuda_options)
 
         result = run_task(git, task, out, mode=args.mode, session_factory=session)
     except (OSError, ValueError, RuntimeError) as error:

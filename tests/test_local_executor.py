@@ -11,9 +11,9 @@ from contextlib import contextmanager
 
 import pytest
 
-from long_haul.adapters.local_llama import _server_config
+from long_haul.adapters.local_llama import SingleCudaOptions, _server_config
 from long_haul.local_cli import add_commands
-from long_haul.work.local_context import Source, implement
+from long_haul.work.local_context import Source, TaskContext, implement
 from long_haul.work.local_executor import _replacements, demo, run_task
 from long_haul.work.local_git import windows_path
 
@@ -25,9 +25,8 @@ def test_single_cuda_defaults_through_cli():
     add_commands(parser.add_subparsers(required=True))
     args = parser.parse_args(["local", "demo", "--llama-server", "llama-server.exe", "--model", "qwen.gguf",
                               "--profile", "single-cuda"])
-    command, devices, env = _server_config(args.llama_server, args.model, 12345, args.profile, args.devices,
-                                           cpu_moe_layers=args.cpu_moe_layers, draft_depth=args.draft_depth,
-                                           kv_cache=args.kv_cache, expert_io=args.expert_io)
+    options = SingleCudaOptions(args.cpu_moe_layers, args.draft_depth, args.kv_cache, args.expert_io)
+    command, devices, env = _server_config(args.llama_server, args.model, 12345, args.profile, args.devices, options)
     assert devices == ["0"]
     assert command[command.index("-sm") + 1] == "none"
     assert "-ts" not in command
@@ -39,7 +38,7 @@ def test_single_cuda_defaults_through_cli():
 
 def test_single_cuda_separates_weight_placement_draft_depth_and_cache():
     command, devices, env = _server_config("llama-server.exe", "qwen.gguf", 12345, "single-cuda", "GPU-abc",
-                                           cpu_moe_layers=0, draft_depth=0, kv_cache="q8_0")
+                                           SingleCudaOptions(cpu_moe_layers=0, draft_depth=0, kv_cache="q8_0"))
     assert devices == ["GPU-abc"]
     assert env == {}
     assert "-ncmoe" not in command and "--moe-cache-mib" not in command
@@ -48,7 +47,7 @@ def test_single_cuda_separates_weight_placement_draft_depth_and_cache():
     assert command[command.index("-ctk") + 1] == command[command.index("-ctv") + 1] == "q8_0"
 
     command, _, env = _server_config("llama-server.exe", "qwen.gguf", 12345, "single-cuda", None,
-                                     cpu_moe_layers=16, draft_depth=1, expert_io="direct")
+                                     SingleCudaOptions(cpu_moe_layers=16, draft_depth=1, expert_io="direct"))
     assert command[command.index("-ncmoe") + 1] == "16"
     assert command[command.index("--spec-draft-n-max") + 1] == "1"
     assert env == {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}
@@ -65,10 +64,10 @@ def test_cuda_device_counts_and_placement_options_are_validated():
     with pytest.raises(ValueError, match="requires 2"):
         _server_config("llama-server.exe", "qwen.gguf", 12345, "resident-mtp2", "0,0")
     with pytest.raises(ValueError, match="require --profile single-cuda"):
-        _server_config("llama-server.exe", "qwen.gguf", 12345, "cpu", None, draft_depth=0)
+        _server_config("llama-server.exe", "qwen.gguf", 12345, "cpu", None, SingleCudaOptions(draft_depth=0))
     with pytest.raises(ValueError, match="requires CPU-backed experts"):
         _server_config("llama-server.exe", "qwen.gguf", 12345, "single-cuda", None,
-                       cpu_moe_layers=0, expert_io="direct")
+                       SingleCudaOptions(cpu_moe_layers=0, expert_io="direct"))
 
 
 class FixtureCompletion:
@@ -90,14 +89,13 @@ def _reply(before, after):
 def test_rlm_reads_only_listed_sources_and_combines_duplicate_reads():
     plan = {"reads": [{"id": "1", "question": "Which label?"}, {"id": "1", "question": "Plural rule?"}]}
     patch = _reply("old", "new")
-    _, report = implement(FixtureCompletion([plan, "singular at one", patch]), specification="Label",
-                          core=[Source("counter.py", "old")], evidence=[Source("contract", "plural rule")],
-                          research=["Which rules apply?"], mode="rlm", reserve=2048)
+    context = TaskContext("Label", [Source("counter.py", "old")], [Source("contract", "plural rule")],
+                          ["Which rules apply?"])
+    _, report = implement(FixtureCompletion([plan, "singular at one", patch]), context, mode="rlm", reserve=2048)
     assert [call["phase"] for call in report["calls"]] == ["plan", "read-1", "implementation"]
     with pytest.raises(ValueError, match="listed catalog"):
         implement(FixtureCompletion([{"reads": [{"id": "../../private", "question": "read"}]}]),
-                  specification="Label", core=[], evidence=[Source("contract", "rule")],
-                  research=["Which rules apply?"], mode="rlm", reserve=2048)
+                  context, mode="rlm", reserve=2048)
 
 
 @pytest.mark.parametrize("value", [".GIT/config", "aux.txt", "src/end.", "src/data:stream", "../escape", "x\\f"])

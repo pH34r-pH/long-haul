@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,7 +18,7 @@ from .contracts import (
     WorkDisposition,
     evaluate_work,
 )
-from .local_context import Source, implement
+from .local_context import Source, TaskContext, implement
 from .local_git import LocalGit, windows_path
 
 
@@ -137,6 +138,16 @@ def _evaluate(git, commit, contract, out, deadline):
     return evidence
 
 
+def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
+    contract = task.contract
+    core = [_source(git, entries, item) for item in task.core]
+    evidence = [_source(git, entries, item) for item in task.evidence]
+    specification = (contract.objective + "\n" + contract.context +
+                     "\nAllowed paths: " + ", ".join(contract.allowed_paths) +
+                     "\nAcceptance: " + "\n".join(item.description for item in contract.success_predicates))
+    return TaskContext(specification, core, evidence, task.research)
+
+
 def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory) -> dict:
     if os.name != "nt":
         raise NotImplementedError("native local evaluation currently requires Windows")
@@ -146,11 +157,7 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         raise ValueError("use a local work contract with locally defined checks")
     entries = {path: (permissions, oid) for path, permissions, oid in git.entries(base)}
     _validate_checks(contract, entries)
-    core = [_source(git, entries, item) for item in task.core]
-    evidence = [_source(git, entries, item) for item in task.evidence]
-    specification = (contract.objective + "\n" + contract.context +
-                     "\nAllowed paths: " + ", ".join(contract.allowed_paths) +
-                     "\nAcceptance: " + "\n".join(item.description for item in contract.success_predicates))
+    initial_context = context = _task_context(git, task, entries)
     out.mkdir(parents=True, exist_ok=True)
     _json(out / "task.json", task.model_dump(mode="json"))
     deadline = time.monotonic() + contract.budget.wall_seconds
@@ -164,8 +171,7 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         attempt = out / f"attempt-{index}"
         attempt.mkdir()
         with session_factory(attempt, deadline) as session:
-            proposal, route = implement(session, specification=specification, core=core, evidence=evidence,
-                                        research=task.research if index == 1 else [], mode=mode if index == 1 else "auto",
+            proposal, route = implement(session, context, mode=mode,
                                         reserve=task.output_reserve, max_tokens=contract.budget.max_tokens_per_attempt)
         _json(attempt / "proposal.json", proposal)
         _json(attempt / "route.json", route)
@@ -189,8 +195,10 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         if not any(item.state is EvidenceState.FAIL for item in observations):
             break
         details = "\n".join(item.detail for item in observations if item.state is EvidenceState.FAIL)
-        specification += "\n\nReview of a failed candidate:\n" + details
-        core = [*core[:len(task.core)], Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))]
+        context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
+                          core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
+                          research=[])
+        mode = "auto"
     _json(out / "result.json", summary)
     return summary
 

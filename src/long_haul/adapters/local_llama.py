@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..models import InferenceProfile, ModelArtifact
@@ -23,6 +24,14 @@ from .llama_server import LlamaServerAdapter
 CONTEXT = 8192
 PROFILES = ("resident-mtp2", "partial-mmap-mtp2", "single-cuda", "cpu")
 TEMPLATE = {"enable_thinking": False, "conversational_mode": False}
+
+
+@dataclass(frozen=True)
+class SingleCudaOptions:
+    cpu_moe_layers: int | None = None
+    draft_depth: int | None = None
+    kv_cache: str | None = None
+    expert_io: str | None = None
 
 
 def _shards(model: Path) -> list[Path]:
@@ -76,24 +85,31 @@ def _owns_listener(port: int, pid: int) -> bool:
                for row in range(1, 1 + 6 * values[0], 6))
 
 
-def _server_config(binary, model, port, strategy, devices, *, cpu_moe_layers=None,
-                   draft_depth=None, kv_cache=None, expert_io=None):
+def _cuda_devices(strategy: str, devices: str | None) -> list[str]:
     single = strategy == "single-cuda"
-    if not single and any(value is not None for value in (cpu_moe_layers, draft_depth, kv_cache, expert_io)):
+    resources = (devices or ("0" if single else "0,1")).split(",")
+    required = 1 if single else 2
+    if len(resources) != required or len(set(resources)) != required or not all(resources):
+        raise ValueError(f"{strategy} requires {required} distinct CUDA device ID(s)")
+    return resources
+
+
+def _server_config(binary, model, port, strategy, devices, options: SingleCudaOptions = SingleCudaOptions()):
+    single = strategy == "single-cuda"
+    if not single and options != SingleCudaOptions():
         raise ValueError("expert placement, MTP depth, KV cache and expert I/O overrides require --profile single-cuda")
     args = [str(binary), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--alias", "long-haul-local",
             "--no-webui", "-c", str(CONTEXT), "-np", "1", "--no-context-shift", "--no-warmup",
             "--jinja", "--reasoning", "off", "--cache-ram", "0", "--fit", "off", "-t", "6"]
     if strategy == "cpu":
         return [*args, "--device", "none", "-ngl", "0"], [], {}
-    resources = (devices or ("0" if single else "0,1")).split(",")
-    required = 1 if single else 2
-    if len(resources) != required or len(set(resources)) != required or not all(resources):
-        raise ValueError(f"{strategy} requires {required} distinct CUDA device ID(s)")
-    layers = cpu_moe_layers if cpu_moe_layers is not None else {"single-cuda": 32, "partial-mmap-mtp2": 16}.get(strategy, 0)
-    depth = 2 if draft_depth is None else draft_depth
-    cache = kv_cache or "f16"
-    if expert_io and not layers:
+    resources = _cuda_devices(strategy, devices)
+    layers = options.cpu_moe_layers
+    if layers is None:
+        layers = {"single-cuda": 32, "partial-mmap-mtp2": 16}.get(strategy, 0)
+    depth = 2 if options.draft_depth is None else options.draft_depth
+    cache = options.kv_cache or "f16"
+    if options.expert_io and not layers:
         raise ValueError("--expert-io requires CPU-backed experts")
     args += ["-ngl", "99", "-b", "256", "-ub", "256", "-tb", "6", "-fa", "on", "-ctk", cache, "-ctv", cache,
              "--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"]
@@ -103,7 +119,7 @@ def _server_config(binary, model, port, strategy, devices, *, cpu_moe_layers=Non
     if layers:
         args += ["-ncmoe", str(layers), "--moe-cache-mib", "1024", "--moe-cache-cpu-share", "0"]
         if single:
-            placement_env["LLAMA_MOE_CACHE_DIRECT_IO"] = "1" if expert_io == "direct" else "0"
+            placement_env["LLAMA_MOE_CACHE_DIRECT_IO"] = "1" if options.expert_io == "direct" else "0"
     return args, resources, placement_env
 
 
@@ -141,10 +157,41 @@ class LocalCompletion:
 
 
 @contextmanager
+def _ready_server(args, env, log_path: Path, adapter: LlamaServerAdapter, port: int, deadline: float):
+    with log_path.open("wb") as log:
+        kernel, job = _create_job()
+        process = None
+        try:
+            process = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                       stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+            if not kernel.AssignProcessToJobObject(job, int(process._handle)):
+                process.kill()
+                raise ctypes.WinError(ctypes.get_last_error())
+            while process.poll() is None and time.monotonic() < deadline:
+                if _owns_listener(port, process.pid):
+                    try:
+                        # /tokenize is available only when the requested model loaded.
+                        adapter.tokenize("ready", deadline=min(deadline, time.monotonic() + 2))
+                    except (OSError, ValueError):
+                        pass
+                    else:
+                        yield
+                        return
+                time.sleep(.2)
+            raise RuntimeError("the owned llama-server did not become ready; see llama-server.log")
+        finally:
+            closed = bool(kernel.CloseHandle(job))
+            if process is not None:
+                if not closed:
+                    process.kill()
+                process.wait(timeout=10)
+            if not closed:
+                raise OSError("could not close the llama-server process job")
+
+
+@contextmanager
 def local_completion(*, binary: Path, model: Path, strategy: str, devices: str | None,
-                     out: Path, deadline: float, cpu_moe_layers: int | None = None,
-                     draft_depth: int | None = None, kv_cache: str | None = None,
-                     expert_io: str | None = None) -> Iterator[LocalCompletion]:
+                     out: Path, deadline: float, options: SingleCudaOptions = SingleCudaOptions()) -> Iterator[LocalCompletion]:
     if strategy not in PROFILES:
         raise ValueError(f"unknown local profile {strategy}")
     binary, model = binary.resolve(strict=True), model.resolve(strict=True)
@@ -155,10 +202,7 @@ def local_completion(*, binary: Path, model: Path, strategy: str, devices: str |
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
             port = reserve.getsockname()[1]
-        args, resources, placement_env = _server_config(
-            binary, model, port, strategy, devices, cpu_moe_layers=cpu_moe_layers,
-            draft_depth=draft_depth, kv_cache=kv_cache, expert_io=expert_io,
-        )
+        args, resources, placement_env = _server_config(binary, model, port, strategy, devices, options)
         env = _probe_environment("nt", os.environ) | _device_environment(
             {"cuda_visible_devices": ",".join(resources) if resources else "-1"}) | placement_env
         shards = {path.name: _digest(path) for path in _shards(model)}
@@ -177,33 +221,5 @@ def local_completion(*, binary: Path, model: Path, strategy: str, devices: str |
         adapter = LlamaServerAdapter(port, binding, max_json_bytes=4 * 1024 * 1024)
         (out / "runtime.json").write_text(json.dumps({"binding": binding.model_dump(mode="json"), "shards": shards},
                                                      indent=2) + "\n", encoding="utf-8")
-        kernel, job = _create_job()
-        with (out / "llama-server.log").open("wb") as log:
-            process = None
-            try:
-                process = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                           stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-                if not kernel.AssignProcessToJobObject(job, int(process._handle)):
-                    process.kill()
-                    raise ctypes.WinError(ctypes.get_last_error())
-                while process.poll() is None and time.monotonic() < deadline:
-                    if _owns_listener(port, process.pid):
-                        try:
-                            # /tokenize is available only when the requested model loaded.
-                            adapter.tokenize("ready", deadline=min(deadline, time.monotonic() + 2))
-                        except (OSError, ValueError):
-                            time.sleep(.2)
-                        else:
-                            yield LocalCompletion(adapter, profile, deadline)
-                            return
-                    else:
-                        time.sleep(.2)
-                raise RuntimeError("the owned llama-server did not become ready; see llama-server.log")
-            finally:
-                closed = bool(kernel.CloseHandle(job))
-                if process is not None:
-                    if not closed:
-                        process.kill()
-                    process.wait(timeout=10)
-                if not closed:
-                    raise OSError("could not close the llama-server process job")
+        with _ready_server(args, env, out / "llama-server.log", adapter, port, deadline):
+            yield LocalCompletion(adapter, profile, deadline)
