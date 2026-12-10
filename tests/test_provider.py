@@ -102,6 +102,7 @@ def test_each_backend_kind_gets_its_launch_command(tmp_path):
 
     dense = launch_spec(config.model("qwen3.5-9b"), 41001, key_file, "secret")
     assert "-ngl 99" in " ".join(dense.argv) and "-c 49152" in " ".join(dense.argv)
+    assert "--reasoning off" in " ".join(dense.argv)  # reasoning: false in the config
     assert dense.environment["CUDA_VISIBLE_DEVICES"] == "1"
 
     lamq = launch_spec(config.model("qwen4-35b-a3b-lamq"), 41002, key_file, "secret")

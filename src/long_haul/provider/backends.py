@@ -101,7 +101,9 @@ def launch_spec(entry: ModelEntry, port: int, key_file: Path, api_key: str) -> L
             cache = backend.kv_cache or "q8_0"
             argv = [str(backend.server), "-m", str(backend.model), "--host", "127.0.0.1", "--port", str(port),
                     "-c", str(entry.context), "-np", "1", "-ngl", str(backend.gpu_layers), "-fa", "on",
-                    "-ctk", cache, "-ctv", cache, "--jinja", "--no-webui"]
+                    "-ctk", cache, "-ctv", cache, "--jinja", "--no-webui",
+                    # A model Pi is told cannot reason must not spend the reply budget on hidden thinking.
+                    "--reasoning", "auto" if entry.reasoning else "off"]
             resources = backend.devices.split(",") if backend.devices else []
             placement: dict[str, str] = {}
         else:
