@@ -124,10 +124,14 @@ flowchart LR
   current server and starts the requested one. The gateway holds the same workstation lock as
   `long-haul local`, so a T3 thread and a native task run never load models onto the GPUs together.
 - **Admission.** An optional command decides whether local inference may run. It admits work by
-  exiting 0 and printing a JSON object with `"admitted": true`; exit code 3, `false`, an error or a
-  timeout defers it. The answer is cached for `recheck_seconds` (default 60). A loaded model is
-  unloaded once the policy defers and no request is in flight; new requests receive HTTP 503 with
-  the policy's reason.
+  exiting 0 and printing a JSON object with `"admitted": true`. Exit code 3 or `false` is its
+  answer that work must wait; an error, a timeout (`timeout_seconds`, default 45) or missing JSON
+  means it did not answer. A model starts only on a clear yes. An answer is cached for
+  `recheck_seconds` (default 60), and a missing answer is asked again after 10 seconds. A loaded
+  model unloads once the policy answers no and no request is in flight. When the policy fails to
+  answer, the model stays loaded for up to `unanswered_grace_seconds` (default 300) first, so one
+  slow check on a busy host does not force a reload. New requests receive HTTP 503 with the
+  policy's reason.
 - **Unloading.** A model unloads after `idle_seconds` without requests. Every server runs in a
   Windows job owned by the gateway, so stopping or killing the gateway also ends the server.
 
@@ -227,6 +231,40 @@ evaluated only the new messages. The LookAtMyQuant server reports no timings and
 cache, so each of its turns evaluated the whole prompt again. With the full profile its three
 turns took 243 s (after a 39 s start), 167 s and 79 s, generating 89, 55 and 2 tokens. Before the
 output correction, its first turn returned one token and Pi then started compacting the thread.
+
+### Multi-step eval in T3
+
+The opening request shows the cost; a multi-step eval shows whether narrowing costs quality. Six
+coding tasks ran as T3 child threads on the same host, one thread per run, each from a fresh copy
+of its task folder:
+- fixing two bugs without touching the tests;
+- implementing a function from a written spec;
+- renaming a function across a package;
+- changing one setting among decoys;
+- counting log entries where INFO lines mention "ERROR" as a trap;
+- fixing and extending a small command-line tool.
+
+Each run was checked afterwards against hidden tests or a checker script, never against the
+model's own report. Variants of Qwen4 35B A3B shared one server through `variant_of` and
+alternated per task, so neither variant always started with a cached prefix.
+
+| Comparison | Variant | Passed | Total time | Median per task | Prompt tokens evaluated | Largest context |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Full catalog vs narrowed, 6 tasks × 2 | narrowed (4 tools, trimmed prompt) | 10/12 | 416 s | 33 s | 33,371 | 14,965 |
+| | full T3 request (82 tools) | 10/12 | 875 s | 86 s | 159,592 | 32,344 |
+| Search tools, 6 tasks × 1 | narrowed | 5/6 | 315 s | 38 s | 25,932 | 15,035 |
+| | narrowed plus Pi's `grep`, `find`, `ls` | 4/6 | — | 45 s | 31,204 | 25,352 |
+
+Both variants of the first comparison solved the same number of tasks, but the narrowed one
+took less than half the time and evaluated a fifth of the prompt tokens. The full request lost one
+task outright: after its 19,195-token opening, reading the 13K-token log exceeded the 32,768-token
+window, and Pi could not compact enough to continue. The narrowed variant read the same log in its
+own run and passed. Adding Pi's bounded search tools cost 640 tokens per opening request and did
+not help: one of its failures counted every line containing "ERROR" with `grep`. The remaining
+failures were the model's own and occurred in every variant, such as printing `6.0` where the task
+asked for `6`. One search-variant run included an 87-second reload caused by a single slow
+admission check, which is why its total time is omitted; the gateway now keeps a loaded model
+through such a check.
 
 To see what a model receives, create an empty `state/capture-prompts` file under the root. The
 gateway then writes each distinct system prompt and tool catalog once to `logs/captures/`, as

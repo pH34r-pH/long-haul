@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 
 from long_haul.provider import backends, lifecycle, pi_agent, t3_settings
+from long_haul.provider.admission import AdmissionCache, evaluate
 from long_haul.provider.backends import SlotLock, launch_spec
 from long_haul.provider.config import (
+    AdmissionHook,
     HarnessProfile,
     ProviderConfig,
     load,
@@ -547,6 +549,50 @@ def test_gateway_defers_when_the_admission_policy_says_no(gateway):
     error = json.loads(body)["error"]
     assert status == 503 and error["type"] == "admission_deferred" and "mode streaming" in error["message"]
     assert server.manager.status()["backend"] is None
+
+
+def _hook(code: str, **extra) -> AdmissionHook:
+    return AdmissionHook(command=(sys.executable, "-c", code), **extra)
+
+
+ADMIT = "import json; print(json.dumps({'admitted': True}))"
+DENY = "import json, sys; print(json.dumps({'admitted': False, 'mode': 'streaming'})); sys.exit(3)"
+SLOW = "import time; time.sleep(5)"
+
+
+def test_admission_answers_are_told_apart_from_failures_to_answer():
+    assert evaluate(_hook(ADMIT)).admitted
+    deny = evaluate(_hook(DENY))
+    assert (deny.admitted, deny.answered, deny.reason) == (False, True, "mode streaming")
+    for code in (SLOW, "import sys; sys.exit(1)", "print('no json here')"):
+        decision = evaluate(_hook(code, timeout_seconds=0.5))
+        assert (decision.admitted, decision.answered) == (False, False), code
+
+
+def _set_policy(manager: Manager, hook: AdmissionHook) -> None:
+    manager.admission = AdmissionCache(hook)
+    manager.config = manager.config.model_copy(update={"admission": hook})
+
+
+def test_a_loaded_model_outlasts_a_slow_policy_but_not_an_answered_no(gateway):
+    server, layout = gateway(admission={"command": [sys.executable, "-c", ADMIT]})
+    manager, port = server.manager, server.config.port
+    assert _chat(port, "alpha")[0] == 200
+    _set_policy(manager, _hook(SLOW, timeout_seconds=0.5, unanswered_grace_seconds=60))
+    manager.maintain()
+    assert manager.status()["backend"]["model"] == "alpha"  # one timeout does not cost a reload
+    _set_policy(manager, _hook(SLOW, timeout_seconds=0.5, unanswered_grace_seconds=0))
+    manager.maintain()
+    assert manager.status()["backend"] is None  # a policy that stays silent past the grace unloads it
+    _set_policy(manager, _hook(ADMIT))
+    assert _chat(port, "alpha")[0] == 200
+    _set_policy(manager, _hook(DENY))
+    manager.maintain()
+    assert manager.status()["backend"] is None  # an answered no unloads at once
+    records = _records(layout)
+    assert [r["event"] for r in records].count("admission_unanswered") == 1
+    reasons = [r["reason"] for r in records if r["event"] == "backend_stopped"]
+    assert reasons[0].startswith("admission: no answer for") and reasons[1] == "admission: mode streaming"
 
 
 def test_gateway_shares_the_workstation_slot_with_native_runs(gateway, tmp_path):

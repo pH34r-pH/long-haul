@@ -120,12 +120,16 @@ class AdmissionHook(_Strict):
     """A command asked before a model starts, and again while one runs.
 
     It admits the work when it exits 0 and prints a JSON object whose `admitted` field is true.
-    Exit code 3, `admitted: false`, an error or a timeout defers it.
+    Exit code 3 or `admitted: false` is its answer that the work must wait. A model starts only on a
+    clear yes. A loaded model unloads at once on an answered no; when the command fails, times out
+    or prints no answer, the model stays loaded for up to `unanswered_grace_seconds` while the
+    command is asked again, so one slow check on a busy host does not cost a reload.
     """
 
     command: tuple[str, ...] = Field(min_length=1)
     recheck_seconds: float = Field(60, ge=5, le=3600)
-    timeout_seconds: float = Field(20, gt=0, le=120)
+    timeout_seconds: float = Field(45, gt=0, le=120)
+    unanswered_grace_seconds: float = Field(300, ge=0, le=3600)
 
 
 class PiOptions(_Strict):
