@@ -127,12 +127,19 @@ Pi compacts a conversation when it exceeds the model's `contextWindow` minus a r
 `settings.json` scales both per model. `pi.tools` in the configuration becomes Pi's `--tools`
 allowlist.
 
-The earlier single-model provider logged T3/Pi requests of about 19,600 tokens before the first user
-turn grew, against about 2,500 for a request without tools. The gateway records every request's
-message, tool and character counts and the tool names in `logs/requests.jsonl`, so the size and
-source of that overhead can be measured per model before tool selection is narrowed. A model whose
-serving context is smaller than T3's opening request cannot answer in T3 until that overhead is
-reduced.
+The gateway records every request's message, tool and character counts and the tool names in
+`logs/requests.jsonl`. On one Windows host with Qwen4 35B A3B, the opening request of a T3 thread
+measured as follows:
+
+| Client | Tools | Tool schema characters | System prompt characters | Prompt tokens |
+| --- | ---: | ---: | ---: | ---: |
+| T3 thread on the provider | 82: Pi's 4, `tool_search` and 77 T3 tools | 60,290 | 8,885 | 19,195 |
+| Pi run directly with the same agent folder | 4: `read`, `bash`, `edit`, `write` | 2,956 | 3,463 | 1,657 |
+
+Later turns reused the cached prefix: the next request evaluated 17 new tokens against 19,300
+cached ones. The opening request is therefore the cost to plan for. It took 102 seconds there, 98 of
+them prefill. A model whose serving context is smaller than that request cannot answer in T3 until
+the tool set it receives is narrowed.
 
 ## Files
 
