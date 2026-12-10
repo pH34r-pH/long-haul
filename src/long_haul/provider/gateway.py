@@ -451,16 +451,13 @@ class _Handler(BaseHTTPRequestHandler):
         layout = self.server.manager.layout
         if not (layout.state / "capture-prompts").exists():
             return
-        system = _system_texts(payload)
-        key = hashlib.sha256(json.dumps([model_id, system, payload.get("tools")], sort_keys=True,
-                                        ensure_ascii=False).encode()).hexdigest()[:16]
+        capture = {"model": model_id, "system": _system_texts(payload), "system_forwarded": _system_texts(shaped),
+                   "tools": payload.get("tools"), "tools_forwarded": shaped.get("tools")}
+        key = hashlib.sha256(json.dumps(capture, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
         path = layout.logs / "captures" / f"{model_id}-{key}.json"
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"ts": _iso(), "model": model_id, "system": system,
-                                        "system_forwarded": _system_texts(shaped), "tools": payload.get("tools"),
-                                        "tools_forwarded": shaped.get("tools")},
-                                       indent=1, ensure_ascii=False), encoding="utf-8")
+            path.write_text(json.dumps({"ts": _iso(), **capture}, indent=1, ensure_ascii=False), encoding="utf-8")
 
     def _proxy(self, path: str) -> None:
         read = self._read_payload()
