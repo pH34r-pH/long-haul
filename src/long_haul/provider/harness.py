@@ -1,0 +1,125 @@
+"""Per-model request shaping: which tools, and how much tool text, each local model receives.
+
+The client (Pi inside T3) sends one tool catalog whatever model the user picked. The gateway knows
+the model, so it narrows the catalog to that model's profile before forwarding the request:
+
+* `tools_allow` keeps tools whose names match its globs; the glob order is the tools' priority.
+* `tools_deny` removes tools even when they are allowed.
+* `tool_description_chars` trims tool and parameter descriptions, at a sentence end when possible.
+* `tool_budget_chars` caps the serialized size of the kept tools, dropping lower priorities first.
+
+Kept tools stay in the client's order, so a model's tool block is identical from request to request
+and the server's prompt cache keeps working.
+"""
+from __future__ import annotations
+
+import json
+from fnmatch import fnmatchcase
+from typing import Any
+
+from .config import HarnessProfile
+
+
+def tool_name(tool: Any) -> str:
+    if isinstance(tool, dict):
+        function = tool.get("function")
+        if isinstance(function, dict) and isinstance(function.get("name"), str):
+            return function["name"]
+        if isinstance(tool.get("name"), str):
+            return tool["name"]
+    return ""
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False))
+
+
+def trim_text(text: str, limit: int) -> str:
+    """Shorten to `limit` characters, preferring a whole sentence to a cut word."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind(".\n"))
+    if end >= limit // 4:
+        return cut[:end + 1]
+    return cut[:limit - 1].rstrip() + "…"
+
+
+def _trim_descriptions(node: Any, limit: int) -> Any:
+    if isinstance(node, list):
+        return [_trim_descriptions(item, limit) for item in node]
+    if not isinstance(node, dict):
+        return node
+    trimmed = {}
+    for key, value in node.items():
+        if key == "description" and isinstance(value, str):
+            trimmed[key] = trim_text(value, limit)
+        else:
+            trimmed[key] = _trim_descriptions(value, limit)
+    return trimmed
+
+
+def _rank(name: str, profile: HarnessProfile) -> int | None:
+    """Priority of a tool under the profile (lower is kept first), or None when it is dropped."""
+    if any(fnmatchcase(name, pattern) for pattern in profile.tools_deny):
+        return None
+    if profile.tools_allow is None:
+        return 0
+    return next((index for index, pattern in enumerate(profile.tools_allow) if fnmatchcase(name, pattern)), None)
+
+
+def _within_budget(candidates: list[tuple[int, int, Any]], budget: int | None) -> set[int]:
+    """Indexes of the tools kept under the budget, filled in priority order."""
+    kept, used = set(), 0
+    for _rank_value, index, tool in sorted(candidates, key=lambda item: (item[0], item[1])):
+        size = _size(tool)
+        if budget is not None and used + size > budget:
+            continue
+        kept.add(index)
+        used += size
+    return kept
+
+
+def _candidates(tools: list[Any], profile: HarnessProfile) -> list[tuple[int, int, Any]]:
+    """(priority, client position, tool with trimmed text) for every tool the profile allows."""
+    found = []
+    for index, tool in enumerate(tools):
+        rank = _rank(tool_name(tool), profile)
+        if rank is None:
+            continue
+        if profile.tool_description_chars:
+            tool = _trim_descriptions(tool, profile.tool_description_chars)
+        found.append((rank, index, tool))
+    return found
+
+
+def _kept_choice(choice: Any, kept: list[Any]) -> Any:
+    """The client's tool_choice when it still applies, else None (a forced tool may have been dropped)."""
+    if choice is None or not kept:
+        return None
+    named = tool_name(choice) if isinstance(choice, dict) else ""
+    return choice if not named or named in {tool_name(tool) for tool in kept} else None
+
+
+def shape(payload: dict[str, Any], profile: HarnessProfile | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the request to forward and a report of what the profile changed."""
+    tools = payload.get("tools")
+    if profile is None or not isinstance(tools, list):
+        return payload, {}
+    candidates = _candidates(tools, profile)
+    kept_indexes = _within_budget(candidates, profile.tool_budget_chars)
+    kept = [tool for _rank_value, index, tool in candidates if index in kept_indexes]
+    shaped = {key: value for key, value in payload.items() if key not in ("tools", "tool_choice")}
+    if kept:
+        shaped["tools"] = kept
+    choice = _kept_choice(payload.get("tool_choice"), kept)
+    if choice is not None:
+        shaped["tool_choice"] = choice
+    report = {
+        "tools_before": len(tools),
+        "tools_after": len(kept),
+        "tools_chars_before": _size(tools),
+        "tools_chars_after": _size(kept) if kept else 0,
+        "dropped": [tool_name(tool) for index, tool in enumerate(tools) if index not in kept_indexes][:200],
+    }
+    return shaped, report

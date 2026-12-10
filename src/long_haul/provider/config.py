@@ -69,6 +69,23 @@ class CommandBackend(_Strict):
 Backend = Annotated[LlamaServerBackend | CommandBackend, Field(discriminator="kind")]
 
 
+class HarnessProfile(_Strict):
+    """What the gateway lets one model see of the client's request.
+
+    T3 hands Pi its whole tool catalog (82 tools, about 17,000 tokens of schema) whatever the model.
+    A smaller model pays for that on every new thread and does better with a few general tools,
+    so each model names the tools it keeps, in priority order.
+    """
+
+    tools_allow: tuple[str, ...] | None = Field(
+        None, description="tool-name globs in priority order; omit to keep every tool the client sends")
+    tools_deny: tuple[str, ...] = Field((), description="tool-name globs removed even when allowed")
+    tool_description_chars: int | None = Field(
+        None, ge=40, le=20_000, description="trim each tool and parameter description to this length")
+    tool_budget_chars: int | None = Field(
+        None, ge=200, le=1_000_000, description="serialized size the kept tools may take; lower priorities drop first")
+
+
 class ModelEntry(_Strict):
     id: str = Field(pattern=MODEL_ID)
     label: str = Field(min_length=1, max_length=80)
@@ -76,6 +93,7 @@ class ModelEntry(_Strict):
     max_output: int = Field(4096, ge=256, le=131_072)
     reasoning: bool = False
     startup_seconds: float = Field(600, gt=0, le=3600)
+    harness: HarnessProfile | None = None
     backend: Backend
 
     @model_validator(mode="after")

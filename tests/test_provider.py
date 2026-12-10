@@ -14,7 +14,7 @@ import pytest
 
 from long_haul.provider import backends, lifecycle, pi_agent, t3_settings
 from long_haul.provider.backends import SlotLock, launch_spec
-from long_haul.provider.config import ProviderConfig, load
+from long_haul.provider.config import HarnessProfile, ProviderConfig, load
 from long_haul.provider.gateway import (
     Gateway,
     Manager,
@@ -22,6 +22,7 @@ from long_haul.provider.gateway import (
     summarize,
     usage_from,
 )
+from long_haul.provider.harness import shape, trim_text
 from long_haul.provider.layout import Layout
 from long_haul.provider.scheduler import TASK_NAME, task_enabled, task_xml
 
@@ -528,3 +529,96 @@ def test_request_summary_and_usage_parsing():
     stream_tail = b'data: {"choices":[]}\n\ndata: {"usage":{"prompt_tokens":5},"timings":{"prompt_n":5}}\n\ndata: [DONE]\n\n'
     assert usage_from(stream_tail, True) == {"usage": {"prompt_tokens": 5}, "timings": {"prompt_n": 5}}
     assert usage_from(b'{"usage": {"completion_tokens": 2}}', False) == {"usage": {"completion_tokens": 2}}
+
+
+# -- per-model harness shaping -----------------------------------------------------------------
+def _tool(name: str, description: str = "Does one thing. Then explains it at length.") -> dict:
+    return {"type": "function", "function": {"name": name, "description": description,
+                                             "parameters": {"type": "object", "properties": {
+                                                 "path": {"type": "string", "description": "A file path. Absolute."}}}}}
+
+
+T3_LIKE = [_tool("read"), _tool("bash"), _tool("edit"), _tool("write"), _tool("tool_search"),
+           _tool("mcp__t3-code__send_to_user"), _tool("mcp__t3-code__preview_open"),
+           _tool("mcp__t3-code__delegate_task")]
+
+
+def _names(payload: dict) -> list[str]:
+    return [tool["function"]["name"] for tool in payload.get("tools", [])]
+
+
+def test_an_allowlist_keeps_its_tools_in_the_clients_order():
+    profile = HarnessProfile(tools_allow=("mcp__t3-code__send_to_user", "read", "edit", "write", "bash"))
+    shaped, report = shape({"model": "m", "tools": T3_LIKE, "tool_choice": "auto"}, profile)
+    assert _names(shaped) == ["read", "bash", "edit", "write", "mcp__t3-code__send_to_user"]
+    assert shaped["tool_choice"] == "auto" and shaped["model"] == "m"
+    assert report["tools_before"] == 8 and report["tools_after"] == 5
+    assert report["dropped"] == ["tool_search", "mcp__t3-code__preview_open", "mcp__t3-code__delegate_task"]
+    assert report["tools_chars_after"] < report["tools_chars_before"]
+
+
+def test_deny_wins_and_no_profile_changes_nothing():
+    payload = {"tools": T3_LIKE}
+    shaped, _ = shape(payload, HarnessProfile(tools_deny=("mcp__t3-code__*", "tool_search")))
+    assert _names(shaped) == ["read", "bash", "edit", "write"]
+    assert shape(payload, None) == (payload, {})
+    assert shape({"messages": []}, HarnessProfile(tools_allow=("read",))) == ({"messages": []}, {})
+
+
+def test_budget_drops_lower_priority_tools_first():
+    one = len(json.dumps(_tool("read")))
+    profile = HarnessProfile(tools_allow=("write", "edit", "read", "bash"), tool_budget_chars=2 * one + 5)
+    shaped, report = shape({"tools": T3_LIKE}, profile)
+    assert _names(shaped) == ["edit", "write"]  # the two highest priorities, in the client's order
+    assert report["dropped"][:2] == ["read", "bash"]
+
+
+def test_descriptions_are_trimmed_at_a_sentence_end():
+    profile = HarnessProfile(tools_allow=("read",), tool_description_chars=40)
+    shaped, _ = shape({"tools": T3_LIKE}, profile)
+    function = shaped["tools"][0]["function"]
+    assert function["description"] == "Does one thing."
+    assert function["parameters"]["properties"]["path"]["description"] == "A file path. Absolute."  # under the limit
+    assert trim_text("x" * 100, 40).endswith("…") and len(trim_text("x" * 100, 40)) == 40
+
+
+def test_a_forced_tool_choice_for_a_dropped_tool_is_removed():
+    choice = {"type": "function", "function": {"name": "mcp__t3-code__preview_open"}}
+    shaped, _ = shape({"tools": T3_LIKE, "tool_choice": choice}, HarnessProfile(tools_allow=("read",)))
+    assert "tool_choice" not in shaped
+    shaped, _ = shape({"tools": T3_LIKE, "tool_choice": choice}, HarnessProfile(tools_allow=("mcp__*",)))
+    assert shaped["tool_choice"] == choice
+    shaped, _ = shape({"tools": T3_LIKE, "tool_choice": "auto"}, HarnessProfile(tools_allow=("nothing",)))
+    assert "tools" not in shaped and "tool_choice" not in shaped
+
+
+def test_the_gateway_forwards_each_model_its_own_tools_and_logs_the_change(tmp_path):
+    port = _free_port()
+    base = _gateway_config(port).model_dump()
+    base["models"][0]["harness"] = {"tools_allow": ["read", "edit", "write", "bash"]}
+    config = ProviderConfig.model_validate(base)
+    layout = Layout(tmp_path / "root")
+    layout.ensure()
+    (layout.state / "capture-prompts").write_text("", encoding="utf-8")
+    manager = Manager(config, layout, telemetry=Telemetry(layout.logs / "requests.jsonl"),
+                      slot=SlotLock(tmp_path / "slot.lock"), wait_seconds=60)
+    server = Gateway(config, manager, "gateway-key")
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+    try:
+        body = {"model": "alpha", "messages": [{"role": "system", "content": "harness prompt"},
+                                               {"role": "user", "content": "private user text"}], "tools": T3_LIKE}
+        status, reply = _call(port, "POST", "/v1/chat/completions", body)
+        assert status == 200 and json.loads(reply)["received_tools"] == ["read", "bash", "edit", "write"]
+        body["model"] = "beta"
+        status, reply = _call(port, "POST", "/v1/chat/completions", body)
+        assert len(json.loads(reply)["received_tools"]) == 8  # beta has no profile
+    finally:
+        server.stop()
+        server.server_close()
+    requests = [r for r in _records(layout) if r["event"] == "request"]
+    assert requests[0]["harness"]["tools_after"] == 4 and "harness" not in requests[1]
+    captures = sorted((layout.logs / "captures").glob("alpha-*.json"))
+    assert len(captures) == 1
+    captured = json.loads(captures[0].read_text(encoding="utf-8"))
+    assert captured["system"] == ["harness prompt"] and len(captured["tools_forwarded"]) == 4
+    assert "private user text" not in captures[0].read_text(encoding="utf-8")

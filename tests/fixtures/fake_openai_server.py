@@ -49,8 +49,9 @@ class Handler(BaseHTTPRequestHandler):
         usage = {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
         timings = {"prompt_n": 11, "prompt_ms": 5.0, "predicted_n": 3, "predicted_ms": 6.0}
         if not payload.get("stream"):
+            received = [tool.get("function", {}).get("name") for tool in payload.get("tools") or []]
             return self._send(200, {"choices": [{"message": {"role": "assistant", "content": text}}],
-                                    "usage": usage, "timings": timings})
+                                    "usage": usage, "timings": timings, "received_tools": received})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()

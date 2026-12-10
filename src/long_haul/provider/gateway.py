@@ -8,6 +8,7 @@ model, and the slot lock is shared with `long-haul local`.
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import http.client
 import json
@@ -27,6 +28,7 @@ from urllib.parse import urlsplit
 from . import backends
 from .admission import AdmissionCache
 from .config import ModelEntry, ProviderConfig
+from .harness import shape
 from .layout import Layout
 
 SERVICE = "long-haul-provider"
@@ -423,6 +425,35 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         return body, payload
 
+    def _shape(self, model_id: str, payload: dict[str, Any], body: bytes, record: dict[str, Any]) -> bytes:
+        """Apply the model's harness profile; returns the body to forward and notes the change in `record`."""
+        entry = self.server.config.model(model_id)
+        shaped, report = shape(payload, entry.harness if entry else None)
+        self._capture(model_id, payload, shaped)
+        if not report:
+            return body
+        record["harness"] = report
+        return json.dumps(shaped, ensure_ascii=False).encode()
+
+    def _capture(self, model_id: str, payload: dict[str, Any], shaped: dict[str, Any]) -> None:
+        """With `state/capture-prompts` present, keep each distinct system prompt and tool catalog once.
+
+        Only system text and tool schemas are written, never user, assistant or tool messages.
+        """
+        layout = self.server.manager.layout
+        if not (layout.state / "capture-prompts").exists():
+            return
+        messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+        system = [m.get("content") for m in messages if isinstance(m, dict) and m.get("role") in ("system", "developer")]
+        key = hashlib.sha256(json.dumps([model_id, system, payload.get("tools")], sort_keys=True,
+                                        ensure_ascii=False).encode()).hexdigest()[:16]
+        path = layout.logs / "captures" / f"{model_id}-{key}.json"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"ts": _iso(), "model": model_id, "system": system,
+                                        "tools": payload.get("tools"), "tools_forwarded": shaped.get("tools")},
+                                       indent=1, ensure_ascii=False), encoding="utf-8")
+
     def _proxy(self, path: str) -> None:
         read = self._read_payload()
         if read is None:
@@ -432,6 +463,7 @@ class _Handler(BaseHTTPRequestHandler):
         model_id = str(payload.get("model") or self.server.config.default_model)
         record: dict[str, Any] = {"ts": _iso(), "event": "request", "path": path, "model": model_id,
                                   **summarize(payload)}
+        body = self._shape(model_id, payload, body, record)
         started = time.monotonic()
         try:
             backend = manager.acquire(model_id)
