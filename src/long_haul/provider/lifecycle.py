@@ -29,7 +29,7 @@ from typing import Any
 
 from . import t3_settings
 from .admission import evaluate
-from .backends import launch_spec
+from .backends import BackendFailed, launch_spec, require_cuda
 from .config import ProviderConfig, load, missing_files
 from .gateway import SERVICE
 from .layout import Layout
@@ -263,8 +263,11 @@ def _validated(config_path: Path, layout: Layout) -> ProviderConfig:
     missing = missing_files(config)
     if missing:
         raise ProviderError("files named in the configuration are missing:\n  " + "\n  ".join(missing))
-    for entry in config.models:  # each profile's option combination is checked before anything is written
-        launch_spec(entry, 1, layout.state / "backend.key", "check")
+    for entry in config.models:  # each profile's options and visible CUDA devices are checked first
+        try:
+            require_cuda(entry, launch_spec(entry, 1, layout.state / "backend.key", "check"))
+        except BackendFailed as error:
+            raise ProviderError(str(error)) from error
     return config
 
 

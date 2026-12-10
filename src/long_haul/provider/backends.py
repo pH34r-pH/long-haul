@@ -111,6 +111,10 @@ def launch_spec(entry: ModelEntry, port: int, key_file: Path, api_key: str) -> L
                                                         backend.devices, options, context=entry.context)
         argv = [*argv, "--api-key-file", str(key_file), *backend.extra_args]
         environment = _probe_environment("nt" if os.name == "nt" else "posix", dict(os.environ))
+        if backend.library_path:
+            search = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+            environment[search] = os.pathsep.join([*map(str, backend.library_path),
+                                                   *filter(None, [environment.get(search)])])
         if resources:
             environment |= _device_environment({"cuda_visible_devices": ",".join(resources)})
         elif backend.profile == "cpu":
@@ -123,6 +127,36 @@ def launch_spec(entry: ModelEntry, port: int, key_file: Path, api_key: str) -> L
     if backend.api_key_environment:
         environment[backend.api_key_environment] = api_key
     return Launch(argv, environment, backend.working_directory, backend.health_path)
+
+
+def cuda_devices(launch: Launch, timeout: float = 60) -> list[str]:
+    """The CUDA devices llama-server can use in `launch`'s environment (`--list-devices`).
+
+    A CUDA build whose cudart/cuBLAS libraries are not found loads no CUDA backend and silently runs
+    on the CPU, so callers compare this list with what the profile needs before starting it.
+    """
+    try:
+        done = subprocess.run([launch.argv[0], "--list-devices"], env=launch.environment, capture_output=True,
+                              text=True, errors="replace", timeout=timeout, creationflags=_NO_WINDOW, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BackendFailed(f"could not list devices with {launch.argv[0]}: {error}") from error
+    return [line.split(":", 1)[0].strip() for line in (done.stdout + done.stderr).splitlines()
+            if line.strip().startswith("CUDA") and ":" in line]
+
+
+def require_cuda(entry: ModelEntry, launch: Launch) -> list[str]:
+    """Refuse a CUDA profile that would fall back to the CPU. Returns the visible CUDA devices."""
+    backend = entry.backend
+    needed = backend.cuda_devices_required if isinstance(backend, LlamaServerBackend) else 0
+    if not needed:
+        return []
+    found = cuda_devices(launch)
+    if len(found) < needed:
+        raise BackendFailed(
+            f"{entry.id}: llama-server sees {len(found)} CUDA device(s) but profile {backend.profile} needs {needed}. "
+            "Put the matching cudart and cuBLAS libraries next to llama-server, or list their folder in "
+            "backend.library_path, and check the backend's devices")
+    return found
 
 
 def free_port() -> int:

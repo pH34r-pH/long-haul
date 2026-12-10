@@ -37,7 +37,17 @@ class LlamaServerBackend(_Strict):
     draft_depth: int | None = Field(None, ge=0, le=2)
     kv_cache: Literal["f16", "q8_0"] | None = None
     gpu_layers: int = Field(99, ge=0, le=999)
+    library_path: tuple[Path, ...] = Field(
+        (), description="folders searched first for the server's libraries, such as a CUDA toolkit's bin folder "
+                        "when cudart and cuBLAS are not next to llama-server")
     extra_args: tuple[str, ...] = ()
+
+    @property
+    def cuda_devices_required(self) -> int:
+        """CUDA devices the profile needs; the provider refuses to start it with fewer visible."""
+        if self.profile == "cpu" or (self.profile == "generic" and self.gpu_layers == 0):
+            return 0
+        return 2 if self.profile in ("resident-mtp2", "partial-mmap-mtp2") else 1
 
 
 class CommandBackend(_Strict):

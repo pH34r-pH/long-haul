@@ -87,6 +87,13 @@ release is pinned to these three backend kinds:
 `{api_key}`. The key never appears on a command line: the gateway hands it to a llama.cpp server as
 `--api-key-file` and to a command backend through `api_key_environment`.
 
+A llama.cpp server runs with a minimal environment, so its CUDA build finds `cudart` and cuBLAS only
+next to `llama-server.exe` or in a folder listed in `backend.library_path`, such as a CUDA toolkit's
+`bin`. A CUDA build that finds neither loads no CUDA backend and runs on the CPU without an error.
+To prevent that, install and every server start run `llama-server --list-devices` in the server's
+environment and refuse a profile that sees fewer CUDA devices than it needs: two for
+`resident-mtp2` and `partial-mmap-mtp2`, one for `single-cuda` and `generic`.
+
 ## Request path
 
 ```mermaid

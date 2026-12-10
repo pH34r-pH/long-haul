@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from long_haul.provider import lifecycle, pi_agent, t3_settings
+from long_haul.provider import backends, lifecycle, pi_agent, t3_settings
 from long_haul.provider.backends import SlotLock, launch_spec
 from long_haul.provider.config import ProviderConfig, load
 from long_haul.provider.gateway import (
@@ -118,6 +118,49 @@ def test_profile_option_mismatches_are_rejected_before_install(tmp_path):
         launch_spec(config.model("qwen4-35b-a3b"), 1, tmp_path / "k", "x")
 
 
+def test_library_path_is_searched_first_by_the_server(tmp_path):
+    raw = _three_models(tmp_path)
+    raw["models"][0]["backend"]["library_path"] = [str(tmp_path / "cuda" / "bin")]
+    config = ProviderConfig.model_validate(raw)
+    launch = launch_spec(config.model("qwen4-35b-a3b"), 41000, tmp_path / "k", "x")
+    search = "PATH" if sys.platform == "win32" else "LD_LIBRARY_PATH"
+    assert launch.environment[search].split(";" if sys.platform == "win32" else ":")[0] == str(tmp_path / "cuda" / "bin")
+
+
+def test_device_listing_is_parsed_from_llama_server(monkeypatch, tmp_path):
+    listing = ("Available devices:\n"
+               "  CUDA0: NVIDIA GeForce GTX 1070 (8191 MiB, 7215 MiB free)\n"
+               "  CUDA1: NVIDIA GeForce GTX 1070 (8191 MiB, 7215 MiB free)\n")
+    monkeypatch.setattr(backends.subprocess, "run",
+                        lambda *a, **k: backends.subprocess.CompletedProcess(a, 0, listing, ""))
+    launch = backends.Launch(["llama-server.exe"], {}, None, "/health")
+    assert backends.cuda_devices(launch) == ["CUDA0", "CUDA1"]
+
+
+def test_a_cuda_profile_that_would_run_on_the_cpu_is_refused(monkeypatch, tmp_path):
+    config = ProviderConfig.model_validate(_three_models(tmp_path))
+    qwen4, dense = config.model("qwen4-35b-a3b"), config.model("qwen3.5-9b")
+    launch = launch_spec(qwen4, 1, tmp_path / "k", "x")
+    monkeypatch.setattr(backends, "cuda_devices", lambda launch, timeout=60: [])
+    with pytest.raises(backends.BackendFailed, match="sees 0 CUDA device.*needs 2.*library_path"):
+        backends.require_cuda(qwen4, launch)
+    monkeypatch.setattr(backends, "cuda_devices", lambda launch, timeout=60: ["CUDA0"])
+    with pytest.raises(backends.BackendFailed, match="needs 2"):
+        backends.require_cuda(qwen4, launch)
+    assert backends.require_cuda(dense, launch_spec(dense, 1, tmp_path / "k", "x")) == ["CUDA0"]
+    lamq = config.model("qwen4-35b-a3b-lamq")
+    assert backends.require_cuda(lamq, launch_spec(lamq, 1, tmp_path / "k", "x")) == []  # not a llama-server
+
+
+def test_install_reports_a_runtime_without_cuda_libraries(tmp_path, fake_gateway, monkeypatch):
+    monkeypatch.setattr(lifecycle, "require_cuda", backends.require_cuda)
+    monkeypatch.setattr(backends, "cuda_devices", lambda launch, timeout=60: [])
+    with pytest.raises(lifecycle.ProviderError, match="qwen4-35b-a3b: llama-server sees 0 CUDA device"):
+        lifecycle.install(_write_config(tmp_path), layout=Layout(tmp_path / "root"), settings=tmp_path / "s.json",
+                          scheduler=FakeScheduler(), options=CURRENT)
+    assert not (tmp_path / "root").exists()
+
+
 # -- Pi agent and T3 entry ---------------------------------------------------------------------
 def test_one_pi_provider_lists_every_model_with_sized_compaction(tmp_path):
     config = ProviderConfig.model_validate(_three_models(tmp_path))
@@ -199,6 +242,7 @@ def fake_gateway(monkeypatch, tmp_path):
     monkeypatch.setattr(lifecycle, "gateway_up", lambda port: state["up"])
     monkeypatch.setattr(lifecycle, "_port_taken", lambda port: False)
     monkeypatch.setattr(lifecycle, "LEGACY_NODE", tmp_path / "no-legacy-node.json")
+    monkeypatch.setattr(lifecycle, "require_cuda", lambda entry, launch: [])  # fake binaries cannot run
 
     def request(port, method, path, key=None, timeout=2):
         if path == "/admin/shutdown":

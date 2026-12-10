@@ -192,8 +192,9 @@ class Manager:
         key_file.parent.mkdir(parents=True, exist_ok=True)
         key_file.write_text(api_key + "\n", encoding="ascii")
         launch = backends.launch_spec(entry, port, key_file, api_key)
+        devices = backends.require_cuda(entry, launch)  # never let a CUDA profile run on the CPU
         backend = backends.start(entry.id, launch, port, api_key, self.layout.logs / f"backend-{entry.id}.log", self._job)
-        self._event("backend_starting", model=entry.id, pid=backend.process.pid, port=port)
+        self._event("backend_starting", model=entry.id, pid=backend.process.pid, port=port, cuda_devices=devices)
         try:
             backends.wait_ready(backend, entry.startup_seconds)
         except BaseException:
