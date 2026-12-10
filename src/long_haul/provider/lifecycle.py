@@ -263,7 +263,7 @@ def _validated(config_path: Path, layout: Layout) -> ProviderConfig:
     missing = missing_files(config)
     if missing:
         raise ProviderError("files named in the configuration are missing:\n  " + "\n  ".join(missing))
-    for entry in config.models:  # each profile's options and visible CUDA devices are checked first
+    for entry in (entry for entry in config.models if not entry.variant_of):  # profile options and CUDA devices
         try:
             require_cuda(entry, launch_spec(entry, 1, layout.state / "backend.key", "check"))
         except BackendFailed as error:
@@ -407,7 +407,8 @@ def status(*, layout: Layout, settings: Path, scheduler: TaskScheduler) -> dict[
         "admission": admission,
         "default_model": config.default_model,
         "models": [{"id": entry.id, "label": entry.label, "context": entry.context,
-                    "backend": entry.backend.kind} for entry in config.models],
+                    "backend": f"variant of {entry.variant_of}" if entry.variant_of else entry.backend.kind}
+                   for entry in config.models],
     }
 
 

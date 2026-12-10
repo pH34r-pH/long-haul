@@ -14,7 +14,12 @@ import pytest
 
 from long_haul.provider import backends, lifecycle, pi_agent, t3_settings
 from long_haul.provider.backends import SlotLock, launch_spec
-from long_haul.provider.config import HarnessProfile, ProviderConfig, load
+from long_haul.provider.config import (
+    HarnessProfile,
+    ProviderConfig,
+    load,
+    missing_files,
+)
 from long_haul.provider.gateway import (
     Gateway,
     Manager,
@@ -81,6 +86,23 @@ def test_config_needs_unique_ids_and_a_listed_default(tmp_path):
         bad = json.loads(json.dumps(raw))
         bad["models"][1]["max_output"] = 8192
         ProviderConfig.model_validate(bad)
+
+
+def test_a_variant_takes_its_base_models_serving_settings(tmp_path):
+    raw = _three_models(tmp_path)
+    raw["models"].append({"id": "qwen4-35b-a3b-full", "label": "Qwen4 (full T3 tools)", "variant_of": "qwen4-35b-a3b"})
+    config = ProviderConfig.model_validate(raw)
+    variant, base = config.model("qwen4-35b-a3b-full"), config.model("qwen4-35b-a3b")
+    assert (variant.backend, variant.context, variant.max_output) == (base.backend, base.context, base.max_output)
+    assert config.serving("qwen4-35b-a3b-full") is base and config.serving("qwen3.5-9b").id == "qwen3.5-9b"
+    assert ProviderConfig.model_validate(config.model_dump()) == config  # a normalized config loads again
+    assert missing_files(config) == []
+    with pytest.raises(ValueError, match="only its label and harness"):
+        ProviderConfig.model_validate(raw | {"models": raw["models"][:-1] + [raw["models"][-1] | {"context": 8192}]})
+    for base_id in ("missing", "qwen4-35b-a3b-full"):
+        chained = raw["models"] + [{"id": "chained", "label": "Chained", "variant_of": base_id}]
+        with pytest.raises(ValueError):
+            ProviderConfig.model_validate(raw | {"models": chained})
 
 
 def test_relative_paths_resolve_from_the_config_folder(tmp_path):
@@ -484,6 +506,37 @@ def test_gateway_logs_switches_and_request_sizes(gateway):
     assert first["usage"]["prompt_tokens"] == 11
     assert (second["stream"], second["timings"]["predicted_n"]) == (True, 3)
     assert second["chars"]["user"] > 0
+
+
+def test_a_variant_runs_on_its_base_server_with_its_own_harness(tmp_path):
+    port = _free_port()
+    base = _gateway_config(port).model_dump()
+    base["models"][0]["harness"] = {"tools_allow": ["read"]}
+    base["models"] = [*base["models"], {"id": "alpha-full", "label": "Alpha, every tool", "variant_of": "alpha"}]
+    config = ProviderConfig.model_validate(base)
+    layout = Layout(tmp_path / "root")
+    layout.ensure()
+    manager = Manager(config, layout, telemetry=Telemetry(layout.logs / "requests.jsonl"),
+                      slot=SlotLock(tmp_path / "slot.lock"), wait_seconds=60)
+    server = Gateway(config, manager, "gateway-key")
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+    try:
+        received = {}
+        for model in ("alpha", "alpha-full", "alpha"):
+            status, reply = _call(port, "POST", "/v1/chat/completions",
+                                  {"model": model, "messages": [{"role": "user", "content": "hi"}], "tools": T3_LIKE})
+            assert status == 200
+            received[model] = json.loads(reply)["received_tools"]
+    finally:
+        server.stop()
+        server.server_close()
+    assert received == {"alpha": ["read"], "alpha-full": _names({"tools": T3_LIKE})}
+    records = _records(layout)
+    assert [r["model"] for r in records if r["event"] == "backend_ready"] == ["alpha"]
+    assert not [r for r in records if r["event"] == "backend_stopped" and r["reason"] == "switch"]
+    requests = [r for r in records if r["event"] == "request"]
+    assert [(r["model"], r.get("served_by"), r["cold_start"]) for r in requests] == [
+        ("alpha", None, True), ("alpha-full", "alpha", False), ("alpha", None, False)]
 
 
 def test_gateway_defers_when_the_admission_policy_says_no(gateway):

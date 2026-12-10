@@ -98,10 +98,14 @@ class Manager:
 
     # -- request path -------------------------------------------------------------------------
     def acquire(self, model_id: str) -> backends.BackendProcess:
-        """Return the running server for `model_id`, starting or switching to it first."""
-        entry = self.config.model(model_id)
+        """Return the running server for `model_id`, starting or switching to it first.
+
+        A variant is answered by its base model's server, so moving between them never restarts it.
+        """
+        entry = self.config.serving(model_id)
         if entry is None:
             raise ProviderUnavailable(404, f"unknown model {model_id!r}", "model_not_found")
+        model_id = entry.id
         ready, previous = self._claim(model_id)
         if ready is not None:
             return ready
@@ -478,6 +482,8 @@ class _Handler(BaseHTTPRequestHandler):
             manager.telemetry.write(record)
             return self._error(unavailable.status, unavailable.message, unavailable.kind)
         record["cold_start"] = backend.started >= started
+        if backend.model_id != model_id:
+            record["served_by"] = backend.model_id
         try:
             record.update(self._forward(backend, path, body, started, record["stream"]))
         finally:

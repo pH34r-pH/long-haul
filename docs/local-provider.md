@@ -83,6 +83,17 @@ release is pinned to these three backend kinds:
 }
 ```
 
+A model entry with `variant_of` names another entry and differs from it only in `label` and
+`harness`; it takes that entry's backend, context and other serving settings. T3 lists it as its
+own model, and the gateway answers it with the base model's server, so moving between the two never
+restarts the server. Requests for a variant are logged under the variant's id with `served_by` set
+to the base model. This makes it cheap to compare harness profiles on one loaded model, such as
+T3's full catalog against a narrowed one:
+
+```json
+{"id": "qwen4-35b-a3b-full", "label": "Qwen4 35B A3B (full T3 tools)", "variant_of": "qwen4-35b-a3b"}
+```
+
 `command` and `environment` accept `{port}` and `{context}`; an environment value may also use
 `{api_key}`. The key never appears on a command line: the gateway hands it to a llama.cpp server as
 `--api-key-file` and to a command backend through `api_key_environment`.

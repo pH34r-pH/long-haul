@@ -93,6 +93,9 @@ class HarnessProfile(_Strict):
         (), description="system prompt lines to remove wherever they appear, compared without surrounding spaces")
 
 
+SERVING_FIELDS = ("context", "max_output", "reasoning", "startup_seconds", "backend")
+
+
 class ModelEntry(_Strict):
     id: str = Field(pattern=MODEL_ID)
     label: str = Field(min_length=1, max_length=80)
@@ -100,6 +103,9 @@ class ModelEntry(_Strict):
     max_output: int = Field(4096, ge=256, le=131_072)
     reasoning: bool = False
     startup_seconds: float = Field(600, gt=0, le=3600)
+    variant_of: str | None = Field(
+        None, pattern=MODEL_ID, description="another model whose server and serving settings this one shares; "
+                                            "only the label and harness differ, so switching between them is instant")
     harness: HarnessProfile | None = None
     backend: Backend
 
@@ -140,6 +146,22 @@ class ProviderConfig(_Strict):
     admission: AdmissionHook | None = None
     pi: PiOptions = PiOptions()
 
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_variants(cls, raw):
+        """A variant takes its base model's serving settings, so the two can share one server."""
+        models = raw.get("models") if isinstance(raw, dict) else None
+        if not isinstance(models, (list, tuple)):
+            return raw
+        bases = {model.get("id"): model for model in models if isinstance(model, dict) and not model.get("variant_of")}
+        filled = []
+        for model in models:
+            base = bases.get(model.get("variant_of")) if isinstance(model, dict) else None
+            if base is not None:
+                model = {**{key: base[key] for key in SERVING_FIELDS if key in base}, **model}
+            filled.append(model)
+        return {**raw, "models": filled}
+
     @model_validator(mode="after")
     def _model_ids(self):
         ids = [entry.id for entry in self.models]
@@ -147,10 +169,25 @@ class ProviderConfig(_Strict):
             raise ValueError("model ids must be unique")
         if self.default_model not in ids:
             raise ValueError(f"default_model {self.default_model!r} is not one of {ids}")
+        for entry in self.models:
+            if entry.variant_of is not None:
+                self._check_variant(entry)
         return self
+
+    def _check_variant(self, entry: ModelEntry) -> None:
+        base = self.model(entry.variant_of)
+        if base is None or base.variant_of is not None:
+            raise ValueError(f"{entry.id}: variant_of must name a configured model that is not itself a variant")
+        if any(getattr(entry, key) != getattr(base, key) for key in SERVING_FIELDS):
+            raise ValueError(f"{entry.id}: a variant shares {base.id}'s server, so only its label and harness may differ")
 
     def model(self, model_id: str) -> ModelEntry | None:
         return next((entry for entry in self.models if entry.id == model_id), None)
+
+    def serving(self, model_id: str) -> ModelEntry | None:
+        """The model whose server answers `model_id`: its base model for a variant, else itself."""
+        entry = self.model(model_id)
+        return self.model(entry.variant_of) if entry is not None and entry.variant_of else entry
 
 
 def _absolute(value: str | None, base: Path) -> str | None:
@@ -178,6 +215,8 @@ def missing_files(config: ProviderConfig) -> list[str]:
     """Files the configuration names that do not exist on this machine."""
     missing = []
     for entry in config.models:
+        if entry.variant_of:
+            continue  # the same files as its base model
         backend = entry.backend
         if isinstance(backend, LlamaServerBackend):
             for path in (backend.server, backend.model):
