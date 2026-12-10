@@ -56,8 +56,10 @@ def _parser() -> argparse.ArgumentParser:
     native.add_argument("--output", required=True)
 
     from .local_cli import add_commands
+    from .provider.cli import add_commands as add_provider_commands
 
     add_commands(sub)
+    add_provider_commands(sub)
     return parser
 
 
@@ -141,6 +143,10 @@ def main() -> None:
         from .local_cli import run
 
         raise SystemExit(run(args))
+    if args.command == "provider":
+        from .provider.cli import run as run_provider
+
+        raise SystemExit(run_provider(args))
     handlers = {
         "show": _show,
         "discover": _discover,

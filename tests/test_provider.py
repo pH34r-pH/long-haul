@@ -1,0 +1,718 @@
+"""Long Haul local provider: configuration, Pi agent, T3 entry, lifecycle switch and gateway."""
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from long_haul.provider import backends, lifecycle, pi_agent, t3_settings
+from long_haul.provider.backends import SlotLock, launch_spec
+from long_haul.provider.config import HarnessProfile, ProviderConfig, load
+from long_haul.provider.gateway import (
+    Gateway,
+    Manager,
+    Telemetry,
+    summarize,
+    usage_from,
+)
+from long_haul.provider.harness import shape, trim_text
+from long_haul.provider.layout import Layout
+from long_haul.provider.scheduler import TASK_NAME, task_enabled, task_xml
+
+FAKE_SERVER = Path(__file__).parent / "fixtures" / "fake_openai_server.py"
+CURRENT = lifecycle.InstallOptions(runtime="current")
+LEGACY = lifecycle.InstallOptions(runtime="current", replace_legacy=True)
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _three_models(tmp_path: Path, **changes) -> dict:
+    for name in ("llama-server.exe", "Qwen4-UD-IQ2_XXS-00001-of-00002.gguf", "Qwen4-UD-IQ2_XXS-00002-of-00002.gguf",
+                 "qwen3.5-9b.gguf", "pi.cmd", "python.exe", "serve_anchorage.py"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    config = {
+        "port": 8812,
+        "default_model": "qwen4-35b-a3b",
+        "pi": {"binary": str(tmp_path / "pi.cmd"), "tools": ["read", "edit", "write", "bash"]},
+        "models": [
+            {"id": "qwen4-35b-a3b", "label": "Qwen4 35B A3B (GGUF)", "context": 32768,
+             "backend": {"kind": "llama-server", "server": str(tmp_path / "llama-server.exe"),
+                         "model": str(tmp_path / "Qwen4-UD-IQ2_XXS-00001-of-00002.gguf"),
+                         "profile": "resident-mtp2", "devices": "0,1"}},
+            {"id": "qwen4-35b-a3b-lamq", "label": "Qwen4 35B A3B (LookAtMyQuant)", "context": 8192, "max_output": 2048,
+             "backend": {"kind": "command",
+                         "command": [str(tmp_path / "python.exe"), str(tmp_path / "serve_anchorage.py"),
+                                     "--port", "{port}", "--context", "{context}"],
+                         "environment": {"CUDA_VISIBLE_DEVICES": "GPU-00000000-test"},
+                         "api_key_environment": "LAMQ_API_KEY"}},
+            {"id": "qwen3.5-9b", "label": "Qwen3.5 9B", "context": 49152, "max_output": 8192,
+             "backend": {"kind": "llama-server", "server": str(tmp_path / "llama-server.exe"),
+                         "model": str(tmp_path / "qwen3.5-9b.gguf"), "profile": "generic", "devices": "1"}},
+        ],
+    }
+    return config | changes
+
+
+def _write_config(tmp_path: Path, **changes) -> Path:
+    path = tmp_path / "provider.json"
+    path.write_text(json.dumps(_three_models(tmp_path, **changes)), encoding="utf-8")
+    return path
+
+
+# -- configuration -----------------------------------------------------------------------------
+def test_config_needs_unique_ids_and_a_listed_default(tmp_path):
+    raw = _three_models(tmp_path)
+    with pytest.raises(ValueError, match="unique"):
+        ProviderConfig.model_validate(raw | {"models": raw["models"] + raw["models"][:1]})
+    with pytest.raises(ValueError, match="default_model"):
+        ProviderConfig.model_validate(raw | {"default_model": "missing"})
+    with pytest.raises(ValueError, match="max_output"):
+        bad = json.loads(json.dumps(raw))
+        bad["models"][1]["max_output"] = 8192
+        ProviderConfig.model_validate(bad)
+
+
+def test_relative_paths_resolve_from_the_config_folder(tmp_path):
+    raw = _three_models(tmp_path)
+    raw["models"][2]["backend"]["model"] = "qwen3.5-9b.gguf"
+    path = tmp_path / "provider.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert load(path).model("qwen3.5-9b").backend.model == (tmp_path / "qwen3.5-9b.gguf").resolve()
+
+
+def test_each_backend_kind_gets_its_launch_command(tmp_path):
+    config = ProviderConfig.model_validate(_three_models(tmp_path))
+    key_file = tmp_path / "backend.key"
+
+    qwen4 = launch_spec(config.model("qwen4-35b-a3b"), 41000, key_file, "secret")
+    text = " ".join(qwen4.argv)
+    assert "-c 32768" in text and "--spec-type draft-mtp --spec-draft-n-max 2" in text and "-sm layer" in text
+    assert qwen4.argv[-2:] == ["--api-key-file", str(key_file)] and "secret" not in text
+    assert qwen4.environment["CUDA_VISIBLE_DEVICES"] == "0,1" and qwen4.health_path == "/health"
+
+    dense = launch_spec(config.model("qwen3.5-9b"), 41001, key_file, "secret")
+    assert "-ngl 99" in " ".join(dense.argv) and "-c 49152" in " ".join(dense.argv)
+    assert "--reasoning off" in " ".join(dense.argv)  # reasoning: false in the config
+    assert dense.environment["CUDA_VISIBLE_DEVICES"] == "1"
+
+    lamq = launch_spec(config.model("qwen4-35b-a3b-lamq"), 41002, key_file, "secret")
+    assert lamq.argv[-4:] == ["--port", "41002", "--context", "8192"]
+    assert lamq.environment["LAMQ_API_KEY"] == "secret" and "secret" not in " ".join(lamq.argv)
+    assert lamq.environment["CUDA_VISIBLE_DEVICES"] == "GPU-00000000-test"
+
+
+def test_profile_option_mismatches_are_rejected_before_install(tmp_path):
+    raw = _three_models(tmp_path)
+    raw["models"][0]["backend"]["cpu_moe_layers"] = 8  # only single-cuda takes placement overrides
+    config = ProviderConfig.model_validate(raw)
+    with pytest.raises(ValueError, match="single-cuda"):
+        launch_spec(config.model("qwen4-35b-a3b"), 1, tmp_path / "k", "x")
+
+
+def test_library_path_is_searched_first_by_the_server(tmp_path):
+    raw = _three_models(tmp_path)
+    raw["models"][0]["backend"]["library_path"] = [str(tmp_path / "cuda" / "bin")]
+    config = ProviderConfig.model_validate(raw)
+    launch = launch_spec(config.model("qwen4-35b-a3b"), 41000, tmp_path / "k", "x")
+    search = "PATH" if sys.platform == "win32" else "LD_LIBRARY_PATH"
+    assert launch.environment[search].split(";" if sys.platform == "win32" else ":")[0] == str(tmp_path / "cuda" / "bin")
+
+
+def test_device_listing_is_parsed_from_llama_server(monkeypatch, tmp_path):
+    listing = ("Available devices:\n"
+               "  CUDA0: NVIDIA GeForce GTX 1070 (8191 MiB, 7215 MiB free)\n"
+               "  CUDA1: NVIDIA GeForce GTX 1070 (8191 MiB, 7215 MiB free)\n")
+    monkeypatch.setattr(backends.subprocess, "run",
+                        lambda *a, **k: backends.subprocess.CompletedProcess(a, 0, listing, ""))
+    launch = backends.Launch(["llama-server.exe"], {}, None, "/health")
+    assert backends.cuda_devices(launch) == ["CUDA0", "CUDA1"]
+
+
+def test_a_cuda_profile_that_would_run_on_the_cpu_is_refused(monkeypatch, tmp_path):
+    config = ProviderConfig.model_validate(_three_models(tmp_path))
+    qwen4, dense = config.model("qwen4-35b-a3b"), config.model("qwen3.5-9b")
+    launch = launch_spec(qwen4, 1, tmp_path / "k", "x")
+    monkeypatch.setattr(backends, "cuda_devices", lambda launch, timeout=60: [])
+    with pytest.raises(backends.BackendFailed, match="sees 0 CUDA device.*needs 2.*library_path"):
+        backends.require_cuda(qwen4, launch)
+    monkeypatch.setattr(backends, "cuda_devices", lambda launch, timeout=60: ["CUDA0"])
+    with pytest.raises(backends.BackendFailed, match="needs 2"):
+        backends.require_cuda(qwen4, launch)
+    assert backends.require_cuda(dense, launch_spec(dense, 1, tmp_path / "k", "x")) == ["CUDA0"]
+    lamq = config.model("qwen4-35b-a3b-lamq")
+    assert backends.require_cuda(lamq, launch_spec(lamq, 1, tmp_path / "k", "x")) == []  # not a llama-server
+
+
+def test_install_reports_a_runtime_without_cuda_libraries(tmp_path, fake_gateway, monkeypatch):
+    monkeypatch.setattr(lifecycle, "require_cuda", backends.require_cuda)
+    monkeypatch.setattr(backends, "cuda_devices", lambda launch, timeout=60: [])
+    with pytest.raises(lifecycle.ProviderError, match="qwen4-35b-a3b: llama-server sees 0 CUDA device"):
+        lifecycle.install(_write_config(tmp_path), layout=Layout(tmp_path / "root"), settings=tmp_path / "s.json",
+                          scheduler=FakeScheduler(), options=CURRENT)
+    assert not (tmp_path / "root").exists()
+
+
+# -- Pi agent and T3 entry ---------------------------------------------------------------------
+def test_one_pi_provider_lists_every_model_with_sized_compaction(tmp_path):
+    config = ProviderConfig.model_validate(_three_models(tmp_path))
+    written = pi_agent.write_agent_dir(tmp_path / "agent", config, "gateway-key")
+    models = json.loads(written[0].read_text(encoding="utf-8"))["providers"]["long-haul"]
+    assert models["baseUrl"] == "http://127.0.0.1:8812/v1" and models["apiKey"] == "gateway-key"
+    assert [m["id"] for m in models["models"]] == ["qwen4-35b-a3b", "qwen4-35b-a3b-lamq", "qwen3.5-9b"]
+    assert [m["contextWindow"] for m in models["models"]] == [32768, 8192, 49152]
+    settings = json.loads(written[1].read_text(encoding="utf-8"))
+    assert settings["defaultProvider"] == "long-haul" and settings["defaultModel"] == "qwen4-35b-a3b"
+    overrides = settings["compaction"]["modelOverrides"]
+    assert overrides["long-haul/qwen4-35b-a3b-lamq"] == {"reserveTokens": 2048, "keepRecentTokens": 2730}
+    assert overrides["long-haul/qwen3.5-9b"] == {"reserveTokens": 12288, "keepRecentTokens": 16384}
+    for context in (8192, 32768, 49152, 131072):
+        sizes = pi_agent.compaction_for(context)
+        assert context - sizes["reserveTokens"] > sizes["keepRecentTokens"]  # compaction has room to work
+
+
+def test_t3_backup_is_taken_once_and_other_settings_survive(tmp_path):
+    settings = tmp_path / "settings.json"
+    original = {"idleCompaction": "off", "providerInstances": {"codex": {"driver": "codex"}}}
+    settings.write_text(json.dumps(original), encoding="utf-8")
+    backup = tmp_path / "backup.json"
+    config = ProviderConfig.model_validate(_three_models(tmp_path))
+    entry = t3_settings.instance(config, tmp_path / "agent", tmp_path / "pi.cmd", enabled=False)
+
+    assert t3_settings.backup_once(settings, backup)
+    t3_settings.put_instance(settings, "long_haul", entry)
+    assert not t3_settings.backup_once(settings, backup)
+    assert json.loads(backup.read_text(encoding="utf-8")) == original
+    assert entry["config"]["launchArgs"] == "--no-approve --tools read,edit,write,bash"
+
+    assert t3_settings.set_enabled(settings, "long_haul", True)
+    saved = t3_settings.read(settings)
+    assert saved["providerInstances"]["long_haul"]["enabled"] is True
+    assert saved["providerInstances"]["long_haul"]["config"]["enabled"] is True
+    assert t3_settings.remove_instance(settings, "long_haul")["driver"] == "pi"
+    assert t3_settings.read(settings) == original
+
+
+# -- lifecycle ---------------------------------------------------------------------------------
+class FakeScheduler:
+    def __init__(self, on_run=None):
+        self.tasks: dict[str, str] = {}
+        self.on_run = on_run
+        self.ended: list[str] = []
+
+    def create(self, name, xml):
+        self.tasks[name] = xml
+
+    def _flag(self, name, enabled):
+        self.tasks[name] = re.sub(r"(<AllowStartOnDemand>true</AllowStartOnDemand>\s*<Enabled>)(true|false)",
+                                  rf"\g<1>{str(enabled).lower()}", self.tasks[name])
+
+    def enable(self, name):
+        self._flag(name, True)
+
+    def disable(self, name):
+        self._flag(name, False)
+
+    def run(self, name):
+        assert task_enabled(self.tasks[name])
+        if self.on_run:
+            self.on_run()
+
+    def end(self, name):
+        self.ended.append(name)
+
+    def delete(self, name):
+        self.tasks.pop(name, None)
+
+    def export(self, name):
+        return self.tasks.get(name)
+
+
+@pytest.fixture
+def fake_gateway(monkeypatch, tmp_path):
+    state = {"up": False}
+    monkeypatch.setattr(lifecycle, "gateway_up", lambda port: state["up"])
+    monkeypatch.setattr(lifecycle, "_port_taken", lambda port: False)
+    monkeypatch.setattr(lifecycle, "LEGACY_NODE", tmp_path / "no-legacy-node.json")
+    monkeypatch.setattr(lifecycle, "require_cuda", lambda entry, launch: [])  # fake binaries cannot run
+
+    def request(port, method, path, key=None, timeout=2):
+        if path == "/admin/shutdown":
+            state["up"] = False
+            return 202, {"stopping": True}
+        if path == "/admin/status":
+            return 200, {"backend": None, "admission": None}
+        return None
+
+    monkeypatch.setattr(lifecycle, "_request", request)
+    return state
+
+
+def test_install_then_switch_on_and_off_then_uninstall(tmp_path, fake_gateway):
+    settings = tmp_path / "t3" / "settings.json"
+    settings.parent.mkdir()
+    original = {"idleCompaction": "off", "providerInstances": {"codex": {"driver": "codex"}}}
+    settings.write_text(json.dumps(original), encoding="utf-8")
+    layout = Layout(tmp_path / "root")
+    scheduler = FakeScheduler(on_run=lambda: fake_gateway.update(up=True))
+    args = {"layout": layout, "settings": settings, "scheduler": scheduler}
+
+    report = lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
+    assert report["state"] == "off" and report["default_model"] == "qwen4-35b-a3b"
+    assert not task_enabled(scheduler.export(TASK_NAME)) and not fake_gateway["up"]
+    assert t3_settings.get_instance(settings, "long_haul")["enabled"] is False
+    assert json.loads(layout.t3_backup.read_text(encoding="utf-8")) == original
+    assert (layout.agent / "models.json").is_file() and layout.gateway_key.is_file()
+
+    on = lifecycle.turn_on(**args)
+    assert on["on"] and on["t3"] == {"instance": "long_haul", "registered": True, "enabled": True}
+    off = lifecycle.turn_off(**args)
+    assert not off["on"] and off["t3"]["enabled"] is False and off["installed"]
+    assert layout.manifest.is_file() and TASK_NAME in scheduler.tasks  # off is not uninstall
+    assert lifecycle.turn_on(**args)["on"]
+
+    removed = lifecycle.uninstall(**args)
+    assert not layout.root.exists() and TASK_NAME not in scheduler.tasks
+    assert t3_settings.read(settings) == original
+    assert removed["removed"][0] == f"scheduled task {TASK_NAME!r}"
+    assert lifecycle.status(**args) == {"installed": False, "root": str(layout.root)}
+
+
+def test_reinstall_requires_off_and_keeps_the_original_backup(tmp_path, fake_gateway):
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"providerInstances": {}}), encoding="utf-8")
+    layout = Layout(tmp_path / "root")
+    scheduler = FakeScheduler(on_run=lambda: fake_gateway.update(up=True))
+    args = {"layout": layout, "settings": settings, "scheduler": scheduler}
+    lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
+    lifecycle.turn_on(**args)
+    with pytest.raises(lifecycle.ProviderError, match="provider is on"):
+        lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
+    lifecycle.turn_off(**args)
+    lifecycle.install(_write_config(tmp_path, idle_seconds=600), options=CURRENT, **args)
+    assert json.loads(layout.t3_backup.read_text(encoding="utf-8")) == {"providerInstances": {}}
+    assert json.loads(layout.config.read_text(encoding="utf-8"))["idle_seconds"] == 600
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the command shim is a Windows .cmd file")
+def test_shim_runs_the_private_cli_from_path_and_uninstall_removes_it(tmp_path, fake_gateway, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("PATH", str(home / ".local" / "bin"))
+    layout = Layout(tmp_path / "root")
+    shim = lifecycle.write_shim(layout, layout.venv / "Scripts" / "long-haul.exe")
+    assert shim == home / ".local" / "bin" / "long-haul-provider.cmd"
+    line = shim.read_text(encoding="utf-8")
+    assert line.startswith(f'@"{layout.venv / "Scripts" / "long-haul.exe"}" provider %* --root "{layout.root}"')
+    assert line.rstrip().endswith("& exit /b")
+
+    monkeypatch.setenv("PATH", str(tmp_path / "elsewhere"))
+    assert lifecycle.write_shim(layout, Path("long-haul.exe")) is None  # never writes outside PATH
+
+    settings = tmp_path / "settings.json"
+    args = {"layout": layout, "settings": settings, "scheduler": FakeScheduler()}
+    lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
+    manifest = json.loads(layout.manifest.read_text(encoding="utf-8"))
+    layout.manifest.write_text(json.dumps(manifest | {"shim": str(shim)}), encoding="utf-8")
+    assert str(shim) in lifecycle.uninstall(**args)["removed"] and not shim.exists()
+
+
+def test_uninstall_from_the_private_environment_defers_the_folder_delete(tmp_path, fake_gateway, monkeypatch):
+    layout = Layout(tmp_path / "root")
+    args = {"layout": layout, "settings": tmp_path / "settings.json", "scheduler": FakeScheduler()}
+    lifecycle.install(_write_config(tmp_path), options=CURRENT, **args)
+    deferred = []
+    monkeypatch.setattr(lifecycle.sys, "executable", str(layout.venv / "Scripts" / "python.exe"))
+    monkeypatch.setattr(lifecycle, "_delete_after_exit", lambda root, shim: deferred.append((root, shim)))
+    report = lifecycle.uninstall(**args)
+    assert deferred == [(layout.root, None)] and layout.root.exists()
+    assert TASK_NAME not in args["scheduler"].tasks and "removed when this command exits" in report["removed"][-1]
+
+
+def test_replace_legacy_retires_the_single_model_provider_and_can_restore_it(tmp_path, fake_gateway):
+    legacy_entry = {"driver": "pi", "displayName": "Long Haul Fleet", "enabled": True}
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"providerInstances": {lifecycle.LEGACY_INSTANCE: legacy_entry}}), encoding="utf-8")
+    layout = Layout(tmp_path / "root")
+    scheduler = FakeScheduler()
+    legacy_xml = task_xml(user="PC\\me", command=Path("pythonw.exe"), arguments="t3_provider.py serve",
+                          working_directory=tmp_path, enabled=True)
+    scheduler.create(lifecycle.LEGACY_TASK, legacy_xml)
+    args = {"layout": layout, "settings": settings, "scheduler": scheduler}
+
+    report = lifecycle.install(_write_config(tmp_path), options=LEGACY, **args)
+    assert lifecycle.LEGACY_TASK not in scheduler.tasks
+    assert t3_settings.get_instance(settings, lifecycle.LEGACY_INSTANCE) is None
+    assert report["legacy"]["instance"]["value"] == legacy_entry
+    assert lifecycle.LEGACY_TASK in scheduler.ended
+
+    restored = lifecycle.uninstall(restore_legacy=True, **args)["restored"]
+    assert len(restored) == 2 and lifecycle.LEGACY_TASK in scheduler.tasks
+    assert t3_settings.get_instance(settings, lifecycle.LEGACY_INSTANCE) == legacy_entry
+
+
+def test_private_environment_always_receives_the_current_source(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(lifecycle.subprocess, "run", lambda argv, **_: calls.append(argv))
+    layout = Layout(tmp_path / "root")
+    python = lifecycle._venv_python(layout.venv)
+    python.parent.mkdir(parents=True)
+    python.write_text("", encoding="utf-8")  # an existing environment: no `venv` call
+    lifecycle._prepare_runtime(layout, "venv", tmp_path / "src")
+    assert [call[-1] for call in calls] == [str(tmp_path / "src")] * 2
+    assert "--force-reinstall" not in calls[0]  # dependencies first
+    assert {"--force-reinstall", "--no-deps"} <= set(calls[1])  # same version, new code: replace it
+
+
+def test_install_lists_missing_model_files(tmp_path, fake_gateway):
+    raw = _three_models(tmp_path)
+    raw["models"][0]["backend"]["model"] = str(tmp_path / "absent.gguf")
+    path = tmp_path / "provider.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(lifecycle.ProviderError, match="absent.gguf"):
+        lifecycle.install(path, layout=Layout(tmp_path / "root"), settings=tmp_path / "s.json",
+                          scheduler=FakeScheduler(), options=CURRENT)
+    assert not (tmp_path / "root").exists()
+
+
+# -- gateway -----------------------------------------------------------------------------------
+def _gateway_config(port: int, admission: dict | None = None) -> ProviderConfig:
+    models = [{"id": name, "label": name.title(), "context": 4096, "max_output": 512, "startup_seconds": 30,
+               "backend": {"kind": "command", "api_key_environment": "FAKE_KEY",
+                           "command": [sys.executable, str(FAKE_SERVER), "--port", "{port}", "--name", name,
+                                       "--key-env", "FAKE_KEY"]}}
+              for name in ("alpha", "beta")]
+    return ProviderConfig.model_validate({"port": port, "default_model": "alpha", "models": models,
+                                          **({"admission": admission} if admission else {})})
+
+
+@pytest.fixture
+def gateway(tmp_path):
+    running = []
+
+    def build(admission=None, idle_seconds=None):
+        config = _gateway_config(_free_port(), admission)
+        layout = Layout(tmp_path / f"root{len(running)}")
+        layout.ensure()
+        manager = Manager(config, layout, telemetry=Telemetry(layout.logs / "requests.jsonl"),
+                          slot=SlotLock(tmp_path / "slot.lock"), idle_seconds=idle_seconds, wait_seconds=60)
+        server = Gateway(config, manager, "gateway-key")
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+        running.append(server)
+        return server, layout
+
+    yield build
+    for server in running:
+        server.stop()
+        server.server_close()
+
+
+def _call(port, method, path, body=None, key="gateway-key"):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    connection.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
+    response = connection.getresponse()
+    data = response.read()
+    connection.close()
+    return response.status, data
+
+
+def _chat(port, model, stream=False, tools=None):
+    body = {"model": model, "stream": stream, "messages": [{"role": "system", "content": "be brief"},
+                                                            {"role": "user", "content": "hello"}]}
+    if tools:
+        body["tools"] = tools
+    return _call(port, "POST", "/v1/chat/completions", body)
+
+
+def test_gateway_needs_its_key_and_lists_every_model(gateway):
+    server, _ = gateway()
+    port = server.config.port
+    assert _call(port, "GET", "/healthz", key=None)[0] == 200
+    assert _call(port, "GET", "/v1/models", key=None)[0] == 401
+    assert _call(port, "GET", "/v1/models", key="wrong")[0] == 401
+    status, body = _call(port, "GET", "/v1/models")
+    assert status == 200 and [m["id"] for m in json.loads(body)["data"]] == ["alpha", "beta"]
+    assert _call(port, "POST", "/v1/chat/completions", {"model": "gamma", "messages": []})[0] == 404
+
+
+def _records(layout: Layout) -> list[dict]:
+    lines = (layout.logs / "requests.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def test_gateway_starts_switches_and_streams_one_model_at_a_time(gateway):
+    server, _ = gateway()
+    port = server.config.port
+    tool = {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}
+    status, body = _chat(port, "alpha", tools=[tool])
+    assert status == 200
+    assert json.loads(body)["choices"][0]["message"]["content"] == "alpha:alpha"
+    assert server.manager.status()["backend"]["model"] == "alpha"
+    assert server.manager.status()["backend"]["state"] == "ready"
+
+    status, body = _chat(port, "beta", stream=True)
+    assert status == 200
+    assert b"data: [DONE]" in body
+    assert b'"beta"' in body
+    assert server.manager.status()["backend"]["model"] == "beta"
+
+
+def test_gateway_logs_switches_and_request_sizes(gateway):
+    server, layout = gateway()
+    tool = {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}
+    _chat(server.config.port, "alpha", tools=[tool])
+    _chat(server.config.port, "beta", stream=True)
+    records = _records(layout)
+    assert [r["model"] for r in records if r["event"] == "backend_ready"] == ["alpha", "beta"]
+    stopped = [r for r in records if r["event"] == "backend_stopped"]
+    assert [(r["model"], r["reason"]) for r in stopped] == [("alpha", "switch")]
+    first, second = (r for r in records if r["event"] == "request")
+    assert (first["tools"], first["tool_names"], first["cold_start"]) == (1, ["read"], True)
+    assert first["usage"]["prompt_tokens"] == 11
+    assert (second["stream"], second["timings"]["predicted_n"]) == (True, 3)
+    assert second["chars"]["user"] > 0
+
+
+def test_gateway_defers_when_the_admission_policy_says_no(gateway):
+    hook = {"command": [sys.executable, "-c",
+                        "import json; print(json.dumps({'admitted': False, 'mode': 'streaming'}))"]}
+    server, _ = gateway(admission=hook)
+    status, body = _chat(server.config.port, "alpha")
+    error = json.loads(body)["error"]
+    assert status == 503 and error["type"] == "admission_deferred" and "mode streaming" in error["message"]
+    assert server.manager.status()["backend"] is None
+
+
+def test_gateway_shares_the_workstation_slot_with_native_runs(gateway, tmp_path):
+    server, _ = gateway()
+    native = SlotLock(tmp_path / "slot.lock")
+    assert native.try_acquire()
+    try:
+        status, body = _chat(server.config.port, "alpha")
+        assert status == 503 and json.loads(body)["error"]["type"] == "slot_busy"
+    finally:
+        native.release()
+    assert _chat(server.config.port, "alpha")[0] == 200
+    assert not native.try_acquire()  # the provider now holds it
+
+
+def test_gateway_unloads_an_idle_model_and_frees_the_slot(gateway, tmp_path):
+    server, _ = gateway(idle_seconds=0.3)
+    assert _chat(server.config.port, "alpha")[0] == 200
+    process = server.manager._active.process
+    time.sleep(0.5)
+    server.manager.maintain()
+    assert server.manager.status()["backend"] is None and process.poll() is not None
+    probe = SlotLock(tmp_path / "slot.lock")
+    assert probe.try_acquire()
+    probe.release()
+
+
+def test_request_summary_and_usage_parsing():
+    payload = {"stream": True, "max_tokens": 64, "messages": [{"role": "system", "content": "x" * 10}],
+               "tools": [{"type": "function", "function": {"name": "bash"}}]}
+    summary = summarize(payload)
+    assert summary["tools"] == 1 and summary["tool_names"] == ["bash"] and summary["max_tokens"] == 64
+    stream_tail = b'data: {"choices":[]}\n\ndata: {"usage":{"prompt_tokens":5},"timings":{"prompt_n":5}}\n\ndata: [DONE]\n\n'
+    assert usage_from(stream_tail, True) == {"usage": {"prompt_tokens": 5}, "timings": {"prompt_n": 5}}
+    assert usage_from(b'{"usage": {"completion_tokens": 2}}', False) == {"usage": {"completion_tokens": 2}}
+
+
+# -- per-model harness shaping -----------------------------------------------------------------
+def _tool(name: str, description: str = "Does one thing. Then explains it at length.") -> dict:
+    return {"type": "function", "function": {"name": name, "description": description,
+                                             "parameters": {"type": "object", "properties": {
+                                                 "path": {"type": "string", "description": "A file path. Absolute."}}}}}
+
+
+T3_LIKE = [_tool("read"), _tool("bash"), _tool("edit"), _tool("write"), _tool("tool_search"),
+           _tool("mcp__t3-code__send_to_user"), _tool("mcp__t3-code__preview_open"),
+           _tool("mcp__t3-code__delegate_task")]
+
+
+def _names(payload: dict) -> list[str]:
+    return [tool["function"]["name"] for tool in payload.get("tools", [])]
+
+
+def test_an_allowlist_keeps_its_tools_in_the_clients_order():
+    profile = HarnessProfile(tools_allow=("mcp__t3-code__send_to_user", "read", "edit", "write", "bash"))
+    shaped, report = shape({"model": "m", "tools": T3_LIKE, "tool_choice": "auto"}, profile)
+    assert _names(shaped) == ["read", "bash", "edit", "write", "mcp__t3-code__send_to_user"]
+    assert shaped["tool_choice"] == "auto" and shaped["model"] == "m"
+    assert report["tools_before"] == 8 and report["tools_after"] == 5
+    assert report["dropped"] == ["tool_search", "mcp__t3-code__preview_open", "mcp__t3-code__delegate_task"]
+    assert report["tools_chars_after"] < report["tools_chars_before"]
+
+
+def test_deny_wins_and_no_profile_changes_nothing():
+    payload = {"tools": T3_LIKE}
+    shaped, _ = shape(payload, HarnessProfile(tools_deny=("mcp__t3-code__*", "tool_search")))
+    assert _names(shaped) == ["read", "bash", "edit", "write"]
+    assert shape(payload, None) == (payload, {})
+    assert shape({"messages": []}, HarnessProfile(tools_allow=("read",))) == ({"messages": []}, {})
+
+
+def test_budget_drops_lower_priority_tools_first():
+    one = len(json.dumps(_tool("read")))
+    profile = HarnessProfile(tools_allow=("write", "edit", "read", "bash"), tool_budget_chars=2 * one + 5)
+    shaped, report = shape({"tools": T3_LIKE}, profile)
+    assert _names(shaped) == ["edit", "write"]  # the two highest priorities, in the client's order
+    assert report["dropped"][:2] == ["read", "bash"]
+
+
+def test_descriptions_are_trimmed_at_a_sentence_end():
+    profile = HarnessProfile(tools_allow=("read",), tool_description_chars=40)
+    shaped, _ = shape({"tools": T3_LIKE}, profile)
+    function = shaped["tools"][0]["function"]
+    assert function["description"] == "Does one thing."
+    assert function["parameters"]["properties"]["path"]["description"] == "A file path. Absolute."  # under the limit
+    assert trim_text("x" * 100, 40).endswith("…") and len(trim_text("x" * 100, 40)) == 40
+
+
+def test_a_forced_tool_choice_for_a_dropped_tool_is_removed():
+    choice = {"type": "function", "function": {"name": "mcp__t3-code__preview_open"}}
+    shaped, _ = shape({"tools": T3_LIKE, "tool_choice": choice}, HarnessProfile(tools_allow=("read",)))
+    assert "tool_choice" not in shaped
+    shaped, _ = shape({"tools": T3_LIKE, "tool_choice": choice}, HarnessProfile(tools_allow=("mcp__*",)))
+    assert shaped["tool_choice"] == choice
+    shaped, _ = shape({"tools": T3_LIKE, "tool_choice": "auto"}, HarnessProfile(tools_allow=("nothing",)))
+    assert "tools" not in shaped and "tool_choice" not in shaped
+
+
+PI_LIKE_SYSTEM = """You are a coding assistant.
+
+<tools>
+- read: Read file contents
+- bash: Execute bash commands
+- tool_search: Search for tools that are not loaded yet
+
+Additional tools may be available.
+</tools>
+
+<rules>
+- Use read to examine files.
+- tool_search: this rule line is outside the tools list and stays
+</rules>
+
+<docs>
+Harness documentation: README.md
+</docs>
+
+<skills>
+<available_skills>
+  <skill><name>android-cli</name></skill>
+</available_skills>
+</skills>
+
+<cwd>
+/work
+</cwd>
+
+<t3_code_orchestration>
+## T3 Code orchestration
+Use delegate_task for subagents.
+</t3_code_orchestration>"""
+
+
+def _system_profile(**extra) -> HarnessProfile:
+    return HarnessProfile(tools_allow=("read", "bash"), system_drop_blocks=("docs", "skills", "t3_code_orchestration"),
+                          system_drop_lines=("Additional tools may be available.",), **extra)
+
+
+def test_system_sections_go_and_the_prompt_lists_only_the_tools_sent():
+    payload = {"messages": [{"role": "system", "content": PI_LIKE_SYSTEM},
+                            {"role": "user", "content": "<docs>user text is never changed</docs>"}], "tools": T3_LIKE}
+    shaped, report = shape(payload, _system_profile())
+    system = shaped["messages"][0]["content"]
+    assert "<tools>\n- read: Read file contents\n- bash: Execute bash commands\n\n</tools>" in system
+    assert "<rules>\n- Use read to examine files.\n- tool_search: this rule line" in system
+    assert "<cwd>\n/work\n</cwd>" in system
+    for gone in ("<docs>", "<skills>", "android-cli", "t3_code_orchestration", "delegate_task", "Additional tools"):
+        assert gone not in system
+    assert "<rules>" in system and system.index("</rules>\n\n<cwd>") > 0  # no gap where sections were
+    assert shaped["messages"][1] == payload["messages"][1]
+    assert report["system_sections_dropped"] == ["docs", "skills", "t3_code_orchestration"]
+    assert report["system_chars_before"] == len(PI_LIKE_SYSTEM) > report["system_chars_after"] == len(system)
+
+
+def test_system_rules_apply_to_text_parts_and_without_tools():
+    parts = [{"type": "text", "text": PI_LIKE_SYSTEM}, {"type": "image_url", "image_url": {"url": "x"}}]
+    payload = {"messages": [{"role": "developer", "content": parts}]}
+    shaped, report = shape(payload, HarnessProfile(system_drop_blocks=("docs", "missing")))
+    content = shaped["messages"][0]["content"]
+    assert "<docs>" not in content[0]["text"] and "<tools>\n- read" in content[0]["text"] and content[1] == parts[1]
+    assert report == {"system_chars_before": len(PI_LIKE_SYSTEM), "system_chars_after": len(content[0]["text"]),
+                      "system_sections_dropped": ["docs"]}
+    assert shape(payload, HarnessProfile(system_drop_blocks=("missing",))) == (payload, {})
+    with pytest.raises(ValueError, match="system_drop_blocks"):
+        HarnessProfile(system_drop_blocks=("not a tag>",))
+
+
+def test_an_output_cap_squeezed_by_removed_content_is_refit():
+    bulky = [_tool(f"mcp__t3-code__tool_{index}", "Explains a T3 feature. " * 200) for index in range(40)]
+    payload = {"messages": [{"role": "system", "content": PI_LIKE_SYSTEM}, {"role": "user", "content": "hi"}],
+               "tools": T3_LIKE + bulky, "max_tokens": 1}  # what Pi sends when its estimate overflows 8K
+    profile = _system_profile()
+    shaped, report = shape(payload, profile, context=8192, max_output=2048)
+    assert shaped["max_tokens"] == 2048
+    assert report["output_tokens_before"] == 1 and report["output_tokens_after"] == 2048
+    tight, report = shape(payload, profile, context=2048, max_output=1900)
+    left = 2048 - -(-len(json.dumps([tight["messages"], tight["tools"]])) // 3) - 256
+    assert tight["max_tokens"] == left == report["output_tokens_after"] < 1900  # the room left, not the cap
+    asked_more = {**payload, "max_tokens": None, "max_completion_tokens": 4000}
+    assert shape(asked_more, profile, context=8192, max_output=2048)[0]["max_completion_tokens"] == 4000
+    assert "max_tokens" not in shape({**payload, "max_tokens": None}, profile, context=8192, max_output=2048)[1]
+    unchanged_tools = {"messages": [{"role": "user", "content": "hi"}], "tools": T3_LIKE, "max_tokens": 1}
+    assert shape(unchanged_tools, HarnessProfile(), context=8192, max_output=2048)[0]["max_tokens"] == 1
+    assert shape(payload, profile)[0]["max_tokens"] == 1  # without the model's limits nothing is refit
+
+
+def test_the_gateway_forwards_each_model_its_own_tools_and_logs_the_change(tmp_path):
+    port = _free_port()
+    base = _gateway_config(port).model_dump()
+    base["models"][0]["harness"] = {"tools_allow": ["read", "edit", "write", "bash"],
+                                    "system_drop_blocks": ["t3_code_orchestration"]}
+    config = ProviderConfig.model_validate(base)
+    layout = Layout(tmp_path / "root")
+    layout.ensure()
+    (layout.state / "capture-prompts").write_text("", encoding="utf-8")
+    manager = Manager(config, layout, telemetry=Telemetry(layout.logs / "requests.jsonl"),
+                      slot=SlotLock(tmp_path / "slot.lock"), wait_seconds=60)
+    server = Gateway(config, manager, "gateway-key")
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+    system = "harness prompt\n\n<t3_code_orchestration>\nUse delegate_task.\n</t3_code_orchestration>"
+    try:
+        body = {"model": "alpha", "messages": [{"role": "system", "content": system},
+                                               {"role": "user", "content": "private user text"}], "tools": T3_LIKE}
+        status, reply = _call(port, "POST", "/v1/chat/completions", body)
+        assert status == 200 and json.loads(reply)["received_tools"] == ["read", "bash", "edit", "write"]
+        assert json.loads(reply)["received_system"] == ["harness prompt\n\n"]
+        body["model"] = "beta"
+        status, reply = _call(port, "POST", "/v1/chat/completions", body)
+        assert len(json.loads(reply)["received_tools"]) == 8  # beta has no profile
+        assert json.loads(reply)["received_system"] == [system]
+    finally:
+        server.stop()
+        server.server_close()
+    requests = [r for r in _records(layout) if r["event"] == "request"]
+    assert requests[0]["harness"]["tools_after"] == 4 and "harness" not in requests[1]
+    assert requests[0]["harness"]["system_sections_dropped"] == ["t3_code_orchestration"]
+    captures = sorted((layout.logs / "captures").glob("alpha-*.json"))
+    assert len(captures) == 1
+    captured = json.loads(captures[0].read_text(encoding="utf-8"))
+    assert captured["system"] == [system] and captured["system_forwarded"] == ["harness prompt\n\n"]
+    assert len(captured["tools_forwarded"]) == 4
+    assert "private user text" not in captures[0].read_text(encoding="utf-8")
