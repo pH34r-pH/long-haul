@@ -194,6 +194,29 @@ The Anchorage profiles follow from each model's limits:
 - The LookAtMyQuant model also drops `skills`: in an 8,192-token window, one skill file (the Android
   skill installed on Anchorage is 33 KB) would not fit.
 
+On one dual-GTX-1070 Windows host, a T3 child thread asked each model to write one file, and the
+file was checked afterwards. The opening request of each thread measured as follows. System
+prompt sizes here are characters of text; the request log's `chars.system` counts the same prompt
+JSON-encoded (8,885).
+
+| Model | Harness | Tools | Tool schema characters | System prompt characters | Prompt tokens | Prefill | Task |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Qwen4 35B A3B GGUF | none | 82 | 60,290 | 8,760 | 19,195 | 98.3 s warm | written |
+| Qwen4 35B A3B GGUF | tools only | 5 | 3,459 | 8,760 | 3,234 | 50.9 s cold | written |
+| Qwen4 35B A3B GGUF | tools and system | 4 | 2,956 | 2,112 | 1,486 | 23.4 s cold | written |
+| Qwen3.5 9B | tools only | 4 | 2,956 | 8,760 | 3,208 | 19.1 s cold | written |
+| Qwen3.5 9B | tools and system | 4 | 2,956 | 2,112 | 1,588 | 15.2 s cold | written |
+| Qwen4 LookAtMyQuant | tools only | 4 | 2,956 | 8,760 | 3,105 | not reported | failed: `max_tokens: 1` |
+| Qwen4 LookAtMyQuant | tools, system and output cap | 4 | 2,956 | 1,056 | 1,255 | not reported | written |
+
+A cold row is the first request after the server started, which also pays a one-time warmup: on
+the same servers a request of under 40 tokens took 18 s cold on Qwen4 and 13 s cold on Qwen3.5 9B,
+and under a second warm. Later turns of the llama.cpp threads reused the cached prefix and
+evaluated only the new messages. The LookAtMyQuant server reports no timings and keeps no prefix
+cache, so each of its turns evaluated the whole prompt again. With the full profile its three
+turns took 243 s (after a 39 s start), 167 s and 79 s, generating 89, 55 and 2 tokens. Before the
+output correction, its first turn returned one token and Pi then started compacting the thread.
+
 To see what a model receives, create an empty `state/capture-prompts` file under the root. The
 gateway then writes each distinct system prompt and tool catalog once to `logs/captures/`, as
 received and as forwarded. It never writes user, assistant or tool messages. Delete the file to stop.
