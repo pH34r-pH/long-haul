@@ -434,7 +434,9 @@ class _Handler(BaseHTTPRequestHandler):
     def _shape(self, model_id: str, payload: dict[str, Any], body: bytes, record: dict[str, Any]) -> bytes:
         """Apply the model's harness profile; returns the body to forward and notes the change in `record`."""
         entry = self.server.config.model(model_id)
-        shaped, report = shape(payload, entry.harness if entry else None)
+        if entry is None:
+            return body
+        shaped, report = shape(payload, entry.harness, context=entry.context, max_output=entry.max_output)
         self._capture(model_id, payload, shaped)
         if not report:
             return body

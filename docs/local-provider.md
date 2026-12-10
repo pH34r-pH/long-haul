@@ -160,7 +160,17 @@ each model's optional `harness` profile decides what of the request that model r
 
 A tool the gateway removes also leaves the `- name: …` list in the system prompt's `<tools>`
 section, so the prompt never names a tool the model cannot call, and a forced `tool_choice` naming a
-removed tool is dropped. User, assistant and tool messages are never changed. Kept tools stay in the
+removed tool is dropped. User, assistant and tool messages are never changed.
+
+Pi sizes `max_tokens` from the prompt it built: it subtracts its estimate of that prompt from the
+model's context and falls back to one token when the estimate overflows. T3's full catalog
+overflows an 8,192-token window, so before this correction the LookAtMyQuant model received
+`max_tokens: 1` on the first turn of every thread although its shaped prompt was 3,105 tokens. When
+a profile removes content, the gateway therefore estimates the forwarded prompt at three
+characters per token, which over-counts English and code, and raises a smaller `max_tokens` or
+`max_completion_tokens` to the room left, up to the model's `max_output`. It never lowers what the
+client asked for. Later turns need no correction, because Pi then counts from the usage the server
+reported. Kept tools stay in the
 client's order and every rule is a pure function of the request, so a thread's prompt prefix stays
 identical from request to request and the server's prompt cache keeps working. Each shaped
 request's `harness` entry in `logs/requests.jsonl` records the tool and system prompt sizes before

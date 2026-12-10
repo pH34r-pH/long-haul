@@ -13,9 +13,10 @@ the request:
 * `system_drop_lines` removes single system prompt lines, such as a note that more tools may load.
 
 A tool the gateway drops also leaves the system prompt's own `<tools>` list, so the prompt never
-names a tool the model cannot call. Kept tools stay in the client's order and the rules are pure
-functions of the request, so a model's prompt is identical from request to request and the
-server's prompt cache keeps working.
+names a tool the model cannot call, and an output cap the client squeezed for removed content is
+raised to the room actually left (`fit_output`). Kept tools stay in the client's order and the
+rules are pure functions of the request, so a model's prompt is identical from request to request
+and the server's prompt cache keeps working.
 """
 from __future__ import annotations
 
@@ -210,8 +211,42 @@ def _shape_system(messages: Any, profile: HarnessProfile, dropped: set[str]) -> 
     return shaped, {"system_chars_before": before, "system_chars_after": after, "system_sections_dropped": removed}
 
 
-def shape(payload: dict[str, Any], profile: HarnessProfile | None) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return the request to forward and a report of what the profile changed."""
+# -- output budget ----------------------------------------------------------------------------------
+OUTPUT_FIELDS = ("max_tokens", "max_completion_tokens")
+CHARS_PER_TOKEN = 3  # deliberately low: English text and code run near 4 characters per token
+
+
+def _removed_chars(report: dict[str, Any]) -> int:
+    return sum(report.get(f"{kind}_chars_before", 0) - report.get(f"{kind}_chars_after", 0)
+               for kind in ("tools", "system"))
+
+
+def fit_output(payload: dict[str, Any], context: int, max_output: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Raise an output cap that the client squeezed for prompt content the gateway has since removed.
+
+    A client sizes `max_tokens` from the prompt it built. Pi subtracts its estimate of that prompt
+    from the model's context and falls back to a single token when the estimate overflows, which
+    T3's full catalog does in an 8K window. After shaping, the gateway estimates the forwarded
+    prompt (over-counting tokens) and gives the reply the room left, up to the model's
+    `max_output`, never less than the client asked for.
+    """
+    estimate = -(-_size([payload.get("messages"), payload.get("tools")]) // CHARS_PER_TOKEN)
+    room = min(max_output, context - estimate - max(256, estimate // 10))
+    shaped, report = payload, {}
+    for field in OUTPUT_FIELDS:
+        asked = payload.get(field)
+        if isinstance(asked, int) and not isinstance(asked, bool) and asked < room:
+            shaped = {**shaped, field: room}
+            report = {"output_tokens_before": asked, "output_tokens_after": room}
+    return shaped, report
+
+
+def shape(payload: dict[str, Any], profile: HarnessProfile | None, *, context: int | None = None,
+          max_output: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the request to forward and a report of what the profile changed.
+
+    With the model's `context` and `max_output`, an output cap squeezed by removed content is refit.
+    """
     if profile is None:
         return payload, {}
     shaped, report, dropped = _shape_tools(payload, profile)
@@ -219,4 +254,7 @@ def shape(payload: dict[str, Any], profile: HarnessProfile | None) -> tuple[dict
     if system_report:
         shaped = {**shaped, "messages": messages}
         report.update(system_report)
+    if context and max_output and _removed_chars(report) > 0:
+        shaped, output_report = fit_output(shaped, context, max_output)
+        report.update(output_report)
     return (shaped, report) if report else (payload, {})

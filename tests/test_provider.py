@@ -661,6 +661,25 @@ def test_system_rules_apply_to_text_parts_and_without_tools():
         HarnessProfile(system_drop_blocks=("not a tag>",))
 
 
+def test_an_output_cap_squeezed_by_removed_content_is_refit():
+    bulky = [_tool(f"mcp__t3-code__tool_{index}", "Explains a T3 feature. " * 200) for index in range(40)]
+    payload = {"messages": [{"role": "system", "content": PI_LIKE_SYSTEM}, {"role": "user", "content": "hi"}],
+               "tools": T3_LIKE + bulky, "max_tokens": 1}  # what Pi sends when its estimate overflows 8K
+    profile = _system_profile()
+    shaped, report = shape(payload, profile, context=8192, max_output=2048)
+    assert shaped["max_tokens"] == 2048
+    assert report["output_tokens_before"] == 1 and report["output_tokens_after"] == 2048
+    tight, report = shape(payload, profile, context=2048, max_output=1900)
+    left = 2048 - -(-len(json.dumps([tight["messages"], tight["tools"]])) // 3) - 256
+    assert tight["max_tokens"] == left == report["output_tokens_after"] < 1900  # the room left, not the cap
+    asked_more = {**payload, "max_tokens": None, "max_completion_tokens": 4000}
+    assert shape(asked_more, profile, context=8192, max_output=2048)[0]["max_completion_tokens"] == 4000
+    assert "max_tokens" not in shape({**payload, "max_tokens": None}, profile, context=8192, max_output=2048)[1]
+    unchanged_tools = {"messages": [{"role": "user", "content": "hi"}], "tools": T3_LIKE, "max_tokens": 1}
+    assert shape(unchanged_tools, HarnessProfile(), context=8192, max_output=2048)[0]["max_tokens"] == 1
+    assert shape(payload, profile)[0]["max_tokens"] == 1  # without the model's limits nothing is refit
+
+
 def test_the_gateway_forwards_each_model_its_own_tools_and_logs_the_change(tmp_path):
     port = _free_port()
     base = _gateway_config(port).model_dump()
