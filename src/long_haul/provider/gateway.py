@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 from . import backends
 from .admission import AdmissionCache
 from .config import ModelEntry, ProviderConfig
-from .harness import shape
+from .harness import SYSTEM_ROLES, shape
 from .layout import Layout
 
 SERVICE = "long-haul-provider"
@@ -282,6 +282,12 @@ class Manager:
         }
 
 
+def _system_texts(payload: dict[str, Any]) -> list[Any]:
+    """The contents of a request's system and developer messages."""
+    messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+    return [m.get("content") for m in messages if isinstance(m, dict) and m.get("role") in SYSTEM_ROLES]
+
+
 def summarize(payload: dict[str, Any]) -> dict[str, Any]:
     """Sizes of what a request carries, without its content."""
     chars: dict[str, int] = {}
@@ -443,15 +449,15 @@ class _Handler(BaseHTTPRequestHandler):
         layout = self.server.manager.layout
         if not (layout.state / "capture-prompts").exists():
             return
-        messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
-        system = [m.get("content") for m in messages if isinstance(m, dict) and m.get("role") in ("system", "developer")]
+        system = _system_texts(payload)
         key = hashlib.sha256(json.dumps([model_id, system, payload.get("tools")], sort_keys=True,
                                         ensure_ascii=False).encode()).hexdigest()[:16]
         path = layout.logs / "captures" / f"{model_id}-{key}.json"
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({"ts": _iso(), "model": model_id, "system": system,
-                                        "tools": payload.get("tools"), "tools_forwarded": shaped.get("tools")},
+                                        "system_forwarded": _system_texts(shaped), "tools": payload.get("tools"),
+                                        "tools_forwarded": shaped.get("tools")},
                                        indent=1, ensure_ascii=False), encoding="utf-8")
 
     def _proxy(self, path: str) -> None:

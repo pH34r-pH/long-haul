@@ -139,7 +139,54 @@ measured as follows:
 Later turns reused the cached prefix: the next request evaluated 17 new tokens against 19,300
 cached ones. The opening request is therefore the cost to plan for. It took 102 seconds there, 98 of
 them prefill. A model whose serving context is smaller than that request cannot answer in T3 until
-the tool set it receives is narrowed.
+what it receives is narrowed, which is what a model's harness profile does.
+
+## Per-model harness
+
+T3 hands Pi one tool catalog and one system prompt whatever model a thread uses, and most of both
+describe T3's own tools: subagents, threads, previews, secrets and schedules. A local model pays for
+all of it in prefill on every new thread, and a smaller model picks tools less reliably when it is
+offered many overlapping, single-purpose ones. The gateway knows which model a request names, so
+each model's optional `harness` profile decides what of the request that model receives:
+
+| Field | Effect |
+| --- | --- |
+| `tools_allow` | Tool-name globs in priority order; a tool matching none is removed. Omit it to keep every tool. |
+| `tools_deny` | Globs removed even when allowed. |
+| `tool_description_chars` | Trims tool and parameter descriptions, at a sentence end when possible. |
+| `tool_budget_chars` | Caps the serialized size of the kept tools; lower priorities drop first. |
+| `system_drop_blocks` | Names of `<name>…</name>` sections removed from the system prompt. |
+| `system_drop_lines` | Whole system prompt lines removed wherever they appear. |
+
+A tool the gateway removes also leaves the `- name: …` list in the system prompt's `<tools>`
+section, so the prompt never names a tool the model cannot call, and a forced `tool_choice` naming a
+removed tool is dropped. User, assistant and tool messages are never changed. Kept tools stay in the
+client's order and every rule is a pure function of the request, so a thread's prompt prefix stays
+identical from request to request and the server's prompt cache keeps working. Each shaped
+request's `harness` entry in `logs/requests.jsonl` records the tool and system prompt sizes before
+and after, and the names of the removed tools and sections.
+
+The Anchorage profiles follow from each model's limits:
+
+```json
+"harness": {
+  "tools_allow": ["read", "edit", "write", "bash"],
+  "system_drop_blocks": ["t3_code_orchestration", "docs"],
+  "system_drop_lines": ["Additional tools may be available."]
+}
+```
+
+- Every model keeps only Pi's four general tools. `tool_search` goes too, because the gateway would
+  remove any tool it loaded, and Pi's note that more tools may load goes with it.
+- `t3_code_orchestration` is T3's guidance for its own tools, none of which these models receive.
+  `docs` points at Pi's documentation for questions about Pi itself, which a T3 user does not ask
+  through a local model.
+- The LookAtMyQuant model also drops `skills`: in an 8,192-token window, one skill file (the Android
+  skill installed on Anchorage is 33 KB) would not fit.
+
+To see what a model receives, create an empty `state/capture-prompts` file under the root. The
+gateway then writes each distinct system prompt and tool catalog once to `logs/captures/`, as
+received and as forwarded. It never writes user, assistant or tool messages. Delete the file to stop.
 
 ## Files
 
@@ -150,7 +197,7 @@ the tool set it receives is narrowed.
 | `pi/` | Pi, when install placed it there rather than using `--pi` or `pi.binary` |
 | `pi-agent/` | Generated `models.json`, `settings.json` and schema extension; Pi keeps its sessions here |
 | `state/` | Gateway and current model-server keys, gateway process record |
-| `logs/` | `gateway.log`, `backend-<model>.log` per model, `requests.jsonl` |
+| `logs/` | `gateway.log`, `backend-<model>.log` per model, `requests.jsonl`; `captures/` while `state/capture-prompts` exists |
 | `backups/` | T3 settings before the first install; retired legacy provider, when replaced |
 | `~/.local/bin/long-haul-provider.cmd` | The command shim, the only file install writes outside the root |
 

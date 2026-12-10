@@ -592,10 +592,80 @@ def test_a_forced_tool_choice_for_a_dropped_tool_is_removed():
     assert "tools" not in shaped and "tool_choice" not in shaped
 
 
+PI_LIKE_SYSTEM = """You are a coding assistant.
+
+<tools>
+- read: Read file contents
+- bash: Execute bash commands
+- tool_search: Search for tools that are not loaded yet
+
+Additional tools may be available.
+</tools>
+
+<rules>
+- Use read to examine files.
+- tool_search: this rule line is outside the tools list and stays
+</rules>
+
+<docs>
+Harness documentation: README.md
+</docs>
+
+<skills>
+<available_skills>
+  <skill><name>android-cli</name></skill>
+</available_skills>
+</skills>
+
+<cwd>
+/work
+</cwd>
+
+<t3_code_orchestration>
+## T3 Code orchestration
+Use delegate_task for subagents.
+</t3_code_orchestration>"""
+
+
+def _system_profile(**extra) -> HarnessProfile:
+    return HarnessProfile(tools_allow=("read", "bash"), system_drop_blocks=("docs", "skills", "t3_code_orchestration"),
+                          system_drop_lines=("Additional tools may be available.",), **extra)
+
+
+def test_system_sections_go_and_the_prompt_lists_only_the_tools_sent():
+    payload = {"messages": [{"role": "system", "content": PI_LIKE_SYSTEM},
+                            {"role": "user", "content": "<docs>user text is never changed</docs>"}], "tools": T3_LIKE}
+    shaped, report = shape(payload, _system_profile())
+    system = shaped["messages"][0]["content"]
+    assert "<tools>\n- read: Read file contents\n- bash: Execute bash commands\n\n</tools>" in system
+    assert "<rules>\n- Use read to examine files.\n- tool_search: this rule line" in system
+    assert "<cwd>\n/work\n</cwd>" in system
+    for gone in ("<docs>", "<skills>", "android-cli", "t3_code_orchestration", "delegate_task", "Additional tools"):
+        assert gone not in system
+    assert "<rules>" in system and system.index("</rules>\n\n<cwd>") > 0  # no gap where sections were
+    assert shaped["messages"][1] == payload["messages"][1]
+    assert report["system_sections_dropped"] == ["docs", "skills", "t3_code_orchestration"]
+    assert report["system_chars_before"] == len(PI_LIKE_SYSTEM) > report["system_chars_after"] == len(system)
+
+
+def test_system_rules_apply_to_text_parts_and_without_tools():
+    parts = [{"type": "text", "text": PI_LIKE_SYSTEM}, {"type": "image_url", "image_url": {"url": "x"}}]
+    payload = {"messages": [{"role": "developer", "content": parts}]}
+    shaped, report = shape(payload, HarnessProfile(system_drop_blocks=("docs", "missing")))
+    content = shaped["messages"][0]["content"]
+    assert "<docs>" not in content[0]["text"] and "<tools>\n- read" in content[0]["text"] and content[1] == parts[1]
+    assert report == {"system_chars_before": len(PI_LIKE_SYSTEM), "system_chars_after": len(content[0]["text"]),
+                      "system_sections_dropped": ["docs"]}
+    assert shape(payload, HarnessProfile(system_drop_blocks=("missing",))) == (payload, {})
+    with pytest.raises(ValueError, match="system_drop_blocks"):
+        HarnessProfile(system_drop_blocks=("not a tag>",))
+
+
 def test_the_gateway_forwards_each_model_its_own_tools_and_logs_the_change(tmp_path):
     port = _free_port()
     base = _gateway_config(port).model_dump()
-    base["models"][0]["harness"] = {"tools_allow": ["read", "edit", "write", "bash"]}
+    base["models"][0]["harness"] = {"tools_allow": ["read", "edit", "write", "bash"],
+                                    "system_drop_blocks": ["t3_code_orchestration"]}
     config = ProviderConfig.model_validate(base)
     layout = Layout(tmp_path / "root")
     layout.ensure()
@@ -604,21 +674,26 @@ def test_the_gateway_forwards_each_model_its_own_tools_and_logs_the_change(tmp_p
                       slot=SlotLock(tmp_path / "slot.lock"), wait_seconds=60)
     server = Gateway(config, manager, "gateway-key")
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+    system = "harness prompt\n\n<t3_code_orchestration>\nUse delegate_task.\n</t3_code_orchestration>"
     try:
-        body = {"model": "alpha", "messages": [{"role": "system", "content": "harness prompt"},
+        body = {"model": "alpha", "messages": [{"role": "system", "content": system},
                                                {"role": "user", "content": "private user text"}], "tools": T3_LIKE}
         status, reply = _call(port, "POST", "/v1/chat/completions", body)
         assert status == 200 and json.loads(reply)["received_tools"] == ["read", "bash", "edit", "write"]
+        assert json.loads(reply)["received_system"] == ["harness prompt\n\n"]
         body["model"] = "beta"
         status, reply = _call(port, "POST", "/v1/chat/completions", body)
         assert len(json.loads(reply)["received_tools"]) == 8  # beta has no profile
+        assert json.loads(reply)["received_system"] == [system]
     finally:
         server.stop()
         server.server_close()
     requests = [r for r in _records(layout) if r["event"] == "request"]
     assert requests[0]["harness"]["tools_after"] == 4 and "harness" not in requests[1]
+    assert requests[0]["harness"]["system_sections_dropped"] == ["t3_code_orchestration"]
     captures = sorted((layout.logs / "captures").glob("alpha-*.json"))
     assert len(captures) == 1
     captured = json.loads(captures[0].read_text(encoding="utf-8"))
-    assert captured["system"] == ["harness prompt"] and len(captured["tools_forwarded"]) == 4
+    assert captured["system"] == [system] and captured["system_forwarded"] == ["harness prompt\n\n"]
+    assert len(captured["tools_forwarded"]) == 4
     assert "private user text" not in captures[0].read_text(encoding="utf-8")

@@ -13,6 +13,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 MODEL_ID = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+SECTION_NAME = r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
 PLACEHOLDERS = ("{port}", "{context}", "{api_key}")
 
 
@@ -72,9 +73,10 @@ Backend = Annotated[LlamaServerBackend | CommandBackend, Field(discriminator="ki
 class HarnessProfile(_Strict):
     """What the gateway lets one model see of the client's request.
 
-    T3 hands Pi its whole tool catalog (82 tools, about 17,000 tokens of schema) whatever the model.
-    A smaller model pays for that on every new thread and does better with a few general tools,
-    so each model names the tools it keeps, in priority order.
+    T3 hands Pi its whole tool catalog (82 tools, about 17,000 tokens of schema) and a system prompt
+    written for that catalog, whatever the model. A smaller model pays for both on every new thread
+    and does better with a few general tools and only the instructions that apply to them, so each
+    model names the tools it keeps, in priority order, and the system prompt sections it goes without.
     """
 
     tools_allow: tuple[str, ...] | None = Field(
@@ -84,6 +86,11 @@ class HarnessProfile(_Strict):
         None, ge=40, le=20_000, description="trim each tool and parameter description to this length")
     tool_budget_chars: int | None = Field(
         None, ge=200, le=1_000_000, description="serialized size the kept tools may take; lower priorities drop first")
+    system_drop_blocks: tuple[Annotated[str, Field(pattern=SECTION_NAME)], ...] = Field(
+        (), description="names of <name>…</name> system prompt sections to remove, such as instructions "
+                        "for tools the model does not get")
+    system_drop_lines: tuple[Annotated[str, Field(min_length=1)], ...] = Field(
+        (), description="system prompt lines to remove wherever they appear, compared without surrounding spaces")
 
 
 class ModelEntry(_Strict):
