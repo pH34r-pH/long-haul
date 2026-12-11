@@ -9,10 +9,18 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from ..resource_policy import (
     RESOURCE_POLICY_PROFILE_ID,
@@ -27,27 +35,42 @@ PI_NACRE_CONTEXT_MODE = "long-haul-authenticated"
 _SHA256_REFERENCE = r"^sha256:[0-9a-f]{64}$"
 
 
+# Match the Nacre reader's trimmed character counts before serializing.
+_Short = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=64)]
+_Identity = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=256)]
+_Reference = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=512)]
+_Evidence = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=1024)]
+_EventRef = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=2048)]
+
+
 class PiNacreScope(BaseModel):
-    scope_type: str = Field(min_length=1)
-    scope_id: str = Field(min_length=1)
+    scope_type: _Short
+    scope_id: _Identity
 
 
 class PiNacrePolicyReceipt(BaseModel):
-    resource_id: str = Field(min_length=1)
+    resource_id: _Reference
     profile_id: Literal[RESOURCE_POLICY_PROFILE_ID] = RESOURCE_POLICY_PROFILE_ID
-    policy_id: str = Field(min_length=1)
-    policy_fingerprint: str = Field(min_length=1)
-    action: str = Field(min_length=1)
-    purpose: str = Field(min_length=1)
-    status: str = Field(min_length=1)
-    evaluated_at: str = Field(min_length=1)
-    caller_id: str | None = None
-    crew_id: str | None = None
-    mission_id: str | None = None
-    contract_id: str | None = None
+    policy_id: _Reference
+    policy_fingerprint: _Identity
+    action: _Short
+    purpose: _Identity
+    status: _Short
+    evaluated_at: str = Field(min_length=1, max_length=128)
+    caller_id: _Identity | None = None
+    crew_id: _Identity | None = None
+    mission_id: _Identity | None = None
+    contract_id: _Identity | None = None
     reason: str = ""
     evaluator_implementation: str | None = Field(default=None, pattern=r"^resource-policy-evaluator-v1:sha256:[0-9a-f]{64}$")
     request_fingerprint: str | None = Field(default=None, pattern=r"^resource-use-v1:[0-9a-f]{64}$")
+
+    @field_validator("evaluated_at")
+    @classmethod
+    def aware_evaluation(cls, value: str) -> str:
+        if datetime.fromisoformat(value.strip()).tzinfo is None:
+            raise ValueError("Nacre receipt evaluated_at must be timezone-aware")
+        return value.strip()
 
     @model_serializer(mode="wrap")
     def serialize_legacy(self, handler):
@@ -60,35 +83,35 @@ class PiNacrePolicyReceipt(BaseModel):
 
 class PiNacreCallerContext(BaseModel):
     mode: Literal[PI_NACRE_CONTEXT_MODE] = PI_NACRE_CONTEXT_MODE
-    caller_id: str = Field(min_length=1)
-    profile_id: str = Field(min_length=1)
-    session_id: str = Field(min_length=1)
-    crew_id: str = Field(min_length=1)
-    mission_id: str = Field(min_length=1)
-    contract_id: str = Field(min_length=1)
-    repository_id: str | None = None
-    evidence_ref: str = Field(min_length=1)
+    caller_id: _Identity
+    profile_id: _Identity
+    session_id: _Identity
+    crew_id: _Identity
+    mission_id: _Identity
+    contract_id: _Identity
+    repository_id: _Reference | None = None
+    evidence_ref: _Evidence
 
 
 class PiNacreLaunchOptions(BaseModel):
-    profile_id: str = Field(min_length=1)
-    evidence_ref: str = Field(min_length=1)
-    repository_id: str | None = None
-    scopes: list[PiNacreScope] = Field(min_length=1)
-    purpose: str = Field(default="mission-assistance", min_length=1)
-    policy_decisions: list[PiNacrePolicyReceipt] = Field(default_factory=list)
+    profile_id: _Identity
+    evidence_ref: _Evidence
+    repository_id: _Reference | None = None
+    scopes: list[PiNacreScope] = Field(min_length=1, max_length=32)
+    purpose: _Identity = "mission-assistance"
+    policy_decisions: list[PiNacrePolicyReceipt] = Field(default_factory=list, max_length=64)
     reference_manifest_sha256: str | None = Field(default=None, pattern=_SHA256_REFERENCE)
-    source_event_refs: list[str] = Field(default_factory=list)
+    source_event_refs: list[_EventRef] = Field(default_factory=list, max_length=64)
     capture_proposals: bool = False
 
 
 class PiNacreLaunchContext(BaseModel):
     caller_context: PiNacreCallerContext
-    scopes: list[PiNacreScope] = Field(min_length=1)
-    purpose: str = Field(min_length=1)
-    policy_decisions: list[PiNacrePolicyReceipt] = Field(default_factory=list)
+    scopes: list[PiNacreScope] = Field(min_length=1, max_length=32)
+    purpose: _Identity
+    policy_decisions: list[PiNacrePolicyReceipt] = Field(default_factory=list, max_length=64)
     reference_manifest_sha256: str | None = Field(default=None, pattern=_SHA256_REFERENCE)
-    source_event_refs: list[str] = Field(default_factory=list)
+    source_event_refs: list[_EventRef] = Field(default_factory=list, max_length=64)
     capture_proposals: bool = False
     schema_version: Literal[1] = PI_NACRE_CONTEXT_SCHEMA_VERSION
 
@@ -180,7 +203,7 @@ def _assert_safe_output_path(path: Path) -> Path:
 
 def write_pi_nacre_context(path: Path, context: PiNacreLaunchContext) -> Path:
     """Atomically write an owner-only context document for one Pi process."""
-    target = _assert_safe_output_path(path)
+    context = PiNacreLaunchContext.model_validate(context.model_dump())
     payload = (
         json.dumps(
             context.model_dump(mode="json", exclude_none=True),
@@ -189,6 +212,9 @@ def write_pi_nacre_context(path: Path, context: PiNacreLaunchContext) -> Path:
         )
         + "\n"
     ).encode("utf-8")
+    if len(payload) > 32 * 1024:
+        raise ValueError("Pi/Nacre launch context exceeds 32 KiB")
+    target = _assert_safe_output_path(path)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{target.name}.",
         dir=target.parent,
