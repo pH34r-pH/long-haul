@@ -237,6 +237,7 @@ output correction, its first turn returned one token and Pi then started compact
 The opening request shows the cost; a multi-step eval shows whether narrowing costs quality. Six
 coding tasks ran as T3 child threads on the same host, one thread per run, each from a fresh copy
 of its task folder:
+
 - fixing two bugs without touching the tests;
 - implementing a function from a written spec;
 - renaming a function across a package;
