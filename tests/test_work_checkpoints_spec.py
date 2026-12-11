@@ -38,6 +38,18 @@ def build(*events):
     return materialize_checkpoint("wc-1", list(events))
 
 
+def test_wc_006_overlapping_failure_ids_are_independent():
+    records = [
+        event("work_failure", failure_id="job:io", detail="one"),
+        event("work_failure", failure_id="job: io", detail="two"),
+        event("work_failure", failure_id="job", detail="three"),
+        event("work_failure", failure_id="job:io", detail="four"),
+    ]
+    assert build(*records).unresolved_failures == ["job: io: two", "job: three", "job:io: four"]
+    records.append(event("work_failure_resolved", failure_id="job"))
+    assert build(*records).unresolved_failures == ["job: io: two", "job:io: four"]
+
+
 def test_wc_001_models_start_empty_and_refuse_blank_identities():
     empty = WorkCheckpoint(contract_id="wc-1")
     assert empty.schema_version == 1
