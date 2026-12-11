@@ -1,5 +1,7 @@
 """Small synthetic comparisons. No network, inference subprocess or device access."""
+import hashlib
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,7 @@ from long_haul.experiments.transfer_study import (
     plan_transfer,
     score_transfer,
 )
+from long_haul.models import canonical_json
 from long_haul.registry import load_crew
 
 
@@ -33,6 +36,12 @@ def test_frozen_crew_comparison_keeps_all_attempts_and_no_labels_in_choices():
     for row in choices:
         if row["plan"] is not None:
             assert row["plan"]["crew"] == row["members"]
+            assert row["choice"] not in row["ineligible"]
+        if row["task"] == "memory-pressure":
+            assert set(row["ineligible"]) == {"gpu"}
+            assert all("mode is outside" not in reason for reason in row["ineligible"]["gpu"])
+        else:
+            assert row["ineligible"] == {}
         assert row["scripted_calls"] <= protocol["max_calls"]
         if row["arm"] == "dissent":
             assert row["members"] == list(MEMBERS)
@@ -61,6 +70,53 @@ def test_frozen_crew_comparison_keeps_all_attempts_and_no_labels_in_choices():
         score_crew(protocol, choices[:-1], labels)
     with pytest.raises(ValueError, match="assignment"):
         score_crew(protocol, [*choices, choices[0]], labels)
+
+
+def test_external_labels_are_feasible_or_explicitly_unknown():
+    protocol, labels = crew_protocol()
+    choices = crew_decisions(protocol)
+    for invalid in ("", "unknown", True, 0, "gpu"):
+        with pytest.raises(ValueError, match="answer"):
+            score_crew(protocol, choices, {**labels, "memory-pressure": invalid})
+    del labels["memory-pressure"]
+    with pytest.raises(ValueError, match="answer"):
+        score_crew(protocol, choices, labels)
+    _, outcomes = score_crew(protocol, choices, {**labels, "memory-pressure": None})
+    unknown = [row for row in outcomes if row["task"] == "memory-pressure"]
+    assert len(unknown) == len(ARMS) * len(protocol["seeds"])
+    assert all(row["disposition"] == "INCOMPLETE" for row in unknown)
+
+
+def test_unknown_cost_or_duplicate_assignment_cannot_produce_a_paired_estimate():
+    protocol, labels = crew_protocol()
+    choices = crew_decisions(protocol)
+    cost = "coordination_cost_per_extra_call"
+    del protocol[cost]
+    for change in ({}, {cost: None}, {cost: False}, {cost: -1}, {cost: float("nan")}):
+        with pytest.raises(ValueError, match="cost"):
+            score_crew({**protocol, **change}, choices, labels)
+    protocol[cost] = 0.0
+    with pytest.raises(ValueError, match="seed"):
+        crew_decisions({**protocol, "seeds": [17, 17]})
+    with pytest.raises(ValueError, match="task"):
+        crew_decisions({**protocol, "tasks": [*protocol["tasks"], protocol["tasks"][0]]})
+
+
+def test_choice_objects_cannot_rewrite_the_protocol_or_change_numeric_types(tmp_path):
+    protocol, labels = crew_protocol()
+    original = deepcopy(protocol)
+    choices = crew_decisions(protocol)
+    choices[1]["scripted_calls"] = True  # Python treats True == 1.
+    with pytest.raises(ValueError, match="assignment"):
+        score_crew(protocol, choices, labels)
+    choices[1]["initial"][MEMBERS[0]]["verdict"] = "abstain"
+    assert protocol == original
+    store = BenchmarkStore(tmp_path / "history.jsonl")
+    study = demo_transfer(store)
+    predictions = plan_transfer(study, store)
+    predictions[0]["target_probes_used"] = False
+    with pytest.raises(ValueError, match="choices"):
+        score_transfer(study, store, predictions)
 
 
 def test_changed_outcomes_never_feed_the_planner(tmp_path):
@@ -162,6 +218,35 @@ def test_import_replays_only_selected_records_and_rejects_missing_or_duplicate_i
     history.write_bytes(selected.split(b"\n", 1)[1])
     with pytest.raises(ValueError, match="all assigned"):
         run_transfer(tmp_path / "missing", design, history)
+
+
+def test_transfer_rejects_overlap_incomplete_design_and_rehashed_report(tmp_path):
+    store = BenchmarkStore(tmp_path / "history.jsonl")
+    study = demo_transfer(store)
+    design = tmp_path / "study.json"
+    design.write_bytes(study.model_dump_json().encode())
+    root = tmp_path / "result"
+    receipt = run_transfer(root, design, store.path)
+    report = root / "report.json"
+    report.write_bytes(b"{}\n")
+    with pytest.raises(ValueError, match="report.json"):
+        verify(root, receipt["manifest_digest"])
+    manifest = root / "manifest.json"
+    value = json.loads(manifest.read_bytes())
+    value["files"]["report.json"] = "sha256:" + hashlib.sha256(report.read_bytes()).hexdigest()
+    manifest.write_bytes((canonical_json(value) + "\n").encode())
+    with pytest.raises(ValueError, match="recomputed"):
+        verify(root, "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest())
+    altered = study.model_dump(mode="json")
+    pairs = altered["groups"][0]["pairs"]
+    pairs[0]["evaluation_id"] = altered["groups"][1]["pairs"][0]["calibration_id"]
+    design.write_bytes(canonical_json(altered).encode())
+    with pytest.raises(ValueError, match="globally distinct"):
+        run_transfer(tmp_path / "overlap", design, store.path)
+    pairs.pop(0)
+    design.write_bytes(canonical_json(altered).encode())
+    with pytest.raises(ValueError, match="same candidate arms"):
+        run_transfer(tmp_path / "omitted", design, store.path)
 
 
 def test_harness_command_preserves_output_constraints_without_logging_prompts(tmp_path, monkeypatch, capsys):

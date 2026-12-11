@@ -23,6 +23,8 @@ Each arm has a ceiling of two planner calls with 32 output tokens each, a one-se
 
 The practical comparator is the fixed deterministic scheduler. The hindsight reference takes the better individual mean within each task. Paired differences weight tasks equally and the descriptive 95% interval resamples whole tasks with a fixed seed. The synthetic improvement threshold is 0.1. No score triggers promotion. In this fixture the crew gains 0.20 net units over deterministic selection and loses about 0.13 against hindsight. This difference is a test of the estimator and comparator choice. A real benefit claim requires independent tasks, physical measurements, calibrated costs and a separately reviewed stopping rule.
 
+When using the Python scoring functions, supply unique task IDs and replicate seeds, a finite nonnegative coordination cost, and an answer for each assigned task. Use JSON `null` for an unknown answer. An omitted answer, an infeasible placement or an unknown cost blocks a paired estimate. The scorer compares canonical JSON for every decision, including the types of call and probe counts.
+
 ### Compare harness inputs without sending a request
 
 ```sh

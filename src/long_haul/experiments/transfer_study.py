@@ -217,7 +217,7 @@ def _summary(rows: Iterable[dict]) -> dict:
 
 
 def score_transfer(study: TransferStudy, store: BenchmarkStore, choices: list[dict]) -> tuple[dict, list[dict]]:
-    if choices != plan_transfer(study, store):
+    if canonical_json(choices) != canonical_json(plan_transfer(study, store)):
         raise ValueError("choices do not match frozen view and policy assignments")
     values = {row.id: row for row in store.query()}
     resources = {r.id: (v.id, r) for v in study.vessels for r in v.resources}

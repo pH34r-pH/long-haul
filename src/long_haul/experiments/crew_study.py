@@ -6,6 +6,7 @@ choice. This is a conformance experiment, never a model competence estimate.
 from __future__ import annotations
 
 import hashlib
+import math
 import random
 from collections import Counter
 from datetime import UTC, datetime
@@ -148,7 +149,9 @@ def _choice(scheduler, profiles, task, seed, judgments, arm, protocol):
                                   minimum_memory_mib=task["minimum_memory_mib"])
     ranked, _ = scheduler.candidates(mission, profiles.values())
     admitted = {r.plan.inference_profile_id: r.plan for r in ranked if r.eligible}
-    initial = {member: judgments[member] for member in members}
+    if not admitted:
+        raise ValueError("scripted comparison requires a feasible deterministic baseline")
+    initial = {member: dict(judgments[member]) for member in members}
     feasible = [member for member in members if judgments[member]["verdict"] in admitted]
     # A coordinator gives the first planner priority. In the dissent arm both
     # assessments survive and the declared scope owner breaks a disagreement.
@@ -176,14 +179,27 @@ def _choice(scheduler, profiles, task, seed, judgments, arm, protocol):
             "scripted_calls": len(members), "state": state, "choice": chosen,
             "plan": plan.model_dump(mode="json") if plan else None,
             "confidence": judgments[speaker]["confidence"] if speaker else None,
-            "resolution": speaker, "ineligible": {r.plan.inference_profile_id: r.reasons for r in ranked if not r.eligible}}
+            "resolution": speaker,
+            "ineligible": {r.plan.inference_profile_id: r.reasons for r in ranked
+                           if r.plan.mode is ExecutionMode.LOCAL and not r.eligible}}
 
 
 def crew_decisions(protocol: dict) -> list[dict]:
     """Generate choices from visible facts only. No answer key or score enters this function."""
-    scheduler, profiles = _scheduler()
-    if tuple(protocol["arms"]) != ARMS or protocol["max_calls"] != len(MEMBERS):
+    if (tuple(protocol["arms"]) != ARMS or protocol["max_calls"] != len(MEMBERS)
+            or protocol["baseline"] != "deterministic"):
         raise ValueError("invalid comparison arms or budget")
+    cost = protocol.get("coordination_cost_per_extra_call")
+    if type(cost) not in (float, int) or not math.isfinite(cost) or cost < 0:
+        raise ValueError("a finite nonnegative coordination cost must be declared before scoring")
+    seeds = protocol["seeds"]
+    if not seeds or any(type(seed) is not int for seed in seeds) or len(set(seeds)) != len(seeds):
+        raise ValueError("replicate seeds must be unique integers")
+    task_ids = [task["id"] for task in protocol["tasks"]]
+    if (not task_ids or any(not isinstance(key, str) or not key.strip() for key in task_ids)
+            or len(set(task_ids)) != len(task_ids)):
+        raise ValueError("task IDs must be unique and nonempty")
+    scheduler, profiles = _scheduler()
     return [_choice(scheduler, profiles, task, seed, judgments, arm, protocol)
             for task in protocol["tasks"]
             for seed, judgments in zip(protocol["seeds"], task["replicates"], strict=True)
@@ -263,8 +279,13 @@ def _arm_summary(assigned, outcomes):
 
 def score_crew(protocol: dict, choices: list[dict], labels: dict) -> tuple[dict, list[dict]]:
     """Apply one external evaluator to the complete paired assignment universe."""
-    if choices != crew_decisions(protocol) or set(labels) != {task["id"] for task in protocol["tasks"]}:
+    if (canonical_json(choices) != canonical_json(crew_decisions(protocol))
+            or not isinstance(labels, dict) or set(labels) != {task["id"] for task in protocol["tasks"]}):
         raise ValueError("assignment list or answer key does not match frozen protocol")
+    for row in choices:
+        answer = labels[row["task"]]
+        if answer is not None and (answer not in ("cpu", "gpu") or answer in row["ineligible"]):
+            raise ValueError("each answer must be a feasible placement or explicitly unknown")
     outcomes = [_evaluate(row, labels, protocol) for row in choices]
     summaries = {arm: _arm_summary([row for row in choices if row["arm"] == arm],
                                    [row for row in outcomes if row["arm"] == arm]) for arm in ARMS}
