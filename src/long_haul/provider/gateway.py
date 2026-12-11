@@ -26,7 +26,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import backends
-from .admission import AdmissionCache
+from .admission import AdmissionCache, Decision
 from .config import ModelEntry, ProviderConfig
 from .harness import SYSTEM_ROLES, shape
 from .layout import Layout
@@ -75,6 +75,7 @@ class Manager:
         self.idle_seconds = config.idle_seconds if idle_seconds is None else idle_seconds
         self.wait_seconds = wait_seconds
         self.admission = AdmissionCache(config.admission)
+        self._unanswered_since: float | None = None
         self._slot = slot or backends.SlotLock()
         self._cond = threading.Condition()
         self._active: backends.BackendProcess | None = None
@@ -98,10 +99,14 @@ class Manager:
 
     # -- request path -------------------------------------------------------------------------
     def acquire(self, model_id: str) -> backends.BackendProcess:
-        """Return the running server for `model_id`, starting or switching to it first."""
-        entry = self.config.model(model_id)
+        """Return the running server for `model_id`, starting or switching to it first.
+
+        A variant is answered by its base model's server, so moving between them never restarts it.
+        """
+        entry = self.config.serving(model_id)
         if entry is None:
             raise ProviderUnavailable(404, f"unknown model {model_id!r}", "model_not_found")
+        model_id = entry.id
         ready, previous = self._claim(model_id)
         if ready is not None:
             return ready
@@ -236,11 +241,27 @@ class Manager:
         if idle >= self.idle_seconds:
             reason = f"idle for {idle:.0f} s"
         elif self.config.admission is not None:
-            decision = self.admission.get()
-            if not decision.admitted:
-                reason = f"admission: {decision.reason}"
+            reason = self._admission_reason(self.admission.get())
         if reason and self._take_if_unused(active):
             self._stop(active, reason)
+
+    def _admission_reason(self, decision: Decision) -> str | None:
+        """Why the policy wants the loaded model gone, or None to keep it.
+
+        An answered no unloads at once. A policy that fails to answer keeps the model for the hook's
+        `unanswered_grace_seconds`, so one slow check on a busy host does not cost a reload.
+        """
+        if decision.admitted or decision.answered:
+            self._unanswered_since = None
+            return None if decision.admitted else f"admission: {decision.reason}"
+        now = time.monotonic()
+        if self._unanswered_since is None:
+            self._unanswered_since = now
+            self._event("admission_unanswered", reason=decision.reason)
+        waited = now - self._unanswered_since
+        if waited >= self.config.admission.unanswered_grace_seconds:
+            return f"admission: no answer for {waited:.0f} s: {decision.reason}"
+        return None
 
     def unload(self, reason: str) -> bool:
         """Stop the running model now, even mid-request (operator request or shutdown)."""
@@ -478,6 +499,8 @@ class _Handler(BaseHTTPRequestHandler):
             manager.telemetry.write(record)
             return self._error(unavailable.status, unavailable.message, unavailable.kind)
         record["cold_start"] = backend.started >= started
+        if backend.model_id != model_id:
+            record["served_by"] = backend.model_id
         try:
             record.update(self._forward(backend, path, body, started, record["stream"]))
         finally:
