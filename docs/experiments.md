@@ -1,6 +1,8 @@
-# MVP Experiment Plan
+# Inference experiments
 
-The first Long Haul experiment should test whether a structured two-member crew adds measurable value over simpler orchestration.
+The [runnable testbed](inference-testbed.md) exercises the two-member comparison below, real gateway request shaping, rotating vessel holdouts and scope-filtered evidence replay. The default cases are scripted. Qualification of real models remains separate.
+
+The first research question asks whether a structured two-member crew adds measurable value over simpler orchestration.
 
 ## Baselines
 

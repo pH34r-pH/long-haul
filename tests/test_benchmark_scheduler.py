@@ -113,6 +113,31 @@ def test_scheduler_replay_ignores_failed_measurements_and_selects_fastest(tmp_pa
     assert result["observation_count"] == 3
 
 
+def test_cli_replay_uses_frozen_workload_runtime_and_decision_time(tmp_path, monkeypatch, capsys):
+    from long_haul.__main__ import main
+
+    vessel = _write_vessel(tmp_path)
+    gpu = _profile("gpu", "ANC-G0")
+    observation = _observation(gpu, 11)
+    observation.timestamp = datetime(2020, 1, 1, tzinfo=UTC)
+    matrix = _write_matrix(tmp_path, [gpu])
+    benchmarks = _write_benchmarks(tmp_path, [observation])
+    workload = tmp_path / "w.json"
+    workload.write_text(observation.workload.model_dump_json())
+    runtime = tmp_path / "r.json"
+    runtime.write_text(observation.runtime.model_dump_json())
+    for year, expected in ((2019, None), (2020, observation.id)):
+        when = f"{year}-01-01T00:00:00+00:00"
+        monkeypatch.setattr("sys.argv", [
+            "long-haul", "benchmark-scheduler", "--vessel", str(vessel), "--matrix-report", str(matrix),
+            "--benchmarks", str(benchmarks), "--runtime", str(runtime), "--workload-spec", str(workload),
+            "--evidence-not-before", "2000-01-01T00:00:00Z", "--as-of", when,
+        ])
+        main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["decision_time"] == when and result["selected"]["evidence_id"] == expected
+
+
 def test_scheduler_replay_keeps_failed_only_profile_without_evidence(tmp_path):
     vessel = _write_vessel(tmp_path, cpu=False)
     gpu = _profile("gpu", "ANC-G0")
