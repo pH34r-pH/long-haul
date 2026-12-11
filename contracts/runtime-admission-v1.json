@@ -1,0 +1,165 @@
+{
+  "schema": "long-haul-runtime-admission/v1",
+  "provenance": "synthetic",
+  "mission": {
+    "id": "fixture-mission",
+    "crew": [
+      "A",
+      "B"
+    ]
+  },
+  "vessel": {
+    "id": "fixture",
+    "name": "Synthetic host",
+    "class_name": "station",
+    "tailscale_name": null,
+    "resources": [
+      {
+        "id": "fixture-cpu",
+        "kind": "cpu",
+        "model": null,
+        "architecture": null,
+        "capacities": [],
+        "memory_mb": null,
+        "notes": null,
+        "metadata": {}
+      }
+    ],
+    "links": [],
+    "lifecycle": "persistent",
+    "lease": null
+  },
+  "runtime": {
+    "runtime_id": "fixture",
+    "version": "1",
+    "build_id": "fixture-1",
+    "binary_path": null,
+    "backends": [
+      "cpu"
+    ],
+    "capabilities": {}
+  },
+  "validation": {
+    "runtime": {
+      "runtime_id": "fixture",
+      "version": "1",
+      "build_id": "fixture-1",
+      "binary_path": null,
+      "backends": [
+        "cpu"
+      ],
+      "capabilities": {}
+    },
+    "profile_id": "fixture-profile",
+    "artifact_key": "artifact-v2:68e54ea05cde724fa675e8243217d6fa2b5b8ce6c954723b14964fe8b1675e0c",
+    "resources": [
+      "fixture-cpu"
+    ],
+    "strategy": "resident",
+    "options": {
+      "threads": 1
+    },
+    "state": "SUPPORTED",
+    "depth": "PREFLIGHT",
+    "rationale": "synthetic conformance only",
+    "timestamp": "2026-12-11T22:51:03.342684Z",
+    "provenance": "probe"
+  },
+  "request": {
+    "request_id": "fixture-request",
+    "profile": {
+      "id": "fixture-profile",
+      "runtime_id": "fixture",
+      "strategy": "resident",
+      "artifact": {
+        "foundation": "synthetic",
+        "revision": "r1",
+        "quantization": null,
+        "adapters": [],
+        "auxiliary_artifacts": []
+      },
+      "participating_resources": [
+        "fixture-cpu"
+      ],
+      "requirements": [],
+      "options": {
+        "threads": 1
+      },
+      "schema_version": 1,
+      "synchronous_cross_node": null
+    },
+    "prompt": "Return exactly 4",
+    "max_tokens": 4,
+    "temperature": 0.0,
+    "timeout_seconds": 10.0,
+    "allow_unknown_runtime": false,
+    "seed": 17,
+    "context_tokens": null,
+    "prompt_mode": "runtime-default"
+  },
+  "plan": {
+    "plan_id": "local:fixture-profile",
+    "mode": "LOCAL",
+    "crew": [
+      "A",
+      "B"
+    ],
+    "vessels": [
+      "fixture"
+    ],
+    "resources": [
+      "fixture-cpu"
+    ],
+    "inference_profile_id": "fixture-profile",
+    "estimated_value": null,
+    "notes": null
+  },
+  "digests": {
+    "request": "sha256:91185564ef9f3469df418576034c741254ee5af157046021d5d83a555914b32a",
+    "plan": "sha256:ac8ba9fd6696e54f88a5cf8d52672324aaf08763413b6b0c0e7ef4f672b70ced",
+    "runtime": "sha256:d0b949ce8b9ea2fcc3bb3b4e5b35ff6b23809732d2f36ed6dfc0eb122e73810a"
+  },
+  "invalid_plan_overrides": [
+    {
+      "crew": []
+    },
+    {
+      "crew": [
+        "B",
+        "A"
+      ]
+    },
+    {
+      "crew": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "inference_profile_id": "substituted"
+    },
+    {
+      "vessels": [
+        "foreign"
+      ]
+    },
+    {
+      "resources": [
+        "foreign-cpu"
+      ]
+    }
+  ],
+  "invalid_profile_overrides": [
+    {
+      "options": {
+        "threads": 2
+      }
+    },
+    {
+      "runtime_id": "replacement"
+    },
+    {
+      "id": "substituted"
+    }
+  ]
+}

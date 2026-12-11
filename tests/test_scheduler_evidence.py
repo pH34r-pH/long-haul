@@ -41,6 +41,64 @@ def test_scheduler_binds_explicit_crew_without_changing_evidence_selection():
     assert scheduler.select(mission, [profile]).plan.crew == []
 
 
+@pytest.mark.parametrize("ambiguous", ["vessel", "resource", "blank-vessel", "blank-resource"])
+def test_inventory_is_rejected_independently_of_order(ambiguous):
+    _, runtime, validation, _, observation, vessel = fixture()
+    small = Vessel(id="other", name="other", class_name="station",
+                   resources=[Resource(id="other-gpu", kind="gpu", memory_mb=10)])
+    if ambiguous == "vessel":
+        small.id = vessel.id
+    elif ambiguous == "resource":
+        small.resources[0].id = "gpu"
+    elif ambiguous == "blank-vessel":
+        small.id = "  "
+    else:
+        small.resources[0].id = ""
+    for hosts in ([vessel, small], [small, vessel], [vessel, vessel]):
+        with pytest.raises(ValueError, match="inventory"):
+            Scheduler(hosts, benchmarks=[observation], validations=[validation], current_runtimes=[runtime])
+
+
+@pytest.mark.parametrize("replacement", [
+    {"inference_profile_id": "other"}, {"crew": ["B", "A"]}, {"crew": []},
+    {"resources": ["gpu", "gpu"]}, {"vessels": ["v", "v"]},
+])
+def test_public_evaluation_refuses_substitutions_without_reusing_evidence(replacement):
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    scheduler = Scheduler([vessel], benchmarks=[observation], validations=[validation], current_runtimes=[runtime])
+    mission = replace(mission, crew=("A", "B"))
+    original = scheduler.select(mission, [profile]).plan
+    assert scheduler.validate_placement(original, profile, crew=mission.crew)
+    plan = original.model_copy(update=replacement)
+    assert not scheduler.validate_placement(plan, profile, crew=mission.crew)
+    candidate = scheduler.evaluate(mission, plan, profile)
+    assert not candidate.eligible and candidate.evidence is None
+
+
+def test_freshness_uses_one_inclusive_decision_clock_for_every_plan_and_explanation(tmp_path):
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    boundary = datetime(2020, 1, 1, tzinfo=UTC)
+    future = boundary + timedelta(microseconds=1)
+    observation.timestamp = future
+    mission = replace(mission, evidence_not_before=boundary)
+    kwargs = {"benchmarks": [observation], "validations": [validation], "current_runtimes": [runtime]}
+    store = BenchmarkStore(tmp_path / "history.jsonl")
+    store.append(observation)
+    times = iter([boundary, future])
+    live = Scheduler([vessel], **kwargs, clock=lambda: next(times))
+    first, _ = live.candidates(mission, [profile], include_evidence_assessment=True)
+    assert {item.decision_time for item in first} == {boundary}
+    assert all(item.evidence is None for item in first)
+    local = next(item for item in first if item.plan.mode is ExecutionMode.LOCAL)
+    assert local.evidence_assessment[0]["reason"] == "stale-or-invalid-time"
+    assert live.select(mission, [profile]).evidence == observation
+    replay = Scheduler([vessel], **kwargs, now=boundary)
+    assert replay.select(mission, [profile]).evidence is None
+    assert store.query_compatible(profile, runtime, mission.workload, boundary, now=boundary) == []
+    assert store.query_compatible(profile, runtime, mission.workload, future, now=future) == [observation]
+    assert store.query_compatible(profile, runtime, mission.workload, future, now=datetime(2030, 1, 1)) == []
+
+
 @pytest.mark.parametrize("crew", [("A", "A"), ("A", " "), tuple(str(n) for n in range(65))])
 def test_invalid_mission_crew_is_rejected(crew):
     with pytest.raises(ValueError, match="crew"):

@@ -184,12 +184,14 @@ class _ReferenceRun:
                 max_tokens=8,
                 timeout_seconds=self.options.timeout_seconds,
             )
-        self.events.append(Event(event_type="decision", source="scheduler", payload={"plan_id": selected.plan.plan_id}))
+        self.events.append(Event(event_type="decision", source="scheduler", timestamp=selected.decision_time,
+                                 payload={"plan_id": selected.plan.plan_id}))
         if not selected.plan.crew:
             self.events.append(Event(event_type="request", source="reference", payload={"request_id": request.request_id, "state": "started"}))
         self.report.record(8, LayerState.UNKNOWN, "scheduled execution is in progress")
         self.checkpoint()
-        admission = PlanAdmission(scheduler, mission, self.profile)
+        admission = PlanAdmission(scheduler, mission, self.profile,
+                                  refresh_inventory=lambda: ([_discover(self.options)], []))
         result = dispatch_selected(selected, self.adapter, request, admission=admission,
                                    governed=governed, connection=connection)
         if not result.success:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Iterable
 from enum import Enum
 from typing import Any, Literal
 
@@ -93,6 +94,22 @@ class Vessel(BaseModel):
         if self.lifecycle is VesselLifecycle.PERSISTENT and self.lease is not None:
             raise ValueError("persistent vessels cannot carry an ephemeral resource lease")
         return self
+
+
+def resource_owners(vessels: Iterable[Vessel]) -> dict[str, str]:
+    """Reject ambiguous inventory before building resource or capacity indexes."""
+    owners: dict[str, str] = {}
+    vessel_ids: set[str] = set()
+    for vessel in vessels:
+        if not vessel.id.strip() or vessel.id in vessel_ids:
+            raise ValueError("inventory vessel IDs must be unique and nonempty")
+        vessel_ids.add(vessel.id)
+        for resource in vessel.resources:
+            if not resource.id.strip() or resource.id in owners:
+                raise ValueError("inventory resource ownership must be unambiguous")
+            owners[resource.id] = vessel.id
+    return owners
+
 
 class ModelArtifact(BaseModel):
     """Implementation input, never a crew identity."""

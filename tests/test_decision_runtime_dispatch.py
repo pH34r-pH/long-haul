@@ -329,6 +329,15 @@ def test_selected_plan_is_rechecked_against_current_runtime_and_lease(governed, 
     assert not adapter.calls
 
 
+def test_dispatch_reloads_inventory_and_rejects_disappeared_placement(governed):
+    _lifecycle, _resolver, _dispatcher, request, adapter, _a, _b = governed
+    scheduler, mission, candidate, _vessel = _selection(request, adapter)
+    admission = PlanAdmission(scheduler, mission, request.profile, refresh_inventory=lambda: ([], []))
+    with pytest.raises(ValueError, match="scheduler admission"):
+        dispatch_selected(candidate, adapter, request, admission=admission)
+    assert not adapter.calls
+
+
 @pytest.mark.parametrize("governed", ["plan"], indirect=True)
 @pytest.mark.parametrize("fail_on_check", [1, 2])
 def test_crew_lease_loss_during_commit_never_invokes_adapter(governed, monkeypatch, fail_on_check):
@@ -360,7 +369,7 @@ def test_crew_lease_loss_during_commit_never_invokes_adapter(governed, monkeypat
 
 
 @pytest.mark.parametrize("governed", ["plan"], indirect=True)
-def test_reference_runner_routes_crew_plan_through_decision_gate(governed, tmp_path):
+def test_reference_runner_routes_crew_plan_through_decision_gate(governed, tmp_path, monkeypatch):
     from long_haul import reference
 
     lifecycle, resolver, dispatcher, request, adapter, a, _b = governed
@@ -368,6 +377,7 @@ def test_reference_runner_routes_crew_plan_through_decision_gate(governed, tmp_p
     _scheduler, mission, candidate, vessel = _selection(request, adapter, ("A", "B"))
     assert candidate.plan == plan
     options = reference._Options("unused", "unused", str(tmp_path / "reference"), 10, "v", "v", None)
+    monkeypatch.setattr(reference, "_discover", lambda _options: vessel)
     runner = reference._ReferenceRun(options)
     runner.adapter, runner.profile = adapter, request.profile
     runner.vessel, runner.validation = vessel, adapter.validate(request.profile)

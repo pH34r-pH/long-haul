@@ -92,3 +92,19 @@ def test_windows_npu_query_that_fails_is_not_reported_as_none():
 
     assert vessel.resources[0].metadata["npu_probe"] == "failed"
     assert not [r for r in vessel.resources if r.kind.value == "npu"]
+
+
+def test_default_ids_are_vessel_qualified_repeatable_and_keep_a_legacy_crosswalk():
+    from long_haul.scheduler import Scheduler
+
+    first = FixtureWindowsDiscovery("lab-a", "Lab")
+    a = first.discover()
+    b = FixtureWindowsDiscovery("lab-b", "Lab").discover()
+    assert a == FixtureWindowsDiscovery("lab-a", "Lab").discover()
+    assert len(Scheduler([a, b]).resources) == len(a.resources) + len(b.resources)
+    assert {r.id for r in a.resources}.isdisjoint({r.id for r in b.resources})
+    gpu = next(resource for resource in a.resources if resource.id.endswith("-G0"))
+    assert gpu.metadata["resource_identity"] == {
+        "version": 2, "vessel_id": "lab-a", "legacy_id": "LAB-G0",
+    }
+    assert "LAB-G0" not in Scheduler([a, b]).resources
