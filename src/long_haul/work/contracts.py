@@ -143,6 +143,12 @@ class WorkContract(BaseModel):
         return any(within(root) for root in self.allowed_paths) and not any(within(root) for root in self.forbidden_paths)
 
 
+def work_contract_fingerprint(contract: WorkContract) -> str:
+    from ..resource_policy_models import canonical_json
+    from .repository_models import content_digest
+    return content_digest(canonical_json(contract.model_dump(mode="json")).encode())
+
+
 class PredicateEvidence(BaseModel):
     predicate_id: str
     state: EvidenceState
