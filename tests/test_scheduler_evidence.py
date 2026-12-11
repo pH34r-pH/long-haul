@@ -185,6 +185,15 @@ def test_nonfinite_options_rejected():
         InferenceProfile.model_validate(fixture()[0].model_dump() | {'options': {'x': float('nan')}})
 
 
+def test_duplicate_profile_ids_compare_json_types_before_selection():
+    profile, runtime, validation, mission, _, vessel = fixture()
+    other = profile.model_copy(update={"options": {"layers": True}})
+    scheduler = Scheduler([vessel], validations=[validation], current_runtimes=[runtime])
+    for profiles in ([profile, other], [other, profile]):
+        with pytest.raises(ValueError, match="duplicate profile id"):
+            scheduler.select(mission, profiles)
+
+
 def test_conflicting_current_runtimes_fail_closed_independent_of_order():
     profile, runtime, validation, mission, observation, vessel = fixture()
     changed = runtime.model_copy(update={'build_id': 'other'})

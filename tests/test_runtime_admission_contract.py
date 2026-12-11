@@ -23,6 +23,7 @@ def test_two_member_admission_examples_and_replay_clock(tmp_path):
     fixture = Path(__file__).parents[1] / "contracts/runtime-admission-v1.json"
     record = json.loads(fixture.read_text(encoding="utf-8"))
     assert record["schema"] == "long-haul-runtime-admission/v1" and record["provenance"] == "synthetic"
+    assert record["validation"]["provenance"] == "simulated"
     request = ExecutionRequest.model_validate(record["request"])
     runtime = RuntimeIdentity.model_validate(record["runtime"])
     plan = ExecutionPlan.model_validate(record["plan"])

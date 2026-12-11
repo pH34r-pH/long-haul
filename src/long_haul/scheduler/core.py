@@ -443,7 +443,7 @@ class Scheduler:
         profiles_by_id: dict[str, InferenceProfile] = {}
         for profile in profiles:
             earlier = profiles_by_id.setdefault(profile.id, profile)
-            if earlier != profile:  # the same definition listed twice is harmless; two definitions of one id are not
+            if earlier.identity != profile.identity:
                 raise ValueError(f"duplicate profile id with different definitions: {profile.id!r}")
         now = self.now
         candidates = [

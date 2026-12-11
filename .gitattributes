@@ -7,3 +7,4 @@
 # Producer and consumer compare the exact synthetic examples.
 /contracts/pi-nacre-conformance-v1.json text eol=lf
 /contracts/runtime-admission-v1.json text eol=lf
+/contracts/resource-policy/request-examples-v1.json text eol=lf
