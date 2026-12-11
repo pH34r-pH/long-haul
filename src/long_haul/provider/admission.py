@@ -74,6 +74,7 @@ class AdmissionCache:
         self.hook = hook
         self._last: Decision | None = None
         self._lock = threading.Lock()
+        self._checked_at = 0.0
 
     @property
     def last(self) -> Decision | None:
@@ -82,10 +83,11 @@ class AdmissionCache:
     def get(self, max_age: float | None = None) -> Decision:
         if self.hook is None:
             return evaluate(None)
-        limit = self.hook.recheck_seconds if max_age is None else max_age
+        limit = self.hook.recheck_seconds if max_age is None else min(max_age, self.hook.recheck_seconds)
         with self._lock:
             if self._last is not None and not self._last.answered:
                 limit = min(limit, UNANSWERED_RETRY_SECONDS)
-            if self._last is None or time.time() - self._last.checked >= limit:
+            if self._last is None or time.monotonic() - self._checked_at >= limit:
                 self._last = evaluate(self.hook)
+                self._checked_at = time.monotonic()
             return self._last

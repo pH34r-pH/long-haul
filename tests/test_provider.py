@@ -8,12 +8,13 @@ import socket
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from long_haul.provider import backends, lifecycle, pi_agent, t3_settings
-from long_haul.provider.admission import AdmissionCache, evaluate
+from long_haul.provider.admission import AdmissionCache, Decision, evaluate
 from long_haul.provider.backends import SlotLock, launch_spec
 from long_haul.provider.config import (
     AdmissionHook,
@@ -25,6 +26,7 @@ from long_haul.provider.config import (
 from long_haul.provider.gateway import (
     Gateway,
     Manager,
+    ProviderUnavailable,
     Telemetry,
     summarize,
     usage_from,
@@ -504,6 +506,7 @@ def test_gateway_logs_switches_and_request_sizes(gateway):
     stopped = [r for r in records if r["event"] == "backend_stopped"]
     assert [(r["model"], r["reason"]) for r in stopped] == [("alpha", "switch")]
     first, second = (r for r in records if r["event"] == "request")
+    assert all(r["queue_s"] >= 0 and r["backend_s"] >= 0 for r in (first, second))
     assert (first["tools"], first["tool_names"], first["cold_start"]) == (1, ["read"], True)
     assert first["usage"]["prompt_tokens"] == 11
     assert (second["stream"], second["timings"]["predicted_n"]) == (True, 3)
@@ -572,6 +575,98 @@ def test_admission_answers_are_told_apart_from_failures_to_answer():
 def _set_policy(manager: Manager, hook: AdmissionHook) -> None:
     manager.admission = AdmissionCache(hook)
     manager.config = manager.config.model_copy(update={"admission": hook})
+
+
+@pytest.mark.parametrize("maintenance", [True, False])
+def test_overlap_never_extends_a_negative_admission(gateway, maintenance):
+    server, layout = gateway(admission={"command": [sys.executable, "-c", ADMIT]})
+    manager = server.manager
+    active = manager.acquire("alpha")
+    _set_policy(manager, _hook(DENY))
+    if maintenance:
+        manager.maintain()
+    assert _chat(server.config.port, "alpha")[0] == 503
+    assert active.alive() and manager.status()["backend"]["in_flight"] == 1
+    assert manager.status()["backend"]["state"] == "draining"
+    manager.release()
+    assert manager.status()["backend"] is None and not active.alive()
+    assert next(r for r in _records(layout) if r["event"] == "backend_stopped")["drain_s"] >= 0
+    _set_policy(manager, _hook(ADMIT))
+    assert _chat(server.config.port, "alpha")[0] == 200
+
+
+def test_unanswered_policy_rejects_new_work_during_grace_and_recovers(gateway, monkeypatch):
+    server, _ = gateway(admission={"command": [sys.executable, "-c", ADMIT]})
+    manager = server.manager
+    active = manager.acquire("alpha")
+    monkeypatch.setattr(manager.admission, "get", lambda: Decision(False, "timeout", answered=False))
+    with pytest.raises(ProviderUnavailable, match="timeout"):
+        manager.acquire("alpha")
+    assert active.alive()
+    monkeypatch.setattr(manager.admission, "get", lambda: Decision(True, "recovered"))
+    assert manager.acquire("alpha") is active
+    manager.release()
+    manager.release()
+    assert manager.status()["backend"]["in_flight"] == 0
+
+
+def test_one_refresh_outside_request_lock_does_not_starve_switch(gateway, monkeypatch):
+    server, _ = gateway(admission={"command": [sys.executable, "-c", ADMIT]})
+    manager = server.manager
+    active = manager.acquire("alpha")
+    entered, resume = threading.Event(), threading.Event()
+    checks = []
+
+    def check(max_age=None):
+        checks.append(max_age)
+        entered.set()
+        assert resume.wait(5)
+        return Decision(False, "reserved")
+
+    monkeypatch.setattr(manager.admission, "get", check)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        first = pool.submit(manager.maintain)
+        assert entered.wait(3)
+        second = pool.submit(manager.maintain)
+        second.result(timeout=2)
+        switch = pool.submit(manager.acquire, "beta")
+        later = pool.submit(manager.acquire, "alpha")
+        assert manager.status()["backend"]["in_flight"] == 1
+        resume.set()
+        first.result(timeout=3)
+        for pending in (switch, later):
+            with pytest.raises(ProviderUnavailable, match="reserved"):
+                pending.result(timeout=3)
+        assert checks == [None] and active.alive()
+    manager.release()
+    assert not active.alive()
+
+
+def test_expired_positive_answer_is_rechecked_at_boundary_even_during_use(gateway, monkeypatch):
+    from long_haul.provider import admission
+
+    server, _ = gateway(admission={"command": ["fixture"], "recheck_seconds": 5})
+    manager = server.manager
+    answers = iter([Decision(True, "initial"), Decision(False, "reserved")])
+    monkeypatch.setattr(admission, "evaluate", lambda _hook: next(answers))
+    active = manager.acquire("alpha")
+    manager.admission._checked_at -= 5
+    with pytest.raises(ProviderUnavailable, match="reserved"):
+        manager.acquire("alpha")
+    assert active.alive()
+    manager.release()
+    assert not active.alive()
+
+
+def test_expired_admission_during_startup_never_returns_a_backend(gateway, monkeypatch):
+    server, _ = gateway(admission={"command": ["fixture"]})
+    manager = server.manager
+    answers = iter([Decision(True, "initial"), Decision(False, "reserved")])
+    monkeypatch.setattr(manager.admission, "get", lambda **_: next(answers))
+    with pytest.raises(ProviderUnavailable, match="reserved"):
+        manager.acquire("alpha")
+    assert manager.status()["backend"] is None
+    assert not manager.status()["slot_held"]
 
 
 def test_a_loaded_model_outlasts_a_slow_policy_but_not_an_answered_no(gateway):
