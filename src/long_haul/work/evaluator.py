@@ -116,6 +116,8 @@ class EvaluationRunner:
         candidate_reference: str,
     ) -> tuple[EvidencePacketV2, WorkEvaluation]:
         snapshot = WorkContract.model_validate(contract.model_dump())
+        if conflict := snapshot.action_conflict():
+            raise ValueError(conflict)
         digest = work_contract_fingerprint(snapshot)
         evaluator = EvaluatorIdentity.model_validate(self.evaluator.model_dump())
         fingerprint = self.target.fingerprint

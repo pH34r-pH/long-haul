@@ -8,6 +8,10 @@
     {
       "label": "Work checkpoints",
       "document": "long-haul/work-checkpoints"
+    },
+    {
+      "label": "Generic evidence packet acceptance",
+      "document": "long-haul/packet-acceptance"
     }
   ]
 }

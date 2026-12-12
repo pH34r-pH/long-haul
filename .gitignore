@@ -6,3 +6,4 @@ __pycache__/
 # setuptools output from local wheel builds (bridge deploy builds a wheel from this checkout)
 /build/*
 !/build/work-checkpoints/
+!/build/packet-acceptance/

@@ -136,6 +136,13 @@ class WorkContract(BaseModel):
             raise ValueError("success predicate ids must be unique")
         return self
 
+    def action_conflict(self) -> str | None:
+        """Preserve historical inputs but never choose one of two different checks."""
+        for predicate in self.success_predicates:
+            if predicate.command and predicate.artifact_path is not None:
+                return f"{predicate.predicate_id}: put the command and artifact path in separate predicates"
+        return None
+
     def permits_path(self, path: str) -> bool:
         candidate = _validate_scope(path)
         def within(root: str) -> bool:
@@ -176,6 +183,9 @@ def evaluate_work(contract: WorkContract, evidence: list[PredicateEvidence], fai
     if failure is not None:
         reasons.append(f"failure predicate triggered: {failure.value}")
         return WorkEvaluation(contract_id=contract.contract_id, disposition=WorkDisposition.REJECTED, evidence=evidence, reasons=reasons)
+    if conflict := contract.action_conflict():
+        return WorkEvaluation(contract_id=contract.contract_id, disposition=WorkDisposition.INCOMPLETE,
+                              evidence=evidence, reasons=[conflict])
     failed = [pid for pid in expected if pid in by_id and by_id[pid].state is EvidenceState.FAIL]
     missing = [pid for pid in expected if pid not in by_id or by_id[pid].state is EvidenceState.UNKNOWN]
     if failed:

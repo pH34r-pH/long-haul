@@ -8,6 +8,13 @@
       "assets": [],
       "visibility": "public"
     },
+    "long-haul/packet-acceptance": {
+      "path": "features/packet-acceptance/index.md",
+      "role": "feature",
+      "normative_dependencies": [],
+      "assets": [],
+      "visibility": "public"
+    },
     "long-haul/work-checkpoints": {
       "path": "features/work-checkpoints/index.md",
       "role": "feature",
@@ -17,6 +24,9 @@
     }
   },
   "features": {
+    "packet-acceptance": {
+      "root": "long-haul/packet-acceptance"
+    },
     "work-checkpoints": {
       "root": "long-haul/work-checkpoints"
     }

@@ -35,6 +35,8 @@ Wall time and combined stdout/stderr are bounded. Timeout/output exhaustion trig
 
 ## Evidence and replay
 
+Give an artifact and a command separate success predicates with distinct IDs. The generic runner and native local preflight reject a mixed predicate before any checks run. Older contracts with both fields can still be read. Their recorded passes are incomplete. See the [packet acceptance cases](../build/packet-acceptance/tests.md).
+
 Generic evaluation uses `EvaluationRunner.evaluate` to emit `EvidencePacketV2`. It freezes the complete validated WorkContract before checking it, hashes the same canonical bytes as the repository evaluator, and compares the candidate fingerprint before and after the checks. A caller replaying a packet must supply the expected context from the admitted attempt.
 
 ```python
