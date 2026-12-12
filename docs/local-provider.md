@@ -125,14 +125,25 @@ flowchart LR
   `long-haul local`, so a T3 thread and a native task run never load models onto the GPUs together.
 - **Admission.** An optional command decides whether local inference may run. It admits work by
   exiting 0 and printing a JSON object with `"admitted": true`. Exit code 3 or `false` is its
-  answer that work must wait; an error, a timeout (`timeout_seconds`, default 45) or missing JSON
+  answer that work must wait. An error, a timeout (`timeout_seconds`, default 45) or missing JSON
   means it did not answer. A model starts only on a clear yes. An answer is cached for
-  `recheck_seconds` (default 60), and a missing answer is asked again after 10 seconds. A loaded
-  model unloads once the policy answers no and no request is in flight. When the policy fails to
-  answer, the model stays loaded for up to `unanswered_grace_seconds` (default 300) first, so one
-  slow check on a busy host does not force a reload. New requests receive HTTP 503 with the
-  policy's reason.
-- **Unloading.** A model unloads after `idle_seconds` without requests. Every server runs in a
+  `recheck_seconds` (default 60) on a monotonic clock. Both warm requests and five-second
+  housekeeping check freshness during continuous use. A single caller refreshes the policy
+  outside the request lock. A waiting model switch keeps its place ahead of later arrivals.
+  Once a denial arrives, the gateway refuses new work immediately with HTTP 503. The last
+  active request triggers unloading. During an unanswered check the gateway also refuses new
+  work, retaining the server for recovery for up to `unanswered_grace_seconds` (default 300)
+  from the first missing answer. Retries use the smaller of 10 seconds and `recheck_seconds`.
+  Active requests can finish even if the grace period ends.
+- **Timing.** Request telemetry records queue wait (`queue_s`), acquisition including queue,
+  admission and startup (`acquire_s`), and generation plus relay (`backend_s`). Lifecycle
+  records report the time from the drain decision to the last release (`drain_s`). An external
+  policy change can take a cache interval plus the hook timeout to become visible on the request
+  path. Housekeeping alone adds up to one polling interval.
+- **Unloading.** A model unloads after `idle_seconds` without requests. A replacement waits
+  for the previous process to stop and release its slot, including during a manual unload.
+  If a stop fails and the gateway still holds that slot, new starts receive HTTP 503.
+  Check the previous process and restart the gateway to recover. Every server runs in a
   Windows job owned by the gateway, so stopping or killing the gateway also ends the server.
 
 ## Sizing in T3

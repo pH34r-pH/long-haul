@@ -1,11 +1,12 @@
 """Runtime-neutral execution and feasibility contracts."""
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict, Unpack
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from .models import InferenceProfile, canonical_json
 
@@ -34,6 +35,7 @@ class FailureClass(str, Enum):
 
 
 class RuntimeIdentity(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     runtime_id: str
     version: str | None = None
     build_id: str | None = None
@@ -52,10 +54,18 @@ class RuntimeIdentity(BaseModel):
         return legacy if not policy else legacy + "|environment-policy-v1:" + canonical_json(policy)
 
 
+class _MeasurementDetails(TypedDict, total=False):
+    depth: ValidationDepth
+    provenance: Literal["measured", "probe", "simulated"]
+
 
 class ProfileValidation(BaseModel):
+    """Use for_profile for new observations. Missing historical dates stay unknown."""
+
+    model_config = ConfigDict(extra="forbid")
     runtime: RuntimeIdentity
     profile_id: str
+    profile_fingerprint: str | None = Field(default=None, pattern=r"^profile-v2:[0-9a-f]{64}$", strict=True)
     artifact_key: str
     resources: list[str]
     strategy: str
@@ -63,11 +73,61 @@ class ProfileValidation(BaseModel):
     state: ValidationState
     depth: ValidationDepth = ValidationDepth.PREFLIGHT
     rationale: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    timestamp: datetime | None = None
     provenance: Literal["measured", "probe", "simulated"] = "probe"
+
+    @classmethod
+    def for_profile(cls, profile: InferenceProfile, *, runtime: RuntimeIdentity,
+                    state: ValidationState | str, rationale: str, timestamp: datetime | None = None,
+                    **details: Unpack[_MeasurementDetails]) -> ProfileValidation:
+        """Capture the complete profile and runtime at the time of validation."""
+        if timestamp is not None and (not isinstance(timestamp, datetime) or timestamp.utcoffset() is None):
+            raise ValueError("validation timestamp must be timezone-aware")
+        snapshot = InferenceProfile.model_validate(profile.model_dump()).model_copy(deep=True)
+        return cls(runtime=runtime.model_copy(deep=True), profile_id=snapshot.id,
+                   profile_fingerprint=snapshot.fingerprint, artifact_key=snapshot.artifact.key,
+                   resources=snapshot.participating_resources, strategy=snapshot.strategy,
+                   options=snapshot.options, state=state, rationale=rationale,
+                   timestamp=datetime.now(UTC) if timestamp is None else timestamp, **details)
+
+    @model_validator(mode="after")
+    def _explicit_binding(self) -> ProfileValidation:
+        if self.profile_fingerprint is None and "profile_fingerprint" in self.model_fields_set:
+            raise ValueError("an explicit profile fingerprint cannot be null")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _retain_legacy_shape(self, handler):
+        record = handler(self)
+        if self.profile_fingerprint is None and "profile_fingerprint" not in self.model_fields_set:
+            record.pop("profile_fingerprint", None)
+        return record
+
+    def matches(self, profile: InferenceProfile, *, as_of: datetime) -> bool:
+        """A future or undated observation cannot admit work or create a conflict."""
+        if (not isinstance(self.timestamp, datetime) or self.timestamp.utcoffset() is None or as_of.utcoffset() is None
+                or self.timestamp > as_of or self.runtime.runtime_id != profile.runtime_id
+                or self.profile_id != profile.id or self.artifact_key != profile.artifact.key
+                or self.resources != profile.participating_resources or self.strategy != profile.strategy
+                or canonical_json(self.options) != canonical_json(profile.options)):
+            return False
+        if self.profile_fingerprint is not None:
+            return self.profile_fingerprint == profile.fingerprint
+        # V1 stored only the fields above. Spell out its defaults and field set
+        # so later profile extensions cannot acquire legacy authority.
+        return ("profile_fingerprint" not in self.model_fields_set
+                and profile.identity == canonical_json({
+                    "id": self.profile_id, "runtime_id": self.runtime.runtime_id, "strategy": self.strategy,
+                    "artifact": profile.artifact.model_dump(), "participating_resources": self.resources,
+                    "requirements": [], "options": self.options, "schema_version": 1,
+                    "synchronous_cross_node": None,
+                }))
 
     @property
     def fingerprint(self) -> str:
+        if self.profile_fingerprint is not None:
+            encoded = canonical_json([self.runtime.model_dump(), self.profile_fingerprint])
+            return "validation-v2:" + hashlib.sha256(encoded.encode()).hexdigest()
         return "|".join(
             [
                 self.runtime.fingerprint,

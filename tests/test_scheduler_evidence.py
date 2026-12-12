@@ -7,6 +7,7 @@ import pytest
 from long_haul.benchmarks import BenchmarkObservation
 from long_haul.benchmarks.store import BenchmarkStore, Workload
 from long_haul.models import (
+    Capacity,
     ExecutionMode,
     InferenceProfile,
     ModelArtifact,
@@ -20,7 +21,8 @@ from long_haul.scheduler import MissionRequirements, Scheduler
 def fixture():
     profile = InferenceProfile(id='p', runtime_id='r', strategy='resident', artifact=ModelArtifact(foundation='m', revision='1', quantization='Q4'), participating_resources=['gpu'], options={'layers': 1})
     runtime = RuntimeIdentity(runtime_id='r', version='1', build_id='b', backends=['cpu'])
-    validation = ProfileValidation(runtime=runtime, profile_id='p', artifact_key=profile.artifact.key, resources=['gpu'], strategy='resident', options=profile.options, state='SUPPORTED', rationale='fixture')
+    # This historical fixture exercises the exact compatibility projection.
+    validation = ProfileValidation(runtime=runtime, profile_id='p', artifact_key=profile.artifact.key, resources=['gpu'], strategy='resident', options=profile.options, state='SUPPORTED', rationale='fixture', timestamp=datetime(2019, 1, 1, tzinfo=UTC))
     workload = Workload(name='w', prompt_tokens=10, output_tokens=20, cold=True)
     mission = MissionRequirements(id='m', workload=workload, evidence_not_before=datetime(2000, 1, 1, tzinfo=UTC))
     observation = BenchmarkObservation(id='b', profile=profile, runtime=runtime, resources=['gpu'], plan_mode=ExecutionMode.LOCAL, workload=workload, provenance='measured', decode_tps=20)
@@ -39,6 +41,116 @@ def test_scheduler_binds_explicit_crew_without_changing_evidence_selection():
     stripped = selected.plan.model_copy(update={"crew": []})
     assert not scheduler.evaluate(crew_mission, stripped, profile).eligible
     assert scheduler.select(mission, [profile]).plan.crew == []
+
+
+@pytest.mark.parametrize("ambiguous", ["vessel", "resource", "blank-vessel", "blank-resource"])
+def test_inventory_is_rejected_independently_of_order(ambiguous):
+    _, runtime, validation, _, observation, vessel = fixture()
+    small = Vessel(id="other", name="other", class_name="station",
+                   resources=[Resource(id="other-gpu", kind="gpu", memory_mb=10)])
+    if ambiguous == "vessel":
+        small.id = vessel.id
+    elif ambiguous == "resource":
+        small.resources[0].id = "gpu"
+    elif ambiguous == "blank-vessel":
+        small.id = "  "
+    else:
+        small.resources[0].id = ""
+    for hosts in ([vessel, small], [small, vessel], [vessel, vessel]):
+        with pytest.raises(ValueError, match="inventory"):
+            Scheduler(hosts, benchmarks=[observation], validations=[validation], current_runtimes=[runtime])
+
+
+@pytest.mark.parametrize("replacement", [
+    {"inference_profile_id": "other"}, {"crew": ["B", "A"]}, {"crew": []},
+    {"resources": ["gpu", "gpu"]}, {"vessels": ["v", "v"]},
+])
+def test_public_evaluation_refuses_substitutions_without_reusing_evidence(replacement):
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    scheduler = Scheduler([vessel], benchmarks=[observation], validations=[validation], current_runtimes=[runtime])
+    mission = replace(mission, crew=("A", "B"))
+    original = scheduler.select(mission, [profile]).plan
+    assert scheduler.validate_placement(original, profile, crew=mission.crew)
+    plan = original.model_copy(update=replacement)
+    assert not scheduler.validate_placement(plan, profile, crew=mission.crew)
+    candidate = scheduler.evaluate(mission, plan, profile)
+    assert not candidate.eligible and candidate.evidence is None
+
+
+def test_freshness_uses_one_inclusive_decision_clock_for_every_plan_and_explanation(tmp_path):
+    profile, runtime, validation, mission, observation, vessel = fixture()
+    boundary = datetime(2020, 1, 1, tzinfo=UTC)
+    future = boundary + timedelta(microseconds=1)
+    observation.timestamp = future
+    validation.timestamp = boundary
+    mission = replace(mission, evidence_not_before=boundary)
+    kwargs = {"benchmarks": [observation], "validations": [validation], "current_runtimes": [runtime]}
+    store = BenchmarkStore(tmp_path / "history.jsonl")
+    store.append(observation)
+    times = iter([boundary, future])
+    live = Scheduler([vessel], **kwargs, clock=lambda: next(times))
+    first, _ = live.candidates(mission, [profile], include_evidence_assessment=True)
+    assert {item.decision_time for item in first} == {boundary}
+    assert all(item.evidence is None for item in first)
+    local = next(item for item in first if item.plan.mode is ExecutionMode.LOCAL)
+    assert local.evidence_assessment[0]["reason"] == "stale-or-invalid-time"
+    assert live.select(mission, [profile]).evidence == observation
+    replay = Scheduler([vessel], **kwargs, now=boundary)
+    assert replay.select(mission, [profile]).evidence is None
+    assert store.query_compatible(profile, runtime, mission.workload, boundary, now=boundary) == []
+    assert store.query_compatible(profile, runtime, mission.workload, future, now=future) == [observation]
+    assert store.query_compatible(profile, runtime, mission.workload, future, now=future.replace(tzinfo=None)) == []
+
+
+def test_scheduler_rejects_unknown_or_ambiguous_clock_settings():
+    when = datetime(2020, 1, 1, tzinfo=UTC)
+    with pytest.raises(TypeError, match="clock_source"):
+        Scheduler([], clock_source=lambda: when)
+    with pytest.raises(ValueError, match="fixed replay"):
+        Scheduler([], now=when, clock=lambda: when)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        Scheduler([], now=when.replace(tzinfo=None))
+    with pytest.raises(ValueError, match="timezone-aware"):
+        Scheduler([], clock=lambda: when.replace(tzinfo=None)).candidates(MissionRequirements(id="m"), [])
+
+
+def test_runtime_validations_are_filtered_before_deduplication_and_conflict_detection():
+    profile, runtime, validation, mission, _, vessel = fixture()
+    now = datetime(2020, 1, 1, tzinfo=UTC)
+    current = validation.model_copy(update={"timestamp": now})
+    later = validation.model_copy(update={"timestamp": now + timedelta(microseconds=1)})
+    undated = validation.model_copy(update={"timestamp": None})
+    naive = validation.model_copy(update={"timestamp": now.replace(tzinfo=None)})
+
+    def admitted(*records, when=now):
+        scheduler = Scheduler([vessel], current_runtimes=[runtime], validations=records, now=when)
+        return scheduler.evaluate(mission, scheduler.generate([profile])[0], profile).eligible
+
+    assert admitted(current, current)
+    assert not admitted(later, undated, naive)
+    assert admitted(later, current, naive, undated)
+    assert admitted(later, when=later.timestamp)
+    assert not admitted(current, later, when=later.timestamp)
+
+
+@pytest.mark.parametrize("changes", [
+    {"requirements": [Capacity(kind="memory", amount=5, unit="MiB")]},
+    {"synchronous_cross_node": True}, {"synchronous_cross_node": False}, {"schema_version": 2},
+])
+def test_old_validation_cannot_authorize_unbound_profile_fields(changes):
+    profile, runtime, legacy, mission, _, vessel = fixture()
+    altered = profile.model_copy(update=changes)
+
+    def admitted(record, candidate):
+        scheduler = Scheduler([vessel], current_runtimes=[runtime], validations=[record])
+        return scheduler.evaluate(mission, scheduler.generate([candidate])[0], candidate).eligible
+
+    assert admitted(legacy, profile)
+    assert not admitted(legacy, altered)
+    bound = ProfileValidation.for_profile(altered, runtime=runtime, state="SUPPORTED", rationale="fixture")
+    assert admitted(bound, altered)
+    assert not admitted(bound, profile)
+    assert not admitted(bound.model_copy(update={"strategy": "other"}), altered)
 
 
 @pytest.mark.parametrize("crew", [("A", "A"), ("A", " "), tuple(str(n) for n in range(65))])
@@ -127,6 +239,15 @@ def test_nonfinite_options_rejected():
         InferenceProfile.model_validate(fixture()[0].model_dump() | {'options': {'x': float('nan')}})
 
 
+def test_duplicate_profile_ids_compare_json_types_before_selection():
+    profile, runtime, validation, mission, _, vessel = fixture()
+    other = profile.model_copy(update={"options": {"layers": True}})
+    scheduler = Scheduler([vessel], validations=[validation], current_runtimes=[runtime])
+    for profiles in ([profile, other], [other, profile]):
+        with pytest.raises(ValueError, match="duplicate profile id"):
+            scheduler.select(mission, profiles)
+
+
 def test_conflicting_current_runtimes_fail_closed_independent_of_order():
     profile, runtime, validation, mission, observation, vessel = fixture()
     changed = runtime.model_copy(update={'build_id': 'other'})
@@ -164,10 +285,10 @@ def test_invalid_historical_capacity_is_not_rewritten(tmp_path):
 
 
 def test_repeated_memory_requirements_use_maximum_not_sum():
-    from long_haul.models import Capacity
-    profile, runtime, validation, mission, _, vessel = fixture()
+    profile, runtime, _, mission, _, vessel = fixture()
     for requirements in ([90, 10], [10, 90]):
         candidate_profile = profile.model_copy(update={'requirements': [Capacity(kind='memory', amount=amount, unit='MiB') for amount in requirements]})
+        validation = ProfileValidation.for_profile(candidate_profile, runtime=runtime, state="SUPPORTED", rationale="fixture")
         scheduler = Scheduler([vessel], validations=[validation], current_runtimes=[runtime])
         result = scheduler.evaluate(mission, scheduler.generate([candidate_profile])[0], candidate_profile)
         assert result.eligible

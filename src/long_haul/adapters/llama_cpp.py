@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import time
+from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 
 from ..bounded_process import run_bounded
@@ -342,13 +343,8 @@ class LlamaCppAdapter:
                 ValidationState.UNSUPPORTED,
                 "reference adapter does not implement the requested inference strategy",
             )
-        return ProfileValidation(
-            runtime=runtime,
-            profile_id=profile.id,
-            artifact_key=profile.artifact.key,
-            resources=profile.participating_resources,
-            strategy=profile.strategy,
-            options=profile.options,
+        return ProfileValidation.for_profile(
+            profile, runtime=runtime,
             state=state,
             depth=ValidationDepth.PREFLIGHT,
             rationale=rationale,
@@ -390,6 +386,10 @@ class LlamaCppAdapter:
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
         validation = self.validate(request.profile)
         runtime = validation.runtime
+        if not validation.matches(request.profile, as_of=datetime.now(UTC)):
+            return ExecutionResult(request_id=request.request_id, runtime=runtime, success=False,
+                                   error_class=FailureClass.RUNTIME,
+                                   error_detail="validation unavailable for this profile and time")
         if validation.state is ValidationState.UNSUPPORTED or (
             validation.state is ValidationState.UNKNOWN and not request.allow_unknown_runtime
         ):

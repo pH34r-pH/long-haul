@@ -83,9 +83,8 @@ class _Adapter:
         return RuntimeIdentity(runtime_id="fixture", version="1")
 
     def validate(self, profile):
-        return ProfileValidation(runtime=self.identity(), profile_id=profile.id, artifact_key=profile.artifact.key,
-                                 resources=profile.participating_resources, strategy=profile.strategy,
-                                 state=ValidationState.SUPPORTED, rationale="fixture")
+        return ProfileValidation.for_profile(profile, runtime=self.identity(),
+                                             state=ValidationState.SUPPORTED, rationale="fixture")
 
     def execute(self, request):
         self.calls.append(request)
@@ -316,8 +315,9 @@ def test_selected_plan_is_rechecked_against_current_runtime_and_lease(governed, 
     lease = ResourceLease(id="l", acquired_at=now - timedelta(minutes=3), expires_at=now - timedelta(minutes=1))
     vessel = Vessel(id="v", name="v", class_name="station", lifecycle="ephemeral", lease=lease,
                     resources=[Resource(id="cpu", kind="cpu")])
-    scheduler = Scheduler([vessel], validations=[adapter.validate(request.profile)], current_runtimes=[adapter.identity()],
-                          now=now - timedelta(minutes=2))
+    during_lease = now - timedelta(minutes=2)
+    validation = adapter.validate(request.profile).model_copy(update={"timestamp": during_lease})
+    scheduler = Scheduler([vessel], validations=[validation], current_runtimes=[adapter.identity()], now=during_lease)
     mission = MissionRequirements(id="m", allow_modes={ExecutionMode.LOCAL})
     candidate = scheduler.select(mission, [request.profile])
     with pytest.raises(ValueError, match="scheduler admission"):
@@ -326,6 +326,15 @@ def test_selected_plan_is_rechecked_against_current_runtime_and_lease(governed, 
     monkeypatch.setattr(adapter, "identity", lambda: RuntimeIdentity(runtime_id="fixture", version="changed"))
     with pytest.raises(ValueError, match="scheduler admission"):
         dispatch_selected(candidate, adapter, request, admission=PlanAdmission(scheduler, mission, request.profile))
+    assert not adapter.calls
+
+
+def test_dispatch_reloads_inventory_and_rejects_disappeared_placement(governed):
+    _lifecycle, _resolver, _dispatcher, request, adapter, _a, _b = governed
+    scheduler, mission, candidate, _vessel = _selection(request, adapter)
+    admission = PlanAdmission(scheduler, mission, request.profile, refresh_inventory=lambda: ([], []))
+    with pytest.raises(ValueError, match="scheduler admission"):
+        dispatch_selected(candidate, adapter, request, admission=admission)
     assert not adapter.calls
 
 
@@ -360,7 +369,7 @@ def test_crew_lease_loss_during_commit_never_invokes_adapter(governed, monkeypat
 
 
 @pytest.mark.parametrize("governed", ["plan"], indirect=True)
-def test_reference_runner_routes_crew_plan_through_decision_gate(governed, tmp_path):
+def test_reference_runner_routes_crew_plan_through_decision_gate(governed, tmp_path, monkeypatch):
     from long_haul import reference
 
     lifecycle, resolver, dispatcher, request, adapter, a, _b = governed
@@ -368,6 +377,7 @@ def test_reference_runner_routes_crew_plan_through_decision_gate(governed, tmp_p
     _scheduler, mission, candidate, vessel = _selection(request, adapter, ("A", "B"))
     assert candidate.plan == plan
     options = reference._Options("unused", "unused", str(tmp_path / "reference"), 10, "v", "v", None)
+    monkeypatch.setattr(reference, "_discover", lambda _options: vessel)
     runner = reference._ReferenceRun(options)
     runner.adapter, runner.profile = adapter, request.profile
     runner.vessel, runner.validation = vessel, adapter.validate(request.profile)

@@ -117,7 +117,8 @@ def _commit(store, policy, decision_id, eligible, candidates, mission_input, par
             return existing[0]
         payload = _decision(policy, decision_id, eligible, candidates, mission_input, params, campaign)
         try:
-            store.append(Event(event_type="decision", source=_KIND, payload=payload), expected=checkpoint)
+            store.append(Event(event_type="decision", source=_KIND, payload=payload,
+                               timestamp=eligible[0].decision_time), expected=checkpoint)
             return payload
         except ConcurrencyConflict:
             continue

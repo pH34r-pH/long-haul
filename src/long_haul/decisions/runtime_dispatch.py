@@ -10,6 +10,7 @@ import re
 import ssl
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal
 
 from ..events.store import Event, EventStore
@@ -308,10 +309,7 @@ class DecisionRuntimeDispatcher:
         if (validation.state is not ValidationState.SUPPORTED
                 or validation.depth not in (ValidationDepth.PREFLIGHT, ValidationDepth.EXECUTION, ValidationDepth.BENCHMARK)
                 or validation.provenance == "simulated"
-                or validation.profile_id != request.profile.id or validation.artifact_key != request.profile.artifact.key
-                or validation.resources != request.profile.participating_resources
-                or validation.strategy != request.profile.strategy
-                or canonical_json(validation.options) != canonical_json(request.profile.options)
+                or not validation.matches(request.profile, as_of=datetime.now(UTC))
                 or runtime_fingerprint(validation.runtime) != self._grant.runtime_fingerprint
                 or execution_fingerprint(request) != self._grant.request_fingerprint):
             raise ValueError("runtime profile admission is unavailable or mismatched")

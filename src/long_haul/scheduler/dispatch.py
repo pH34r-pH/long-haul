@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import ssl
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ..decisions.runtime_dispatch import DecisionRuntimeDispatcher, plan_fingerprint
-from ..models import ExecutionPlan, InferenceProfile
+from ..models import ExecutionPlan, InferenceProfile, Link, Vessel
 from ..resource_policy_models import canonical_json
 from ..runtime import ExecutionRequest, ExecutionResult, RuntimeAdapter
 from .core import CandidateResult, MissionRequirements, Scheduler
@@ -17,11 +18,14 @@ class PlanAdmission:
     scheduler: Scheduler
     mission: MissionRequirements
     profile: InferenceProfile
+    refresh_inventory: Callable[[], tuple[Iterable[Vessel], Iterable[Link]]] | None = None
 
 
 def _current_scheduler(admission: PlanAdmission, adapter: RuntimeAdapter) -> Scheduler:
     previous = admission.scheduler
-    return Scheduler(previous.vessels, links=previous.links, benchmarks=previous.benchmarks,
+    vessels, links = (admission.refresh_inventory() if admission.refresh_inventory is not None
+                      else (previous.vessels, previous.links))
+    return Scheduler(vessels, links=links, benchmarks=previous.benchmarks,
                      validations=previous.validations, current_runtimes=[adapter.identity()],
                      now=datetime.now(UTC), policy=previous.policy)
 
@@ -46,6 +50,8 @@ def dispatch_selected(candidate: CandidateResult, adapter: RuntimeAdapter, reque
         raise ValueError("cannot execute an ineligible plan")
     plan = ExecutionPlan.model_validate(candidate.plan.model_dump(mode="json"))
     snapshot = ExecutionRequest.model_validate(request.model_dump(mode="json"))
+    if candidate.profile_identity is not None and candidate.profile_identity != snapshot.profile.identity:
+        raise ValueError("selected profile does not match runtime request")
     _check_admission(admission, adapter, plan, snapshot)
     if not plan.crew:
         if governed is not None or connection is not None:

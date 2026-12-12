@@ -35,8 +35,7 @@ def profile(profile_id: str, resource: str) -> InferenceProfile:
 
 
 def validation(p: InferenceProfile) -> ProfileValidation:
-    return ProfileValidation(runtime=RUNTIME, profile_id=p.id, artifact_key=p.artifact.key, resources=p.participating_resources,
-                             strategy="resident", options=p.options, state="SUPPORTED", rationale="fixture")
+    return ProfileValidation.for_profile(p, runtime=RUNTIME, state="SUPPORTED", rationale="fixture")
 
 
 def observation(p: InferenceProfile, index: int, tps: float, mode: ExecutionMode = ExecutionMode.LOCAL) -> BenchmarkObservation:

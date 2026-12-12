@@ -91,8 +91,10 @@ def test_session_expiry_before_commit_writes_no_exception(partial, monkeypatch):
     assert lifecycle.store.events() == before
 
 
+# A fixed pair keeps the six-minute interval intact even in a long suite.
 @pytest.mark.parametrize("changes", [{"peers": ("A",)}, {"peers": ("B", "B")}, {"reason": "  "},
-                                      {"expires_at": datetime.now(UTC) + timedelta(minutes=6)}])
+                                      {"issued_at": datetime(2026, 1, 1, tzinfo=UTC),
+                                       "expires_at": datetime(2026, 1, 1, 0, 6, tzinfo=UTC)}])
 def test_exception_grants_are_bounded(changes):
     with pytest.raises(ValueError):
         _grant(**changes)

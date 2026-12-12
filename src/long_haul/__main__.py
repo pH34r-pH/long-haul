@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 from .registry import load_vessel
@@ -41,6 +42,10 @@ def _parser() -> argparse.ArgumentParser:
     replay.add_argument("--matrix-report", required=True)
     replay.add_argument("--benchmarks", required=True)
     replay.add_argument("--workload")
+    replay.add_argument("--runtime", type=Path, action="append", default=[], help="current RuntimeIdentity JSON file")
+    replay.add_argument("--workload-spec", type=Path, help="exact Workload JSON file")
+    replay.add_argument("--evidence-not-before", type=datetime.fromisoformat)
+    replay.add_argument("--as-of", type=datetime.fromisoformat, help="timezone-aware replay time")
 
     trajectory = sub.add_parser("replay-trajectory", help="replay progress over a verified retained attempt")
     trajectory.add_argument("result", type=Path)
@@ -55,16 +60,24 @@ def _parser() -> argparse.ArgumentParser:
     native.add_argument("--raw", required=True)
     native.add_argument("--output", required=True)
 
+    from .experiments.testbed import add_commands as add_testbed_commands
     from .local_cli import add_commands
     from .provider.cli import add_commands as add_provider_commands
 
     add_commands(sub)
+    add_testbed_commands(sub)
     add_provider_commands(sub)
     return parser
 
 
 def _show(args) -> None:
     print(load_vessel(args.manifest).model_dump_json(indent=2))
+
+
+def _testbed(args) -> None:
+    from .experiments.testbed import run
+
+    run(args)
 
 
 def _discover(args) -> None:
@@ -111,8 +124,16 @@ def _benchmark(args) -> None:
 
 def _replay(args) -> None:
     from .benchmark_scheduler import run
+    from .benchmarks import Workload
+    from .runtime import RuntimeIdentity
 
-    result = run(args.vessel, args.matrix_report, args.benchmarks, workload=args.workload)
+    spec = Workload.model_validate_json(args.workload_spec.read_bytes()) if args.workload_spec else None
+    runtimes = tuple(RuntimeIdentity.model_validate_json(path.read_bytes()) for path in args.runtime)
+    if args.workload and spec and spec.name != args.workload:
+        raise SystemExit("benchmark-scheduler: conflicting workload names")
+    result = run(args.vessel, args.matrix_report, args.benchmarks, workload=spec.name if spec else args.workload,
+                 current_runtimes=runtimes, workload_spec=spec, evidence_not_before=args.evidence_not_before,
+                 now=args.as_of)
     print(json.dumps(result, indent=2))
 
 
@@ -149,6 +170,7 @@ def main() -> None:
         raise SystemExit(run_provider(args))
     handlers = {
         "show": _show,
+        "testbed": _testbed,
         "discover": _discover,
         "validate-reference": _reference,
         "benchmark-matrix": _benchmark,

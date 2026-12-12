@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 
 from ..benchmarks import BenchmarkObservation, BenchmarkStore
-from ..models import Vessel
+from ..models import Vessel, resource_owners
 
 
 def _canonical(observation: BenchmarkObservation) -> str:
@@ -45,17 +45,8 @@ class TransferView:
 
 
 def _ownership(vessels: tuple[Vessel, ...], target_vessel_id: str) -> dict[str, str]:
-    owners: dict[str, str] = {}
-    vessel_ids: set[str] = set()
-    for vessel in vessels:
-        if not vessel.id or vessel.id in vessel_ids:
-            raise ValueError("inventory vessel IDs must be unique and nonempty")
-        vessel_ids.add(vessel.id)
-        for resource in vessel.resources:
-            if not resource.id or resource.id in owners:
-                raise ValueError("inventory resource ownership must be unambiguous")
-            owners[resource.id] = vessel.id
-    if target_vessel_id not in vessel_ids or target_vessel_id not in owners.values():
+    owners = resource_owners(vessels)
+    if target_vessel_id not in owners.values():
         raise ValueError("target vessel must exist and have resources")
     return owners
 

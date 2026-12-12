@@ -33,7 +33,10 @@ class GenericWindowsDiscovery:
         self.vessel_id = vessel_id
         self.name = name
         self.class_name = class_name
-        self.resource_prefix = resource_prefix or vessel_id[:3].upper()
+        if not vessel_id.strip() or (resource_prefix is not None and not resource_prefix.strip()):
+            raise ValueError("vessel and explicit resource prefix must be nonempty")
+        self._qualified = resource_prefix is None
+        self.resource_prefix = resource_prefix or "win-v2-" + vessel_id.encode("utf-8").hex()
         self.timeout_seconds = timeout_seconds
 
     def _run(self, *command: str) -> str | None:
@@ -251,6 +254,14 @@ class GenericWindowsDiscovery:
             cpu, *([memory] if memory else []), *storage, *gpus,
             *self._other_adapters(bool(gpus)), *npu_resources(npus or [], f"{self.resource_prefix}-N"),
         ]
+        if self._qualified:
+            for resource in resources:
+                # Display-only migration aid. The old prefix can map to multiple hosts.
+                suffix = resource.id.removeprefix(self.resource_prefix)
+                resource.metadata["resource_identity"] = {
+                    "version": 2, "vessel_id": self.vessel_id,
+                    "legacy_id": self.vessel_id[:3].upper() + suffix,
+                }
         return Vessel(
             id=self.vessel_id,
             name=self.name,

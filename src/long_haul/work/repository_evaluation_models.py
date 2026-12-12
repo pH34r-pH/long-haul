@@ -8,20 +8,19 @@ from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
-from .contracts import EvidenceState, WorkContract, WorkEvaluation
-from .evaluator import EvidencePacket, evaluate_packet
+from .contracts import (
+    EvidenceState,
+    WorkEvaluation,
+    evaluate_work,
+    work_contract_fingerprint,
+)
+from .evaluator import EvidencePacket
 from .repository_models import (
     DigestReference,
     FrozenProjection,
     RepositoryIdentity,
     repository_path,
 )
-
-
-def work_contract_fingerprint(contract: WorkContract) -> str:
-    from ..resource_policy_models import canonical_json
-    from .repository_models import content_digest
-    return content_digest(canonical_json(contract.model_dump(mode="json")).encode())
 
 
 def evaluator_implementation_reference() -> DigestReference:
@@ -350,7 +349,10 @@ def evaluate_repository_packet(contract, packet, candidate, evaluator_profile) -
     if actual != expected:
         raise ValueError("observation does not match the frozen evaluator check")
     _validate_check_results(contract, packet, evaluator_profile)
-    return evaluate_packet(contract, packet.evidence, candidate.fingerprint)
+    # The outer frozen projection supplies the binding for the historical v1 payload.
+    if packet.evidence.contract_id != contract.contract_id:
+        raise ValueError("evidence packet belongs to a different work contract")
+    return evaluate_work(contract, packet.evidence.predicate_evidence())
 
 
 def _validate_check_results(contract, packet, profile):

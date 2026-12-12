@@ -91,6 +91,8 @@ def _replacements(git, contract, entries, proposal):
 
 
 def _validate_checks(contract, entries):
+    if conflict := contract.action_conflict():
+        raise ValueError(conflict)
     for predicate in contract.success_predicates:
         if predicate.kind == PredicateKind.ARTIFACT and predicate.artifact_path:
             windows_path(predicate.artifact_path)

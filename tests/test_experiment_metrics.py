@@ -20,6 +20,9 @@ def test_pairing_rejects_missing_and_mismatched_identities():
         paired_synergy(row, row, {("other", "1"): 1.0}, row)
     with pytest.raises(ValueError):
         paired_synergy(row, row, row, {("task", "1"): -1.0})
+    for missing in ({}, {("task", "1"): None}, {("task", "1"): False}):
+        with pytest.raises(ValueError):
+            paired_synergy(row, row, row, missing)
 
 
 @pytest.mark.parametrize(("judgments", "outcome", "expected"), [

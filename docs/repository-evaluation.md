@@ -35,6 +35,20 @@ Wall time and combined stdout/stderr are bounded. Timeout/output exhaustion trig
 
 ## Evidence and replay
 
+Give an artifact and a command separate success predicates with distinct IDs. The generic runner and native local preflight reject a mixed predicate before any checks run. Older contracts with both fields can still be read. Their recorded passes are incomplete. See the [packet acceptance cases](../build/packet-acceptance/tests.md).
+
+Generic evaluation uses `EvaluationRunner.evaluate` to emit `EvidencePacketV2`. It freezes the complete validated WorkContract before checking it, hashes the same canonical bytes as the repository evaluator, and compares the candidate fingerprint before and after the checks. A caller replaying a packet must supply the expected context from the admitted attempt.
+
+```python
+packet = read_evidence_packet(retained_json_object)
+decision = evaluate_packet(
+    contract, packet, current_candidate_fingerprint,
+    expected_evaluator=admitted_evaluator, expected_attempt_id=attempt_id,
+)
+```
+
+A changed command, artifact path, budget, failure policy, scope, evaluator, attempt or candidate produces `INCOMPLETE`. So does a missing context or a standalone v1 packet. Retain the original v1 records for historical analysis and run fresh checks to certify new work. Never copy the current contract hash into an old record. Read packets only from an authenticated evidence store. The digest detects mismatches and provides no proof of origin. The read-only target must provide a stable snapshot throughout execution since endpoint checks alone cannot detect a transient edit that is reverted.
+
 `RepositoryEvidencePacketV1` wraps schema-v1 EvidencePacket with exact contract/task/base/candidate/context/evaluator/environment/check identities and sanitized outcomes. Packet validation rejects contradictory states and duplicate evidence. Candidate, contract, task, profile, environment or check changes invalidate prior certification. `validity=invalid` maps to WorkEvaluation INCOMPLETE; a valid completed check with wrong behavior maps to REJECTED. These states remain separate from deployment and publication.
 
 Only content digests and bounded metadata enter the public packet; sealed stdin, expected output, raw stdout/stderr and credentials do not. `repository_evidence_event` writes the packet through the existing append-only EventStore. Failed/invalid attempts are retained the same way as successful attempts. The checked-in JSON Schemas allow Compiler to pin and package these records without another evidence store.

@@ -113,15 +113,17 @@ class BenchmarkStore:
                 and (mode is None or x.plan_mode == mode)
                 and (resources is None or resources <= set(x.resources))]
 
-    def query_compatible(self, profile: InferenceProfile, runtime: RuntimeIdentity, workload: Workload, not_before: datetime, mode: ExecutionMode | None = None) -> list[BenchmarkObservation]:
+    def query_compatible(self, profile: InferenceProfile, runtime: RuntimeIdentity, workload: Workload, not_before: datetime, mode: ExecutionMode | None = None, *, now: datetime | None = None) -> list[BenchmarkObservation]:
         """Retrieve bound successful measurements; repetition policy is a consumer gate."""
+        decision_time = now or datetime.now(UTC)
         return [x for x in self.query(mode=mode) if
                 x.profile.identity == profile.identity and x.runtime == runtime and x.matches_workload(workload)
                 and x.resources == profile.participating_resources
                 and x.provenance == "measured" and x.error is None and x.placement_evidence is None
-                and evidence_is_fresh(x.timestamp, not_before)]
+                and evidence_is_fresh(x.timestamp, not_before, now=decision_time)]
 
 
-def evidence_is_fresh(timestamp: datetime, not_before: datetime) -> bool:
-    return (timestamp.tzinfo is not None and not_before.tzinfo is not None
-            and not_before <= timestamp <= datetime.now(UTC))
+def evidence_is_fresh(timestamp: datetime, not_before: datetime, *, now: datetime | None = None) -> bool:
+    decision_time = now or datetime.now(UTC)
+    return (all(t.tzinfo is not None and t.utcoffset() is not None for t in (timestamp, not_before, decision_time))
+            and not_before <= timestamp <= decision_time)

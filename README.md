@@ -25,6 +25,8 @@ Model size does not confer authority. Aggregate RAM/VRAM is not treated as unifo
 
 ## Research question
 
+Long Haul is the primary testbed for model use, harness behavior and throughput optimization. Run the [offline comparison](docs/inference-testbed.md) with `python -m long_haul testbed run ./demo-run` in an installed checkout. It needs no model, accelerator or service. Retain the printed manifest digest to verify the decisions and results. The same tools compare local request shapes and analyze explicitly selected measurements across held-out vessels.
+
 The first experiment asks whether a dissent-preserving, competence-scoped two-member scheduler can outperform simpler deterministic, single-planner, or master/subagent baselines under matched compute and task constraints.
 
 The experiment preserves independent initial judgments, measures coordination cost, and evaluates plan feasibility, task success, performance, calibration, disagreement, and regret. See [the experiment plan](docs/experiments.md).

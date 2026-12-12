@@ -22,6 +22,7 @@ from .contracts import (
     WorkDisposition,
     WorkEvaluation,
     evaluate_work,
+    work_contract_fingerprint,
 )
 from .evaluator import (
     CandidateArtifact,
@@ -30,7 +31,9 @@ from .evaluator import (
     EvaluationRunner,
     EvaluatorIdentity,
     EvidencePacket,
+    EvidencePacketV2,
     evaluate_packet,
+    read_evidence_packet,
     reopen_regressions,
 )
 from .flash_delivery import (
@@ -116,6 +119,7 @@ __all__ = [
     "EvaluationRunner",
     "EvaluatorIdentity",
     "EvidencePacket",
+    "EvidencePacketV2",
     "EvidenceState",
     "FailureKind",
     "FailurePredicate",
@@ -172,6 +176,7 @@ __all__ = [
     "lift_supervisor_telemetry",
     "materialize_checkpoint",
     "parse_supervisor_output",
+    "read_evidence_packet",
     "render_digest",
     "reopen_regressions",
     "resume_session",
@@ -183,4 +188,5 @@ __all__ = [
     "verification_cache_key",
     "verification_context_digest",
     "verification_verdict_event",
+    "work_contract_fingerprint",
 ]

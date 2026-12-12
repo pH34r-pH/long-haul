@@ -3,7 +3,7 @@ schema_version: 1
 document_id: long-haul/work-checkpoints
 role: feature
 feature_id: work-checkpoints
-revision: 1
+revision: 2
 target_status: mature-complete-product
 approval_status: proposed
 artifact_acceptance: candidate-review
@@ -40,7 +40,7 @@ A digest is the checkpoint rendered as plain text for a worker whose context is 
 | WC-FR-003 | A fact event adds its text, trimmed of surrounding whitespace, once. A text already recorded, a blank text and an event without text add nothing. A fact records the event that first stated it. A non-text value is recorded as its text form. |
 | WC-FR-004 | A constraint event adds its trimmed text once, in order of first appearance. A repeated, blank or missing text adds nothing. |
 | WC-FR-005 | A subgoal event names a trimmed text and a state. State `completed` adds the text to the completed list once and removes it from the remaining list. State `remaining` adds the text to the remaining list once unless it is already completed. A blank text, a missing text and any other or missing state change nothing. A completed subgoal never returns to remaining. |
-| WC-FR-006 | A failure event records `<failure id>: <detail>` where the identifier defaults to the event's own identifier and the detail, trimmed, defaults to the identifier. A failure with the same identifier replaces the earlier entry and moves to the end. A resolution event removes the entry for its identifier; one for an unknown or missing identifier changes nothing. A resolved failure can be recorded again. |
+| WC-FR-006 | A failure event records `<failure id>: <detail>` where the identifier defaults to the event's own identifier and the detail, trimmed, defaults to the identifier. A failure with the same identifier replaces the earlier entry and moves to the end. Use exact identities throughout. Identifiers may contain colons, spaces and other identifiers as prefixes. A resolution event removes only the entry for its complete identifier; one for an unknown or missing identifier changes nothing. A resolved failure can be recorded again. |
 | WC-FR-007 | A verified-artifact event with a non-blank fingerprint replaces the current artifact with the trimmed fingerprint, the description exactly as given, empty if absent, and the event as its source. An event with a blank fingerprint changes nothing. |
 | WC-FR-008 | A repository-context event replaces the current repository context summary with the validated summary in its payload. A summary that does not validate, or a missing summary, makes materialization fail instead of being skipped. |
 | WC-FR-009 | Materialization is deterministic: the same events give an equal checkpoint, the input events are not modified, and materializing a prefix of the events gives the state at that point. Delivering the whole sequence twice, or any event twice in a row, leaves the checkpoint's state unchanged. The sets of facts, constraints and completed subgoals do not depend on event order, while a failure resolution and the verified artifact do: a resolution only clears a failure that came before it, and the latest verified artifact wins. |

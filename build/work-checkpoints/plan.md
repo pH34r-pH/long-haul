@@ -1,6 +1,6 @@
 ---
 artifact: implementation-plan
-revision: 1
+revision: 2
 acceptance: candidate-review
 ---
 
@@ -16,7 +16,7 @@ This plan owns the technical choices for the event-derived work checkpoints. Beh
 
 **Reuse.** `pydantic.BaseModel` and `Field` provide the non-empty and range validation, `uuid.uuid4` provides default session identifiers, and `long_haul.events.store.Event` and `long_haul.work.repository_models.RepositoryContextSummary` are the shared types for events and the context summary.
 
-**Direct path and state.** Materialization is a single left-to-right reduction over the events: it filters by the contract identifier in each payload, advances the covered event, and applies one small handler per event type to a fresh checkpoint. It keeps one extra local set of fact texts for uniqueness. The digest renderer is a pure function of a checkpoint and a limit that walks the fixed section list, trying each item newest first against the limit. Session resumption copies identity fields into a new session. No function reads or writes storage, the clock or the network.
+**Direct path and state.** Materialization is a single left-to-right reduction over the events: it filters by the contract identifier in each payload, advances the covered event, and applies one small handler per event type to a fresh checkpoint. A local set records unique facts. An insertion-ordered mapping tracks failures by their full identifier, moving replacements to the end. Format unresolved entries once after the fold so delimiters in identifiers never influence identity. Rebuild affected projections from the original log. Persisted checkpoint and event schemas remain unchanged. The digest renderer is a pure function of a checkpoint and a limit that walks the fixed section list, trying each item newest first against the limit. Session resumption copies identity fields into a new session. No function reads or writes storage, the clock or the network.
 
 **Layer dispositions.**
 
@@ -30,7 +30,7 @@ This plan owns the technical choices for the event-derived work checkpoints. Beh
 
 **Objective and preserved acceptance.** Preserve every requirement. A checkpoint must stay a rebuildable projection of the log, never an authority, and a digest must never exceed its limit; any doubt fails closed.
 
-**Unresolved decisions and local discretion.** Local discretion covers helper names and the order of the per-type handlers, which does not change the result. Four observations are left to the owner and are recorded rather than changed. A failure is identified by the text before a colon, so a failure identifier that itself contains a colon can replace or clear another entry whose identifier begins with it. A digest is marked truncated only when an item was omitted, so a header cut at the limit with no items is not marked. A repository-context event without a valid summary makes the whole rebuild raise, so one malformed event blocks the checkpoint for its contract. A fact is deduplicated by its exact trimmed text, so two facts differing only in case or inner spacing are both kept.
+**Unresolved decisions and local discretion.** Local discretion covers helper names and the order of the per-type handlers, which does not change the result. Three observations remain open for owner review. A digest is marked truncated only when an item was omitted, so a header cut at the limit with no items is not marked. A repository-context event without a valid summary makes the whole rebuild raise, so one malformed event blocks the checkpoint for its contract. A fact is deduplicated by its exact trimmed text, so two facts differing only in case or inner spacing are both kept.
 
 ## Public interface
 

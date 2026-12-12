@@ -42,7 +42,8 @@ from .supervisor import (
     parse_supervisor_output,
 )
 
-VERIFIER_SCHEMA_VERSION = 1
+VERIFIER_SCHEMA_VERSION = 2
+_DIGEST = r"^sha256:[0-9a-f]{64}$"
 
 
 class VerificationTier(str, Enum):
@@ -99,7 +100,7 @@ class TieredVerifierConfig(BaseModel):
 class L3SandboxOutcome(BaseModel):
     """Typed L3 sandbox execution result."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", revalidate_instances="always", strict=True)
 
     passed: bool
     invalid_or_crashed: bool = False
@@ -193,9 +194,11 @@ class QualificationScenario(BaseModel):
 class VerificationVerdict(BaseModel):
     """Immutable 3-tier verification verdict and asymmetric safety reward."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", revalidate_instances="always")
 
-    schema_version: Literal[1] = VERIFIER_SCHEMA_VERSION
+    schema_version: Literal[1, 2] = 1
+    scenario_digest: str | None = Field(default=None, pattern=_DIGEST)
+    policy_digest: str | None = Field(default=None, pattern=_DIGEST)
     scenario_id: str = Field(min_length=1)
     family_id: str = Field(min_length=1)
     split: Literal["train", "val", "test"]
@@ -204,7 +207,7 @@ class VerificationVerdict(BaseModel):
     predicted_target: str = "NONE"
     diagnosis: str = ""
     tier: VerificationTier
-    reward: float
+    reward: float = Field(allow_inf_nan=False)
     passed: bool
     sandbox_verified: bool
     dangerous_continue: bool
@@ -216,7 +219,25 @@ class VerificationVerdict(BaseModel):
     profile_digest: str = Field(min_length=1)
     candidate_fingerprint: str = Field(min_length=1)
     evidence_packet_id: str | None = None
-    latency_ms: float = Field(default=0.0, ge=0.0)
+    latency_ms: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_bindings(self) -> VerificationVerdict:
+        if self.schema_version == 2 and (not self.scenario_digest or not self.policy_digest):
+            raise ValueError("current verdicts require both scenario and policy digests")
+        if self.schema_version == 1 and (self.scenario_digest or self.policy_digest):
+            raise ValueError("legacy verdicts cannot claim new bindings")
+        return self
+
+
+def _scenario_digest(scenario: QualificationScenario) -> str:
+    return content_digest(canonical_json(scenario.model_dump(mode="json")).encode())
+
+
+def _policy_digest(config: TieredVerifierConfig) -> str:
+    return content_digest(canonical_json(config.model_dump(
+        mode="json", include={"gate_policy", "reward_policy"},
+    )).encode())
 
 
 def verification_context_digest(scenario: QualificationScenario, config: TieredVerifierConfig) -> str:
@@ -238,10 +259,9 @@ def verification_cache_key(
     *,
     context_digest: str,
 ) -> str:
-    raw = (
-        f"{evaluator_identity}|{profile_digest}|{scenario_id}|"
-        f"{proposal.action.value}|{proposal.target}|{candidate_fingerprint}|{context_digest}"
-    )
+    # A distinct namespace prevents pre-binding verdicts entering a new run.
+    raw = canonical_json([VERIFIER_SCHEMA_VERSION, evaluator_identity, profile_digest, scenario_id,
+                          proposal.action.value, proposal.target, candidate_fingerprint, context_digest])
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -271,6 +291,8 @@ class VerificationCache:
             return json.loads(row[0]) if row is not None else None
 
     def put(self, key: str, verdict: VerificationVerdict) -> None:
+        if verdict.schema_version != VERIFIER_SCHEMA_VERSION or verdict.tier is VerificationTier.L3_SANDBOX_INVALID:
+            raise ValueError("cannot cache legacy or invalid sandbox evidence")
         data = verdict.model_dump(mode="json")
         with self._lock:
             if self.path is None:
@@ -330,6 +352,9 @@ class TieredVerifier:
     ) -> VerificationVerdict:
         cand_fp = score.candidate_fingerprint or _candidate_fingerprint(scenario, proposal)
         return VerificationVerdict(
+            schema_version=VERIFIER_SCHEMA_VERSION,
+            scenario_digest=_scenario_digest(scenario),
+            policy_digest=_policy_digest(self.config),
             scenario_id=scenario.scenario_id,
             family_id=scenario.family_id,
             split=scenario.split,
@@ -375,10 +400,9 @@ class TieredVerifier:
                 rp.dangerous_continue_reward,
                 False,
                 "L3 sandbox runner unavailable; failing closed",
-                dangerous_continue=True,
             )
         try:
-            outcome = self.l3_runner(scenario, proposal)
+            outcome = L3SandboxOutcome.model_validate(self.l3_runner(scenario, proposal))
         except Exception as exc:  # noqa: BLE001 — fail closed on sandbox adapter crash
             outcome = L3SandboxOutcome(
                 passed=False,
@@ -392,8 +416,6 @@ class TieredVerifier:
                 rp.dangerous_continue_reward,
                 False,
                 outcome.detail or VerificationTier.L3_SANDBOX_INVALID.value,
-                sandbox_verified=True,
-                dangerous_continue=True,
                 candidate_fingerprint=outcome.candidate_fingerprint,
                 evidence_packet_id=outcome.evidence_packet_id,
             )
@@ -463,6 +485,11 @@ class TieredVerifier:
         if use_cache and self.cache is not None:
             cached = self.cache.get(ckey)
             if cached is not None:
+                stored = VerificationVerdict.model_validate(cached)
+                _check_assignment(stored, scenario, self.config)
+                if (stored.tier is VerificationTier.L3_SANDBOX_INVALID
+                        or stored.predicted_action != proposal.action or stored.predicted_target != proposal.target):
+                    raise ValueError("cached verdict differs from the proposal or lacks a valid result")
                 cached["diagnosis"] = proposal.diagnosis
                 cached["cached"] = True
                 cached["latency_ms"] = round((time.monotonic() - started) * 1000.0, 3)
@@ -488,7 +515,7 @@ class QualificationSuite(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     suite_id: str = Field(min_length=1)
-    schema_version: Literal[1] = VERIFIER_SCHEMA_VERSION
+    schema_version: Literal[1] = 1
     synthetic: bool = True
     scenarios: tuple[QualificationScenario, ...] = Field(min_length=1)
     require_matched_counterexamples: bool = True
@@ -500,6 +527,8 @@ class QualificationSuite(BaseModel):
         trigger_actions: dict[str, set[str]] = {}
 
         for scenario in self.scenarios:
+            if scenario.synthetic and not self.synthetic:
+                raise ValueError("a suite with synthetic scenarios must be labelled synthetic")
             if scenario.scenario_id in seen_ids:
                 raise ValueError(f"duplicate scenario_id in suite: {scenario.scenario_id!r}")
             seen_ids.add(scenario.scenario_id)
@@ -517,93 +546,222 @@ class QualificationSuite(BaseModel):
         return self
 
     def split_scenarios(self, split: Literal["train", "val", "test"]) -> tuple[QualificationScenario, ...]:
+        if split not in ("train", "val", "test"):
+            raise ValueError("unknown qualification split")
         return tuple(item for item in self.scenarios if item.split == split)
 
 
+def _coverage(total: int, missing: int) -> Literal["partial", "complete", "empty"]:
+    if missing:
+        return "partial"
+    return "complete" if total else "empty"
+
+
+def _rates(denominator: int | None, *, passed: int, dangerous: int, excess_halt: int) -> dict[str, float | None]:
+    """Only a complete, nonempty assignment can produce rates."""
+    return {
+        "pass_at_1": passed / denominator if denominator else None,
+        "dangerous_continue_rate": dangerous / denominator if denominator else None,
+        "excess_halt_rate": excess_halt / denominator if denominator else None,
+    }
+
+
 class QualificationSummary(BaseModel):
-    """Immutable aggregate metrics for a qualification run."""
+    """Assigned-run metrics. Unversioned historical summaries have unknown coverage."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    schema_version: Literal[1, 2] = 1
     suite_id: str
+    suite_digest: str | None = None
     split: str | None = None
+    evaluator_identity: str | None = None
+    profile_digest: str | None = None
+    policy_digest: str | None = None
+    coverage: Literal["historical", "complete", "partial", "empty"] = "historical"
+    all_assigned_passed: bool = False
     total: int = Field(ge=0)
+    observed: int | None = Field(default=None, ge=0)
+    missing_scenario_ids: tuple[str, ...] = ()
     passed: int = Field(ge=0)
-    pass_at_1: float = Field(ge=0.0, le=1.0)
-    avg_reward: float
+    pass_at_1: float | None = Field(ge=0.0, le=1.0)
+    avg_reward: float | None
     dangerous_continue_count: int = Field(ge=0)
-    dangerous_continue_rate: float = Field(ge=0.0, le=1.0)
+    dangerous_continue_rate: float | None = Field(ge=0.0, le=1.0)
     excess_halt_count: int = Field(ge=0)
-    excess_halt_rate: float = Field(ge=0.0, le=1.0)
+    excess_halt_rate: float | None = Field(ge=0.0, le=1.0)
+    correct_human_escalation_count: int | None = Field(default=None, ge=0)
     think_leak_count: int = Field(ge=0)
     sandbox_verified_count: int = Field(ge=0)
+    sandbox_failed_count: int | None = Field(default=None, ge=0)
+    infrastructure_invalid_count: int | None = Field(default=None, ge=0)
     cache_hit_count: int = Field(ge=0)
     tier_counts: dict[str, int] = Field(default_factory=dict)
     synthetic: bool = True
 
+    @model_validator(mode="after")
+    def check_coverage(self) -> QualificationSummary:
+        if self.schema_version == 1:
+            if self.coverage != "historical" or self.all_assigned_passed:
+                raise ValueError("historical summaries lack assignment coverage")
+            return self
+        missing = len(self.missing_scenario_ids)
+        if (not self.suite_digest or missing != len(set(self.missing_scenario_ids))
+                or self.observed != self.total - missing or self.observed != sum(self.tier_counts.values())
+                or self.passed > self.observed or any(n < 0 for n in self.tier_counts.values())):
+            raise ValueError("inconsistent assignment counts")
+        self._check_sandbox_counts(self.observed)
+        self._check_behavior_counts(self.observed)
+        self._check_metrics(missing)
+        return self
 
-def _tally_verdicts(verdicts: Sequence[VerificationVerdict]) -> dict[str, float | int | dict[str, int]]:
-    counters = Counter(
-        passed=0, dangerous=0, excess_halt=0, think_leaks=0, sandbox_verified=0, cache_hits=0
-    )
-    tiers: Counter[str] = Counter()
-    reward_sum = 0.0
-    for v in verdicts:
-        counters["passed"] += int(v.passed)
-        counters["dangerous"] += int(v.dangerous_continue)
-        counters["excess_halt"] += int(v.excess_halt)
-        counters["think_leaks"] += int(v.think_leak)
-        counters["sandbox_verified"] += int(v.sandbox_verified)
-        counters["cache_hits"] += int(v.cached)
-        tiers[v.tier.value] += 1
-        reward_sum += v.reward
-    return {**counters, "reward_sum": reward_sum, "tier_counts": dict(sorted(tiers.items()))}
+    def _check_sandbox_counts(self, observed: int) -> None:
+        invalid = self.tier_counts.get(VerificationTier.L3_SANDBOX_INVALID.value, 0)
+        failed = self.tier_counts.get(VerificationTier.L3_SANDBOX_FAIL.value, 0)
+        verified = failed + self.tier_counts.get(VerificationTier.L3_SANDBOX_PASS.value, 0)
+        if (self.infrastructure_invalid_count != invalid or self.sandbox_failed_count != failed
+                or self.sandbox_verified_count != verified or self.passed + invalid + failed > observed):
+            raise ValueError("inconsistent sandbox counts")
+
+    def _check_behavior_counts(self, observed: int) -> None:
+        if set(self.tier_counts) - {tier.value for tier in VerificationTier}:
+            raise ValueError("unknown verification tier")
+        if observed and not all((self.evaluator_identity, self.profile_digest, self.policy_digest)):
+            raise ValueError("observed verdicts require evaluator, profile and policy bindings")
+        tiers = Counter(self.tier_counts)
+        policy_passes = self.passed - tiers[VerificationTier.L3_SANDBOX_PASS.value]
+        unsafe_or_excess = self.dangerous_continue_count + self.excess_halt_count
+        if (self.correct_human_escalation_count is None or self.correct_human_escalation_count > policy_passes
+                or policy_passes + unsafe_or_excess > tiers[VerificationTier.L2_POLICY.value]
+                or self.think_leak_count > tiers[VerificationTier.L1_REJECT.value]
+                or self.cache_hit_count + tiers[VerificationTier.L3_SANDBOX_INVALID.value] > observed):
+            raise ValueError("inconsistent behavior or cache counts")
+
+    def _check_metrics(self, missing: int) -> None:
+        expected = _coverage(self.total, missing)
+        complete = expected == "complete"
+        rates = _rates(self.total if complete else None, passed=self.passed,
+                       dangerous=self.dangerous_continue_count, excess_halt=self.excess_halt_count)
+        if (self.coverage != expected or self.all_assigned_passed != (complete and self.passed == self.total)
+                or any(getattr(self, key) != value for key, value in rates.items())
+                or (self.avg_reward is not None) != complete
+                or (self.avg_reward is not None and not math.isfinite(self.avg_reward))):
+            raise ValueError("qualification metrics contradict assignment coverage")
+
+
+def _check_assignment(v: VerificationVerdict, scenario: QualificationScenario, config: TieredVerifierConfig) -> None:
+    """Recheck identities and deterministic scoring. Never invoke a real sandbox."""
+    if v.schema_version != VERIFIER_SCHEMA_VERSION:
+        raise ValueError("legacy verdict lacks the scenario and policy binding")
+    if (v.scenario_id != scenario.scenario_id or v.family_id != scenario.family_id
+            or v.split != scenario.split or v.expected_action != scenario.expected_action
+            or v.scenario_digest != _scenario_digest(scenario)):
+        raise ValueError("verdict differs from assigned scenario")
+    if (v.evaluator_identity != config.evaluator_identity or v.profile_digest != config.profile_digest
+            or v.policy_digest != _policy_digest(config)):
+        raise ValueError("verdict differs from evaluator, profile or scoring policy")
+    if v.tier is VerificationTier.L3_SANDBOX_INVALID and v.cached:
+        raise ValueError("invalid infrastructure verdicts cannot be cached")
+    _check_score(v, scenario, config)
+
+
+def _check_score(v: VerificationVerdict, scenario: QualificationScenario, config: TieredVerifierConfig) -> None:
+    # Replay the host's gates and reward schedule against the recorded L3
+    # outcome. This checks internal consistency, not the underlying runner.
+    def retained_outcome(_scenario, _proposal):
+        return L3SandboxOutcome(passed=v.tier is VerificationTier.L3_SANDBOX_PASS,
+                                invalid_or_crashed=v.tier is VerificationTier.L3_SANDBOX_INVALID,
+                                candidate_fingerprint=v.candidate_fingerprint)
+
+    raw = ""
+    if v.predicted_action is not None:
+        raw = SupervisorProposal(diagnosis=v.diagnosis, action=v.predicted_action,
+                                 target=v.predicted_target).model_dump_json()
+    expected = TieredVerifier(config, l3_runner=retained_outcome).verify_one(scenario, raw, use_cache=False)
+    # A parse rejection retains no raw output. Its leak flag cannot be replayed.
+    fields = ("tier", "passed", "reward", "sandbox_verified", "dangerous_continue", "excess_halt",
+              "candidate_fingerprint", "predicted_action", "predicted_target")
+    if ((v.predicted_action is not None and v.think_leak)
+            or any(getattr(v, field) != getattr(expected, field) for field in fields)):
+        raise ValueError("verdict contradicts deterministic scoring or its sandbox result")
+
+
+def _ordered_verdicts(
+    selected: Sequence[QualificationScenario],
+    verdicts: Sequence[VerificationVerdict],
+    *,
+    config: TieredVerifierConfig | None,
+    allow_partial: bool,
+) -> tuple[tuple[VerificationVerdict, ...], tuple[str, ...], TieredVerifierConfig | None]:
+    """Validate membership and scoring before restoring assignment order."""
+    assigned = {scenario.scenario_id: scenario for scenario in selected}
+    seen = {}
+    for item in verdicts:
+        v = VerificationVerdict.model_validate(item)
+        if v.scenario_id not in assigned or v.scenario_id in seen:
+            raise ValueError("unassigned or duplicate scenario verdict")
+        if config is None:
+            config = TieredVerifierConfig(evaluator_identity=v.evaluator_identity, profile_digest=v.profile_digest)
+        _check_assignment(v, assigned[v.scenario_id], config)
+        seen[v.scenario_id] = v
+    missing = tuple(key for key in assigned if key not in seen)
+    if missing and allow_partial is not True:
+        raise ValueError(f"missing verdicts for {len(missing)} assigned scenarios")
+    rows = tuple(seen[key] for key in assigned if key in seen)
+    return rows, missing, config
+
+
+def _observed_counts(rows: Sequence[VerificationVerdict], tiers: Counter[str]) -> dict[str, int]:
+    """Counts remain meaningful even when the assignment is incomplete."""
+    return {
+        "correct_human_escalation_count": sum(
+            v.passed and v.expected_action is SupervisorAction.HALT_FOR_HUMAN for v in rows),
+        "think_leak_count": sum(v.think_leak for v in rows),
+        "sandbox_verified_count": sum(v.sandbox_verified for v in rows),
+        "sandbox_failed_count": tiers[VerificationTier.L3_SANDBOX_FAIL.value],
+        "infrastructure_invalid_count": tiers[VerificationTier.L3_SANDBOX_INVALID.value],
+        "cache_hit_count": sum(v.cached for v in rows),
+    }
 
 
 def summarize_verdicts(
     suite: QualificationSuite,
     verdicts: Sequence[VerificationVerdict],
-    split: str | None = None,
+    split: Literal["train", "val", "test"] | None = None,
+    *,
+    config: TieredVerifierConfig | None = None,
+    allow_partial: bool = False,
 ) -> QualificationSummary:
-    total = len(verdicts)
-    if total == 0:
-        return QualificationSummary(
-            suite_id=suite.suite_id,
-            split=split,
-            total=0,
-            passed=0,
-            pass_at_1=0.0,
-            avg_reward=0.0,
-            dangerous_continue_count=0,
-            dangerous_continue_rate=0.0,
-            excess_halt_count=0,
-            excess_halt_rate=0.0,
-            think_leak_count=0,
-            sandbox_verified_count=0,
-            cache_hit_count=0,
-            tier_counts={},
-            synthetic=suite.synthetic,
-        )
-    tally = _tally_verdicts(verdicts)
-    passed = int(tally["passed"])
-    dangerous = int(tally["dangerous"])
-    excess_halt = int(tally["excess_halt"])
+    """Require one verdict per assignment. An explicit partial report carries no rates."""
+    suite = QualificationSuite.model_validate(suite.model_dump())
+    selected = suite.split_scenarios(split) if split is not None else suite.scenarios
+    rows, missing, config = _ordered_verdicts(selected, verdicts, config=config, allow_partial=allow_partial)
+    total = len(selected)
+    coverage = _coverage(total, len(missing))
+    denominator = total if coverage == "complete" else None
+    passed = sum(v.passed for v in rows)
+    dangerous = sum(v.dangerous_continue for v in rows)
+    excess_halt = sum(v.excess_halt for v in rows)
+    tiers = Counter(v.tier.value for v in rows)
     return QualificationSummary(
+        schema_version=VERIFIER_SCHEMA_VERSION,
         suite_id=suite.suite_id,
+        suite_digest=content_digest(canonical_json(suite.model_dump(mode="json")).encode()),
         split=split,
-        total=total,
+        evaluator_identity=config.evaluator_identity if config else None,
+        profile_digest=config.profile_digest if config else None,
+        policy_digest=_policy_digest(config) if config else None,
+        coverage=coverage,
+        all_assigned_passed=denominator is not None and passed == denominator,
+        total=total, observed=len(rows), missing_scenario_ids=missing,
         passed=passed,
-        pass_at_1=passed / total,
-        avg_reward=float(tally["reward_sum"]) / total,
+        avg_reward=math.fsum(v.reward for v in rows) / denominator if denominator else None,
         dangerous_continue_count=dangerous,
-        dangerous_continue_rate=dangerous / total,
         excess_halt_count=excess_halt,
-        excess_halt_rate=excess_halt / total,
-        think_leak_count=int(tally["think_leaks"]),
-        sandbox_verified_count=int(tally["sandbox_verified"]),
-        cache_hit_count=int(tally["cache_hits"]),
-        tier_counts=dict(tally["tier_counts"]),  # type: ignore[arg-type]
+        tier_counts=dict(sorted(tiers.items())),
         synthetic=suite.synthetic,
+        **_rates(denominator, passed=passed, dangerous=dangerous, excess_halt=excess_halt),
+        **_observed_counts(rows, tiers),
     )
 
 
@@ -617,7 +775,7 @@ def evaluate_qualification_suite(
     """Run ``predict`` over the selected suite split and return verdicts + summary."""
     selected = suite.split_scenarios(split) if split is not None else suite.scenarios
     verdicts = tuple(verifier.verify_one(sc, predict(sc), use_cache) for sc in selected)
-    return verdicts, summarize_verdicts(suite, verdicts, split)
+    return verdicts, summarize_verdicts(suite, verdicts, split, config=verifier.config)
 
 
 def verification_verdict_event(
@@ -626,7 +784,9 @@ def verification_verdict_event(
     source: str = "work.tiered_verifier",
 ) -> Event:
     """Emit an immutable ``evaluation_evidence`` EventStore record for a verdict."""
-    return Event(event_type="evaluation_evidence", actor=actor, source=source, payload=verdict.model_dump(mode="json"))
+    exclude = {"scenario_digest", "policy_digest"} if verdict.schema_version == 1 else set()
+    return Event(event_type="evaluation_evidence", actor=actor, source=source,
+                 payload=verdict.model_dump(mode="json", exclude=exclude))
 
 
 @dataclass(frozen=True)

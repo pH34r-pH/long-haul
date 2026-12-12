@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Iterable
 from enum import Enum
 from typing import Any, Literal
 
@@ -30,6 +31,7 @@ class ResourceKind(str, Enum):
 
 class Capacity(BaseModel):
     """A typed amount; capacities of unlike kinds must never be summed implicitly."""
+    model_config = ConfigDict(extra="forbid")
     kind: Literal["memory", "storage", "compute", "power"]
     amount: float = Field(ge=0, allow_inf_nan=False)
     unit: Literal["MiB", "GiB", "bytes", "TOPS", "watts"]
@@ -94,8 +96,25 @@ class Vessel(BaseModel):
             raise ValueError("persistent vessels cannot carry an ephemeral resource lease")
         return self
 
+
+def resource_owners(vessels: Iterable[Vessel]) -> dict[str, str]:
+    """Reject ambiguous inventory before building resource or capacity indexes."""
+    owners: dict[str, str] = {}
+    vessel_ids: set[str] = set()
+    for vessel in vessels:
+        if not vessel.id.strip() or vessel.id in vessel_ids:
+            raise ValueError("inventory vessel IDs must be unique and nonempty")
+        vessel_ids.add(vessel.id)
+        for resource in vessel.resources:
+            if not resource.id.strip() or resource.id in owners:
+                raise ValueError("inventory resource ownership must be unambiguous")
+            owners[resource.id] = vessel.id
+    return owners
+
+
 class ModelArtifact(BaseModel):
     """Implementation input, never a crew identity."""
+    model_config = ConfigDict(extra="forbid")
     foundation: str; revision: str | None = None; quantization: str | None = None
     adapters: list[str] = Field(default_factory=list); auxiliary_artifacts: list[str] = Field(default_factory=list)
     @property
@@ -108,14 +127,20 @@ class ModelArtifact(BaseModel):
 
 class InferenceProfile(BaseModel):
     """Runtime strategy is deliberately orthogonal to execution mode."""
+    model_config = ConfigDict(extra="forbid")
     id: str; runtime_id: str; strategy: str; artifact: ModelArtifact
     participating_resources: list[str] = Field(min_length=1); requirements: list[Capacity] = Field(default_factory=list)
-    options: dict[str, Any] = Field(default_factory=dict); schema_version: int = SCHEMA_VERSION
-    synchronous_cross_node: bool | None = None
+    options: dict[str, Any] = Field(default_factory=dict)
+    schema_version: int = Field(default=SCHEMA_VERSION, strict=True)
+    synchronous_cross_node: bool | None = Field(default=None, strict=True)
 
     @property
     def identity(self) -> str:
         return canonical_json(self.model_dump())
+
+    @property
+    def fingerprint(self) -> str:
+        return "profile-v2:" + hashlib.sha256(self.identity.encode()).hexdigest()
 
     @model_validator(mode="after")
     def unambiguous_options(self) -> InferenceProfile:

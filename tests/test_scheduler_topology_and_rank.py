@@ -43,13 +43,8 @@ def _profile(
 
 
 def _validation(profile: InferenceProfile) -> ProfileValidation:
-    return ProfileValidation(
-        runtime=_runtime(),
-        profile_id=profile.id,
-        artifact_key=profile.artifact.key,
-        resources=profile.participating_resources,
-        strategy=profile.strategy,
-        options=profile.options,
+    return ProfileValidation.for_profile(
+        profile, runtime=_runtime(),
         state=ValidationState.SUPPORTED,
         rationale="fixture",
     )

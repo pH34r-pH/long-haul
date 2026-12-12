@@ -21,7 +21,7 @@ Read [`docs/repository-map.md`](docs/repository-map.md) for the source-grounded 
 
 ## Living specification
 
-Features mapped into the living [Specified Development](https://github.com/pH34r-pH/specified-development) layout keep their behavior in `spec/features/<feature>/index.md`, written in present tense, with `build/<feature>/plan.md` and `tests.md` beside it and `onboarding.json` recording the mapping. Today only [`work-checkpoints`](spec/features/work-checkpoints/index.md) (the event-derived checkpoints, digests and session resumption in `src/long_haul/work/checkpoints.py`) is mapped; every other area keeps its existing documentation, contracts and tests as authority. Change mapped behavior spec-first: edit the living specification, then the plan and test contract, then a failing test, then the code.
+Features mapped into the living [Specified Development](https://github.com/pH34r-pH/specified-development) layout keep their behavior in `spec/features/<feature>/index.md`, written in present tense, with `build/<feature>/plan.md` and `tests.md` beside it and `onboarding.json` recording the mapping. The accepted [`work-checkpoints`](spec/features/work-checkpoints/index.md) mapping covers event reduction and resumption. The separate [`packet-acceptance`](spec/features/packet-acceptance/index.md) mapping in `onboarding-packet-acceptance.json` is a candidate. Every other area keeps its existing documentation, contracts and tests as authority. Change mapped behavior spec-first: edit the living specification, then the plan and test contract, then a failing test, then the code.
 
 ## Scoped maps
 

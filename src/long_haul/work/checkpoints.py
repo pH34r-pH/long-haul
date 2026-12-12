@@ -96,25 +96,6 @@ def _apply_subgoal(checkpoint: WorkCheckpoint, event: Event) -> None:
         _append_unique(checkpoint.remaining_subgoals, text)
 
 
-def _apply_failure(checkpoint: WorkCheckpoint, event: Event) -> None:
-    payload = event.payload
-    failure_id = str(payload.get("failure_id", event.id))
-    detail = str(payload.get("detail", failure_id)).strip()
-    checkpoint.unresolved_failures = [
-        item for item in checkpoint.unresolved_failures
-        if not item.startswith(f"{failure_id}:")
-    ]
-    checkpoint.unresolved_failures.append(f"{failure_id}: {detail}")
-
-
-def _apply_failure_resolution(checkpoint: WorkCheckpoint, event: Event) -> None:
-    failure_id = str(event.payload.get("failure_id", ""))
-    checkpoint.unresolved_failures = [
-        item for item in checkpoint.unresolved_failures
-        if not item.startswith(f"{failure_id}:")
-    ]
-
-
 def _apply_artifact(checkpoint: WorkCheckpoint, event: Event) -> None:
     payload = event.payload
     fingerprint = str(payload.get("fingerprint", "")).strip()
@@ -126,7 +107,9 @@ def _apply_artifact(checkpoint: WorkCheckpoint, event: Event) -> None:
         )
 
 
-def _apply_event(checkpoint: WorkCheckpoint, event: Event, fact_keys: set[str]) -> None:
+def _apply_event(
+    checkpoint: WorkCheckpoint, event: Event, fact_keys: set[str], failures: dict[str, str]
+) -> None:
     if event.event_type == "work_fact":
         _apply_fact(checkpoint, event, fact_keys)
     elif event.event_type == "work_constraint":
@@ -134,9 +117,12 @@ def _apply_event(checkpoint: WorkCheckpoint, event: Event, fact_keys: set[str]) 
     elif event.event_type == "work_subgoal":
         _apply_subgoal(checkpoint, event)
     elif event.event_type == "work_failure":
-        _apply_failure(checkpoint, event)
+        failure_id = str(event.payload.get("failure_id", event.id))
+        failures.pop(failure_id, None)  # Replacements move to the end.
+        failures[failure_id] = str(event.payload.get("detail", failure_id)).strip()
     elif event.event_type == "work_failure_resolved":
-        _apply_failure_resolution(checkpoint, event)
+        if "failure_id" in event.payload:
+            failures.pop(str(event.payload["failure_id"]), None)
     elif event.event_type == "work_artifact_verified":
         _apply_artifact(checkpoint, event)
     elif event.event_type == "work_repository_context":
@@ -147,11 +133,13 @@ def materialize_checkpoint(contract_id: str, events: list[Event]) -> WorkCheckpo
     """Materialize compact state from authoritative events in append order."""
     checkpoint = WorkCheckpoint(contract_id=contract_id)
     fact_keys: set[str] = set()
+    failures: dict[str, str] = {}
     for event in events:
         if event.payload.get("contract_id") != contract_id:
             continue
         checkpoint.through_event_id = event.id
-        _apply_event(checkpoint, event, fact_keys)
+        _apply_event(checkpoint, event, fact_keys, failures)
+    checkpoint.unresolved_failures = [f"{key}: {detail}" for key, detail in failures.items()]
     return checkpoint
 
 

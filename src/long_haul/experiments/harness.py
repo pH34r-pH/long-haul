@@ -41,7 +41,7 @@ def paired_synergy(
         if not isinstance(key, tuple) or len(key) != 2 or any(not isinstance(part, str) or not part for part in key):
             raise ValueError("pair keys must contain nonempty task and replicate IDs")
         values = (value, baseline_a[key], baseline_b[key], coordination_cost[key])
-        if not all(isfinite(item) for item in values) or values[3] < 0:
+        if not all(type(item) in (int, float) and isfinite(item) for item in values) or values[3] < 0:
             raise ValueError("utilities must be finite and coordination cost nonnegative")
         tasks.setdefault(key[0], []).append(values)
     task_values = []

@@ -5,10 +5,10 @@ import hashlib
 import itertools
 import json
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, TypedDict, Unpack
 
 from ..benchmarks import BenchmarkObservation
 from ..benchmarks.store import Workload, evidence_is_fresh
@@ -18,7 +18,7 @@ from ..models import (
     InferenceProfile,
     Link,
     Vessel,
-    canonical_json,
+    resource_owners,
 )
 from ..runtime import ProfileValidation, RuntimeIdentity, ValidationState
 
@@ -64,6 +64,9 @@ class CandidateResult:
     tied_with: list[str] = field(default_factory=list)
     evidence_assessment: list[dict[str, str]] = field(default_factory=list)
 
+    decision_time: datetime | None = field(default=None, compare=False)
+    profile_identity: str | None = field(default=None, repr=False)
+
     @property
     def preemption_preference(self) -> int:
         """Backward-compatible alias for ``preemption_penalty`` (1 = penalized)."""
@@ -94,40 +97,66 @@ class SelectionPolicy:
                 raise ValueError("tie_break_modes must not repeat a mode")
 
 
+class _DecisionTiming(TypedDict, total=False):
+    now: datetime | None
+    clock: Callable[[], datetime] | None
+
+
 class Scheduler:
-    def __init__(self, vessels: Iterable[Vessel], links: Iterable[Link] = (), benchmarks: Iterable[BenchmarkObservation] = (), validations: Iterable[ProfileValidation] = (), current_runtimes: Iterable[RuntimeIdentity] = (), *, now: datetime | None = None,
-                 policy: SelectionPolicy | None = None):
+    def __init__(
+        self, vessels: Iterable[Vessel], links: Iterable[Link] = (), benchmarks: Iterable[BenchmarkObservation] = (),
+        validations: Iterable[ProfileValidation] = (), current_runtimes: Iterable[RuntimeIdentity] = (),
+        *, policy: SelectionPolicy | None = None, **timing: Unpack[_DecisionTiming],
+    ):
+        """Use now for a fixed replay instant or clock for live decisions."""
         self.policy = policy or SelectionPolicy()
         self.vessels = list(vessels); self.links = list(links); self.benchmarks = list(benchmarks)
-        self.vessels_by_id = {v.id: v for v in self.vessels}
-        self.now = now or datetime.now(UTC)
-        if self.now.tzinfo is None or self.now.utcoffset() is None:
-            raise ValueError("scheduler time must be timezone-aware")
-        self.resources = {r.id: r for v in self.vessels for r in v.resources}
+        self._set_clock(**timing)
+        self._index_inventory()
         self.validations = list(validations)
         runtime_groups: dict[str, list[RuntimeIdentity]] = {}
         for runtime in current_runtimes:
             runtime_groups.setdefault(runtime.runtime_id, []).append(runtime)
         self.current_runtimes = {key: group[0] for key, group in runtime_groups.items()
                                  if all(runtime == group[0] for runtime in group)}
+
+    def _set_clock(self, *, now: datetime | None = None, clock: Callable[[], datetime] | None = None) -> None:
+        if now is not None and clock is not None:
+            raise ValueError("choose a fixed replay time or a live clock")
+        if clock is not None and not callable(clock):
+            raise TypeError("clock must be callable")
+        self._as_of = self._checked_time(now) if now is not None else None
+        self._clock = clock if clock is not None else lambda: datetime.now(UTC)
+
+    @staticmethod
+    def _checked_time(value: datetime) -> datetime:
+        if not isinstance(value, datetime) or value.utcoffset() is None:
+            raise ValueError("scheduler time must be timezone-aware")
+        return value
+
+    @property
+    def now(self) -> datetime:
+        """A fixed replay point or a fresh timestamp for the next live decision."""
+        return self._as_of if self._as_of is not None else self._checked_time(self._clock())
+
+    def _index_inventory(self) -> None:
+        self._owners = resource_owners(self.vessels)
+        self.vessels_by_id = {v.id: v for v in self.vessels}
+        self.resources = {r.id: r for v in self.vessels for r in v.resources}
+
     def _derived_vessels(self, profile: InferenceProfile) -> tuple[list[str], list[str]]:
         resources = profile.participating_resources
         unknown = [r for r in resources if r not in self.resources]
-        vessels = sorted({v.id for v in self.vessels if any(r.id in resources for r in v.resources)})
+        vessels = sorted({self._owners[key] for key in resources if key in self._owners})
         return vessels, unknown
 
     def generate(self, profiles: Iterable[InferenceProfile], *, crew: tuple[str, ...] = ()) -> list[ExecutionPlan]:
+        self._index_inventory()
         admitted_crew = _validated_crew(crew)
         output: list[ExecutionPlan] = []
         for profile in profiles:
             vessels, _ = self._derived_vessels(profile)
-            if len(vessels) <= 1:
-                modes: tuple[ExecutionMode, ...] = tuple(ExecutionMode)
-            elif profile.synchronous_cross_node is True:
-                modes = (ExecutionMode.PIPELINE,)
-            else:
-                modes = (ExecutionMode.POOL, ExecutionMode.PIPELINE, ExecutionMode.COMPOSE)
-            for mode in modes:
+            for mode in self._modes(profile, vessels):
                 output.append(
                     ExecutionPlan(
                         plan_id=f"{mode.value.lower()}:{profile.id}",
@@ -139,22 +168,52 @@ class Scheduler:
                     )
                 )
         return output
-    def _validation(self, profile: InferenceProfile) -> ProfileValidation | None:
+
+    @staticmethod
+    def _modes(profile: InferenceProfile, vessels: list[str]) -> tuple[ExecutionMode, ...]:
+        if len(vessels) <= 1:
+            return tuple(ExecutionMode)
+        if profile.synchronous_cross_node is True:
+            return (ExecutionMode.PIPELINE,)
+        return (ExecutionMode.POOL, ExecutionMode.PIPELINE, ExecutionMode.COMPOSE)
+
+    def validate_placement(self, plan: ExecutionPlan, profile: InferenceProfile, *, crew: tuple[str, ...] = ()) -> bool:
+        """Check generated placement fields. Use evaluate for live mission and runtime admission."""
+        self._index_inventory()
+        vessels, unknown = self._derived_vessels(profile)
+        return not self._binding_reasons(plan, profile, _validated_crew(crew), vessels, unknown)
+
+    def _binding_reasons(self, plan: ExecutionPlan, profile: InferenceProfile, crew: tuple[str, ...],
+                         vessels: list[str], unknown: list[str]) -> list[str]:
+        reasons = []
+        if not profile.id.strip() or plan.inference_profile_id != profile.id:
+            reasons.append("plan/profile identity mismatch")
+        if tuple(plan.crew) != crew:
+            reasons.append("plan crew differs from mission requirements")
+        if not isinstance(plan.mode, ExecutionMode) or plan.mode not in self._modes(profile, vessels):
+            reasons.append("mode is outside generated placements")
+        if (profile.participating_resources != plan.resources or not plan.resources
+                or len(set(plan.resources)) != len(plan.resources)):
+            reasons.append("plan/profile resource pairing mismatch")
+        if unknown:
+            reasons.append("unknown participating resource: " + ", ".join(sorted(set(unknown))))
+        if plan.vessels != vessels:
+            reasons.append("plan/profile vessel ownership mismatch")
+        if plan.mode is ExecutionMode.LOCAL and len(vessels) != 1:
+            reasons.append("LOCAL mode requires exactly one vessel")
+        return reasons
+
+    def _validation(self, profile: InferenceProfile, now: datetime) -> ProfileValidation | None:
         runtime = self.current_runtimes.get(profile.runtime_id)
         if runtime is None or not (runtime.version or runtime.build_id):
             return None
-        matches = [v for v in self.validations if (
-            v.profile_id == profile.id and v.runtime == runtime
-            and v.artifact_key == profile.artifact.key
-            and v.resources == profile.participating_resources
-            and v.strategy == profile.strategy and canonical_json(v.options) == canonical_json(profile.options)
-        )]
+        matches = [v for v in self.validations if v.runtime == runtime and v.matches(profile, as_of=now)]
         # Contradictory or repeated validations need an explicit reconciliation
         # policy. Collection order cannot silently decide certification.
         unique = {json.dumps(v.model_dump(mode="json"), sort_keys=True, allow_nan=False): v for v in matches}
         return next(iter(unique.values())) if len(unique) == 1 else None
 
-    def _evidence(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile) -> BenchmarkObservation | None:
+    def _evidence(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile, now: datetime) -> BenchmarkObservation | None:
         runtime = self.current_runtimes.get(profile.runtime_id)
         if runtime is None or mission.workload is None or mission.evidence_not_before is None:
             return None
@@ -163,7 +222,7 @@ class Scheduler:
             return None
         comparable = [b for b in self.benchmarks if
                       self._compatible_observation(b, mission, plan, profile, runtime)
-                      and evidence_is_fresh(b.timestamp, cutoff) and self._valid_metrics(b)]
+                      and evidence_is_fresh(b.timestamp, cutoff, now=now) and self._valid_metrics(b)]
         # No scientific aggregation/sample policy is implied by storage order.
         # Multiple records retain uncertainty until a caller defines that policy.
         unique = {json.dumps(b.model_dump(mode="json", exclude={"id"}), sort_keys=True, allow_nan=False): b for b in sorted(comparable, key=lambda b: b.id)}
@@ -203,7 +262,7 @@ class Scheduler:
         return metric is not None and all(value is None or (math.isfinite(value) and value >= 0) for value in metrics)
 
     def _evidence_assessment(self, mission: MissionRequirements, plan: ExecutionPlan,
-                             profile: InferenceProfile) -> list[dict[str, str]]:
+                             profile: InferenceProfile, now: datetime) -> list[dict[str, str]]:
         runtime = self.current_runtimes.get(profile.runtime_id)
         result = []
         for observation in sorted(self.benchmarks, key=lambda value: value.id):
@@ -219,7 +278,7 @@ class Scheduler:
                 reason = "placement-unverified"
             elif not self._compatible_observation(observation, mission, plan, profile, runtime):
                 reason = "identity-or-workload-mismatch"
-            elif not evidence_is_fresh(observation.timestamp, mission.evidence_not_before):
+            elif not evidence_is_fresh(observation.timestamp, mission.evidence_not_before, now=now):
                 reason = "stale-or-invalid-time"
             elif not self._valid_metrics(observation):
                 reason = "invalid-metrics"
@@ -230,13 +289,25 @@ class Scheduler:
         return result
 
     def evaluate(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile, *, include_evidence_assessment: bool = False) -> CandidateResult:
-        reasons: list[str] = []
-        validation = self._validation(profile)
-        if validation is None: reasons.append("no runtime feasibility validation")
-        elif validation.state is ValidationState.UNSUPPORTED: reasons.append(f"runtime profile unsupported: {validation.rationale}")
-        elif validation.state is ValidationState.UNKNOWN and not mission.allow_unknown_runtime: reasons.append(f"runtime profile unknown outside exploration policy: {validation.rationale}")
-        reasons.extend(self._placement_reasons(mission, plan, profile))
-        evidence = self._evidence(mission, plan, profile)
+        self._index_inventory()
+        return self._evaluate_at(mission, plan, profile, self.now, include_evidence_assessment)
+
+    def _runtime_reasons(self, mission: MissionRequirements, profile: InferenceProfile, now: datetime) -> list[str]:
+        validation = self._validation(profile, now)
+        if validation is None:
+            return ["no runtime feasibility validation"]
+        if validation.state is ValidationState.UNSUPPORTED:
+            return [f"runtime profile unsupported: {validation.rationale}"]
+        if validation.state is ValidationState.UNKNOWN and not mission.allow_unknown_runtime:
+            return [f"runtime profile unknown outside exploration policy: {validation.rationale}"]
+        return []
+
+    def _evaluate_at(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile,
+                     now: datetime, include_evidence_assessment: bool) -> CandidateResult:
+        reasons = self._runtime_reasons(mission, profile, now)
+        reasons.extend(self._placement_reasons(mission, plan, profile, now))
+        eligible = not reasons
+        evidence = self._evidence(mission, plan, profile, now) if eligible else None
         if evidence is None: reasons.append("no comparable benchmark evidence; uncertainty retained")
         uses_preemptible = any(
             (self.vessels_by_id.get(vessel_id) is not None)
@@ -245,50 +316,32 @@ class Scheduler:
             for vessel_id in plan.vessels
         )
         preemption_penalty = int(mission.preemption_policy == "prefer" and not uses_preemptible)
-        assessment = self._evidence_assessment(mission, plan, profile) if include_evidence_assessment else []
+        assessment = self._evidence_assessment(mission, plan, profile, now) if include_evidence_assessment else []
         if evidence is None:
             for item in assessment:
                 if item["reason"] == "comparable":
                     item["reason"] = "comparable-unresolved"
         return CandidateResult(
             plan,
-            not reasons or reasons == ["no comparable benchmark evidence; uncertainty retained"],
+            eligible,
             reasons,
             evidence,
             preemption_penalty,
             evidence_assessment=assessment,
+            decision_time=now,
+            profile_identity=profile.identity,
         )
 
-    def _vessel_and_resource_reasons(
-        self,
-        mission: MissionRequirements,
-        plan: ExecutionPlan,
-        profile: InferenceProfile,
-        actual_vessels: list[str],
-        unknown_resources: list[str],
-    ) -> list[str]:
-        reasons: list[str] = []
+    def _placement_reasons(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile,
+                           now: datetime) -> list[str]:
+        actual_vessels, unknown_resources = self._derived_vessels(profile)
+        reasons = self._binding_reasons(plan, profile, mission.crew, actual_vessels, unknown_resources)
         if not mission.required_resources <= set(plan.resources):
             reasons.append("required resource placement missing")
-        if set(profile.participating_resources) != set(plan.resources):
-            reasons.append("plan/profile resource pairing mismatch")
-        if unknown_resources:
-            reasons.append("unknown participating resource: " + ", ".join(sorted(set(unknown_resources))))
-        if set(plan.vessels) != set(actual_vessels):
-            reasons.append("plan/profile vessel ownership mismatch")
-        if plan.mode is ExecutionMode.LOCAL and len(actual_vessels) != 1:
-            reasons.append("LOCAL mode requires exactly one vessel")
-        return reasons
-
-    def _placement_reasons(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile) -> list[str]:
-        reasons: list[str] = []
-        if tuple(plan.crew) != mission.crew: reasons.append("plan crew differs from mission requirements")
         if not mission.safety_ok: reasons.append("hard safety constraint failed")
         if not mission.cooperation_ok: reasons.append("hard cooperation-integrity constraint failed")
         if plan.mode not in mission.allow_modes: reasons.append("mode is outside mission constraints")
-        actual_vessels, unknown_resources = self._derived_vessels(profile)
-        reasons.extend(self._vessel_and_resource_reasons(mission, plan, profile, actual_vessels, unknown_resources))
-        reasons.extend(self._lease_reasons(mission, plan))
+        reasons.extend(self._lease_reasons(mission, plan, now))
         memory_issue = self._memory_issue(mission, plan, profile)
         if memory_issue is not None:
             reasons.append(memory_issue)
@@ -298,7 +351,7 @@ class Scheduler:
             reasons.append(f"synchronous cross-node execution requires measured acceptable direct Tailscale path ({edge_text})")
         return reasons
 
-    def _lease_reasons(self, mission: MissionRequirements, plan: ExecutionPlan) -> list[str]:
+    def _lease_reasons(self, mission: MissionRequirements, plan: ExecutionPlan, now: datetime) -> list[str]:
         reasons: list[str] = []
         missing = [vessel_id for vessel_id in plan.vessels if vessel_id not in self.vessels_by_id]
         if missing:
@@ -307,7 +360,7 @@ class Scheduler:
             vessel = self.vessels_by_id.get(vessel_id)
             if vessel is None or vessel.lease is None:
                 continue
-            if not vessel.lease.active(self.now):
+            if not vessel.lease.active(now):
                 reasons.append(f"resource lease for vessel {vessel_id} is expired or not yet active")
             if mission.preemption_policy == "forbid" and vessel.lease.preemptible:
                 reasons.append(f"preemptible resource is forbidden for vessel {vessel_id}")
@@ -405,9 +458,13 @@ class Scheduler:
         profiles_by_id: dict[str, InferenceProfile] = {}
         for profile in profiles:
             earlier = profiles_by_id.setdefault(profile.id, profile)
-            if earlier != profile:  # the same definition listed twice is harmless; two definitions of one id are not
+            if earlier.identity != profile.identity:
                 raise ValueError(f"duplicate profile id with different definitions: {profile.id!r}")
-        candidates = [self.evaluate(mission, plan, profiles_by_id[plan.inference_profile_id], include_evidence_assessment=include_evidence_assessment) for plan in self.generate(profiles_by_id.values(), crew=mission.crew)]
+        now = self.now
+        candidates = [
+            self._evaluate_at(mission, plan, profiles_by_id[plan.inference_profile_id], now, include_evidence_assessment)
+            for plan in self.generate(profiles_by_id.values(), crew=mission.crew)
+        ]
         ranked = self.rank(candidates)
         if not any(c.eligible for c in ranked): raise ValueError("no eligible plan: " + "; ".join(r for c in ranked for r in c.reasons))
         return ranked, profiles_by_id

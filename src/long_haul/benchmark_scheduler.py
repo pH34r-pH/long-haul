@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from .benchmarks import BenchmarkObservation
 from .benchmarks.store import Workload
@@ -52,6 +52,9 @@ def _profiles_and_validations(
 
 
 def _contract_runtime(record: dict[str, Any]) -> RuntimeIdentity:
+    if set(record) - {"runtime_id", "version", "build_id", "backends", "source_commit",
+                      "binary_sha256", "cuda_architectures", "identity_depth"}:
+        raise ValueError("unsupported fields in historical runtime identity")
     return RuntimeIdentity(
         runtime_id=record["runtime_id"],
         version=record.get("version"),
@@ -66,6 +69,8 @@ def _contract_runtime(record: dict[str, Any]) -> RuntimeIdentity:
 
 
 def _contract_profile(record: dict[str, Any], artifact: ModelArtifact) -> InferenceProfile:
+    if set(record) - {"id", "runtime_id", "strategy", "resources", "options", "schema_version", "validation"}:
+        raise ValueError("unsupported fields in historical runtime profile")
     return InferenceProfile(
         id=record["id"],
         runtime_id=record["runtime_id"],
@@ -83,6 +88,10 @@ def _contract_validation(
     runtime: RuntimeIdentity,
 ) -> ProfileValidation:
     details = record.get("validation", {})
+    # A v1 handoff is historical evidence. Never issue today's verification
+    # timestamp or a new full profile fingerprint on its behalf.
+    if set(details) - {"state", "depth", "measured_runs", "provenance", "timestamp"}:
+        raise ValueError("unsupported fields in historical profile validation")
     return ProfileValidation(
         runtime=runtime,
         profile_id=profile.id,
@@ -94,6 +103,7 @@ def _contract_validation(
         depth=ValidationDepth(details.get("depth", "BENCHMARK")),
         rationale=f"measured runtime-profile contract; {details.get('measured_runs', 0)} runs",
         provenance=details.get("provenance", "measured"),
+        timestamp=details.get("timestamp"),
     )
 
 
@@ -108,11 +118,9 @@ def _validate_contract(contract: dict[str, Any]) -> None:
 
 
 def _contract_artifact(record: dict[str, Any]) -> ModelArtifact:
-    return ModelArtifact(
-        foundation=record["foundation"],
-        revision=record.get("revision"),
-        quantization=record.get("quantization"),
-    )
+    if set(record) - {"foundation", "revision", "quantization"}:
+        raise ValueError("unsupported fields in historical runtime artifact")
+    return ModelArtifact.model_validate(record)
 
 
 def _contract_entries(
@@ -144,10 +152,13 @@ def _local_candidates(
     mission: MissionRequirements,
     profiles: list[InferenceProfile],
 ) -> list[CandidateResult]:
-    by_id = {profile.id: profile for profile in profiles}
+    by_id = {}
+    for profile in profiles:
+        if by_id.setdefault(profile.id, profile).identity != profile.identity:
+            raise ValueError(f"duplicate profile id with different definitions: {profile.id!r}")
     return [
         scheduler.evaluate(mission, plan, by_id[plan.inference_profile_id])
-        for plan in scheduler.generate(profiles)
+        for plan in scheduler.generate(by_id.values(), crew=mission.crew)
         if plan.mode is ExecutionMode.LOCAL
     ]
 
@@ -180,6 +191,20 @@ def _selection(candidate: CandidateResult | None) -> dict[str, object] | None:
     }
 
 
+class _ReplayBounds(TypedDict, total=False):
+    now: datetime | None
+    evidence_not_before: datetime | None
+
+
+def _replay_window(
+    *, now: datetime | None = None, evidence_not_before: datetime | None = None,
+) -> tuple[datetime | None, datetime | None]:
+    for instant in (now, evidence_not_before):
+        if instant is not None and (not isinstance(instant, datetime) or instant.utcoffset() is None):
+            raise ValueError("replay time bounds must be timezone-aware")
+    return now, evidence_not_before
+
+
 def run(
     vessel_path: str,
     matrix_report_path: str,
@@ -188,15 +213,18 @@ def run(
     workload: str | None = None,
     current_runtimes: tuple[RuntimeIdentity, ...] = (),
     workload_spec: Workload | None = None,
-    evidence_not_before: datetime | None = None,
+    **bounds: Unpack[_ReplayBounds],
 ) -> dict[str, object]:
+    """Replay with inclusive evidence_not_before and now bounds."""
+    now, evidence_not_before = _replay_window(**bounds)
     vessel = load_vessel(vessel_path)
     matrix = json.loads(Path(matrix_report_path).read_text())
     if matrix.get("schema") != "long-haul-benchmark-matrix/v1":
         raise ValueError("unsupported benchmark matrix report")
     profiles, validations = _profiles_and_validations(matrix)
     observations = _load_observations(benchmark_path, workload)
-    scheduler = _MatrixReplayScheduler([vessel], benchmarks=observations, validations=validations, current_runtimes=current_runtimes)
+    scheduler = _MatrixReplayScheduler([vessel], benchmarks=observations, validations=validations,
+                                       current_runtimes=current_runtimes, now=now if now is not None else datetime.now(UTC))
     mission = MissionRequirements(
         id=f"benchmark-replay:{workload or 'all'}",
         allow_modes={ExecutionMode.LOCAL},
@@ -207,6 +235,7 @@ def run(
     selected = next((candidate for candidate in ranked if candidate.eligible), None)
     return {
         "schema": "long-haul-benchmark-scheduler-replay/v1",
+        "decision_time": scheduler.now.isoformat(),
         "vessel": vessel.id,
         "workload": workload,
         "requested_cold": workload_spec.cold if workload_spec is not None else None,
