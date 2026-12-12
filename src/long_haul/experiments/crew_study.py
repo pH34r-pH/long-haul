@@ -144,16 +144,8 @@ def _resolution(task, seed, initial, scopes, baseline, admitted):
     return engine.resolve(record, "experiment", "abstain")
 
 
-def _choice(scheduler, profiles, task, seed, judgments, arm, protocol):
-    members = () if arm == "deterministic" else (arm,) if arm in MEMBERS else MEMBERS
-    mission = MissionRequirements(id=task["id"], crew=members, allow_modes={ExecutionMode.LOCAL},
-                                  minimum_memory_mib=task["minimum_memory_mib"])
-    ranked, _ = scheduler.candidates(mission, profiles.values())
-    admitted = {r.plan.inference_profile_id: r.plan for r in ranked if r.eligible}
-    if not admitted:
-        raise ValueError("scripted comparison requires a feasible deterministic baseline")
-    initial = {member: dict(judgments[member]) for member in members}
-    feasible = [member for member in members if judgments[member]["verdict"] in admitted]
+def _select_placement(task, seed, initial, arm, protocol, admitted):
+    feasible = [member for member in initial if initial[member]["verdict"] in admitted]
     # A coordinator gives the first planner priority. In the dissent arm both
     # assessments survive and the declared scope owner breaks a disagreement.
     record = None
@@ -162,37 +154,62 @@ def _choice(scheduler, profiles, task, seed, judgments, arm, protocol):
         scopes = {member["crew_id"]: member["scopes"] for member in protocol["crew"]}
         record = _resolution(task, seed, initial, scopes, next(iter(admitted)), admitted)
         speaker = record.authority_holder
-    chosen = judgments[speaker]["verdict"] if speaker else None
-    if not members:
+    chosen = initial[speaker]["verdict"] if speaker else None
+    if not initial:
         chosen = next(iter(admitted))
+    return chosen, speaker, record
+
+
+def _request_digests(task, seed, members, profile, available, max_tokens):
+    return {member: execution_fingerprint(ExecutionRequest(
+        request_id=f"{task['id']}:{seed}:{member}", profile=profile,
+        prompt=canonical_json({"task": task["id"], "scope": task["scope"], "member": member,
+                               "available": available}),
+        seed=seed, max_tokens=max_tokens, timeout_seconds=1,
+    )) for member in members}
+
+
+def _placement_options(scheduler, profiles, task, members):
+    mission = MissionRequirements(id=task["id"], crew=members, allow_modes={ExecutionMode.LOCAL},
+                                  minimum_memory_mib=task["minimum_memory_mib"])
+    ranked, _ = scheduler.candidates(mission, profiles.values())
+    admitted = {r.plan.inference_profile_id: r.plan for r in ranked if r.eligible}
+    if not admitted:
+        raise ValueError("scripted comparison requires a feasible deterministic baseline")
+    excluded = {r.plan.inference_profile_id: r.reasons for r in ranked
+                if r.plan.mode is ExecutionMode.LOCAL and not r.eligible}
+    return admitted, excluded
+
+
+def _choice(scheduler, profiles, task, seed, judgments, arm, protocol):
+    members = () if arm == "deterministic" else (arm,) if arm in MEMBERS else MEMBERS
+    admitted, ineligible = _placement_options(scheduler, profiles, task, members)
+    initial = {member: dict(judgments[member]) for member in members}
+    chosen, speaker, record = _select_placement(task, seed, initial, arm, protocol, admitted)
     plan = admitted.get(chosen)
     state = "submitted"
     if plan is None:
         state = "abstained" if any(j["verdict"] == "abstain" for j in initial.values()) else "failed"
-    requests = {member: execution_fingerprint(ExecutionRequest(
-        request_id=f"{task['id']}:{seed}:{member}", profile=profiles["cpu"],
-        prompt=canonical_json({"task": task["id"], "scope": task["scope"], "member": member,
-                               "available": list(admitted)}),
-        seed=seed, max_tokens=protocol["max_tokens_per_call"], timeout_seconds=1,
-    )) for member in members}
+    requests = _request_digests(task, seed, members, profiles["cpu"], list(admitted), protocol["max_tokens_per_call"])
     return {"task": task["id"], "seed": seed, "arm": arm, "members": list(members), "initial": initial,
             "request_digests": requests, "decision": record.model_dump(mode="json") if record else None,
             "scripted_calls": len(members), "state": state, "choice": chosen,
             "plan": plan.model_dump(mode="json") if plan else None,
             "confidence": judgments[speaker]["confidence"] if speaker else None,
             "resolution": speaker,
-            "ineligible": {r.plan.inference_profile_id: r.reasons for r in ranked
-                           if r.plan.mode is ExecutionMode.LOCAL and not r.eligible}}
+            "ineligible": ineligible}
 
 
-def crew_decisions(protocol: dict) -> list[dict]:
-    """Generate choices from visible facts only. No answer key or score enters this function."""
+def _validate_protocol(protocol):
     if (tuple(protocol["arms"]) != ARMS or protocol["max_calls"] != len(MEMBERS)
             or protocol["baseline"] != "deterministic"):
         raise ValueError("invalid comparison arms or budget")
     cost = protocol.get("coordination_cost_per_extra_call")
     if type(cost) not in (float, int) or not math.isfinite(cost) or cost < 0:
         raise ValueError("a finite nonnegative coordination cost must be declared before scoring")
+
+
+def _validate_assignment_keys(protocol):
     seeds = protocol["seeds"]
     if not seeds or any(type(seed) is not int for seed in seeds) or len(set(seeds)) != len(seeds):
         raise ValueError("replicate seeds must be unique integers")
@@ -200,6 +217,12 @@ def crew_decisions(protocol: dict) -> list[dict]:
     if (not task_ids or any(not isinstance(key, str) or not key.strip() for key in task_ids)
             or len(set(task_ids)) != len(task_ids)):
         raise ValueError("task IDs must be unique and nonempty")
+
+
+def crew_decisions(protocol: dict) -> list[dict]:
+    """Generate choices from visible facts only. No answer key or score enters this function."""
+    _validate_protocol(protocol)
+    _validate_assignment_keys(protocol)
     scheduler, profiles = _scheduler()
     return [_choice(scheduler, profiles, task, seed, judgments, arm, protocol)
             for task in protocol["tasks"]
@@ -278,8 +301,7 @@ def _arm_summary(assigned, outcomes):
             "latency_ms": None, "tokens": None}
 
 
-def score_crew(protocol: dict, choices: list[dict], labels: dict) -> tuple[dict, list[dict]]:
-    """Apply one external evaluator to the complete paired assignment universe."""
+def _check_assignments(protocol, choices, labels):
     if (canonical_json(choices) != canonical_json(crew_decisions(protocol))
             or not isinstance(labels, dict) or set(labels) != {task["id"] for task in protocol["tasks"]}):
         raise ValueError("assignment list or answer key does not match frozen protocol")
@@ -287,6 +309,11 @@ def score_crew(protocol: dict, choices: list[dict], labels: dict) -> tuple[dict,
         answer = labels[row["task"]]
         if answer is not None and (answer not in ("cpu", "gpu") or answer in row["ineligible"]):
             raise ValueError("each answer must be a feasible placement or explicitly unknown")
+
+
+def score_crew(protocol: dict, choices: list[dict], labels: dict) -> tuple[dict, list[dict]]:
+    """Apply one external evaluator to the complete paired assignment universe."""
+    _check_assignments(protocol, choices, labels)
     outcomes = [_evaluate(row, labels, protocol) for row in choices]
     summaries = {arm: _arm_summary([row for row in choices if row["arm"] == arm],
                                    [row for row in outcomes if row["arm"] == arm]) for arm in ARMS}

@@ -26,7 +26,7 @@ from long_haul.registry import load_crew
 
 
 def test_frozen_crew_comparison_keeps_all_attempts_and_no_labels_in_choices():
-    protocol, labels = crew_protocol()
+    protocol, _ = crew_protocol()
     for item in protocol["crew"]:
         registered = load_crew(Path(__file__).parents[1] / "crew" / f"{item['crew_id']}.yaml")
         assert registered.model_dump(include=set(item)) == item
@@ -52,6 +52,11 @@ def test_frozen_crew_comparison_keeps_all_attempts_and_no_labels_in_choices():
                 solo = next(item for item in choices if item["arm"] == member and item["task"] == row["task"]
                             and item["seed"] == row["seed"])
                 assert solo["request_digests"][member] == row["request_digests"][member]
+
+
+def test_scoring_retains_every_assignment_and_rejects_changed_coverage():
+    protocol, labels = crew_protocol()
+    choices = crew_decisions(protocol)
     report, outcomes = score_crew(protocol, choices, labels)
     assert len(outcomes) == len(choices)
     assert {row["packet"]["schema_version"] for row in outcomes} == {2}
@@ -119,7 +124,7 @@ def test_choice_objects_cannot_rewrite_the_protocol_or_change_numeric_types(tmp_
         score_transfer(study, store, predictions)
 
 
-def test_changed_outcomes_never_feed_the_planner(tmp_path):
+def test_every_policy_gets_the_same_frozen_inputs_and_budget(tmp_path):
     store = BenchmarkStore(tmp_path / "observations.jsonl")
     study = demo_transfer(store)
     choices = plan_transfer(study, store)
@@ -131,6 +136,12 @@ def test_changed_outcomes_never_feed_the_planner(tmp_path):
             assert len({row["view_digest"] for row in rows}) == 1
             assert all(row["calibration_budget"] == group.calibration_budget for row in rows)
             assert not any(pair.evaluation_id in json.dumps(rows) for pair in group.pairs)
+
+
+def test_changed_outcomes_never_feed_the_planner(tmp_path):
+    store = BenchmarkStore(tmp_path / "observations.jsonl")
+    study = demo_transfer(store)
+    choices = plan_transfer(study, store)
     report, outcomes = score_transfer(study, store, choices)
     assert report["provenance"] == "simulated"
     assert report["eligible_for_dispatch"] is False

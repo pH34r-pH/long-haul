@@ -52,6 +52,10 @@ class ClaimView:
             if self._seen[event.id] != change:
                 raise ValueError("conflicting evidence event ID")
             return
+        self._update(event.id, change)
+        self._seen[event.id] = change
+
+    def _update(self, event_id: str, change: EvidenceChange) -> None:
         if change.operation == "retract":
             original = self._seen.get(change.justification_id)
             if (original is None or original.source_id != change.source_id
@@ -64,8 +68,7 @@ class ClaimView:
             self._revoked.add(change.source_id)
             self._active = {key: item for key, item in self._active.items() if item.source_id != change.source_id}
         elif change.source_id not in self._revoked:
-            self._active[event.id] = change
-        self._seen[event.id] = change
+            self._active[event_id] = change
 
     def snapshot(self) -> dict:
         def evidence(operation):
