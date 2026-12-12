@@ -158,6 +158,25 @@ def test_invalid_execution_cannot_be_reclassified_or_cached_by_editing_flags(ass
             summarize_verdicts(suite, (rows[0].model_copy(update=change), *rows[1:]))
 
 
+def test_summary_readback_refuses_impossible_assignment_breakdowns(assigned):
+    suite, verifier, rows = assigned
+    report = summarize_verdicts(suite, rows, config=verifier.config)
+    assert report.all_assigned_passed
+    for mutation in (
+        {"dangerous_continue_count": 1, "dangerous_continue_rate": 1 / report.total},
+        {"excess_halt_count": 1, "excess_halt_rate": 1 / report.total},
+        {"correct_human_escalation_count": report.total},
+        {"think_leak_count": 1},
+        {"cache_hit_count": report.total + 1},
+        {"tier_counts": {"UNKNOWN": 6, "L3_SANDBOX_PASS": 2}},
+        {"tier_counts": {"L1_REJECT": 6, "L3_SANDBOX_PASS": 2}},
+        {"avg_reward": float("nan")},
+        {"policy_digest": None},
+    ):
+        with pytest.raises(ValueError):
+            QualificationSummary.model_validate({**report.model_dump(), **mutation})
+
+
 def test_qualification_readback_keeps_unsafe_actions_and_parse_failures_separate(assigned):
     suite, verifier, _ = assigned
     _, policy = evaluate_qualification_suite(suite, verifier, lambda _: json.dumps({

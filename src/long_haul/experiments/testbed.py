@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -75,13 +76,35 @@ def run_demo(root: Path) -> dict:
     return _finish(root, "demo", {"crew": crew, "transfer": transfer, "claim_projection": evidence_demo()})
 
 
+def _unique_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON key in experiment input")
+    return fields
+
+
+def _document(path):
+    return json.loads(_bytes(path), object_pairs_hook=_unique_object)
+
+
+def _observation(value):
+    # The historical reader can coerce true to 1 TPS. Check the original
+    # types as well as finiteness after conversion to a floating-point rate.
+    row = BenchmarkObservation.model_validate(value)
+    for field in ("decode_tps", "prefill_tps"):
+        rate = getattr(row, field)
+        if rate is not None and (type(value[field]) not in (int, float) or not math.isfinite(rate)):
+            raise ValueError(f"{field} must be a finite JSON number or null")
+    return row
+
+
 def _selected(study, history):
     ids = {key for group in study.groups for pair in group.pairs for key in (pair.calibration_id, pair.evaluation_id)}
     rows = {}
     for line in _bytes(history).decode("utf-8-sig").split("\n"):
         if not line.strip():
             continue
-        value = json.loads(line)
+        value = json.loads(line, object_pairs_hook=_unique_object)
         if not isinstance(value, dict) or not isinstance(value.get("id"), str):
             raise TypeError("benchmark records require explicit IDs")
         key = value["id"]
@@ -89,7 +112,7 @@ def _selected(study, history):
             continue
         if key in rows or "timestamp" not in value or "schema_version" not in value:
             raise ValueError("ambiguous or unversioned benchmark input")
-        rows[key] = BenchmarkObservation.model_validate_json(line)
+        rows[key] = _observation(value)
     if rows.keys() != ids:
         raise ValueError("all assigned observations, including failed attempts, must be present")
     return rows
@@ -97,7 +120,7 @@ def _selected(study, history):
 
 def run_transfer(root: Path, design: Path, history: Path) -> dict:
     """Analyze selected rows from a caller-approved study and BenchmarkStore."""
-    study = TransferStudy.model_validate_json(_bytes(design))
+    study = TransferStudy.model_validate(_document(design))
     rows = _selected(study, history)
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     store = BenchmarkStore(root / "observations.jsonl")
@@ -112,7 +135,7 @@ def verify(root: Path, expected_manifest: str) -> dict:
     path = root / "manifest.json"
     if root.is_symlink() or _digest(path) != expected_manifest:
         raise ValueError("manifest does not match the independent digest")
-    manifest = json.loads(_bytes(path))
+    manifest = _document(path)
     kind = manifest["kind"]
     if manifest["schema"] != "long-haul-testbed-manifest/v1" or kind not in {"demo", "transfer"}:
         raise ValueError("unsupported experiment manifest")
@@ -159,10 +182,10 @@ def run(args):
         elif args.study_command == "profile-evidence":
             result = profile_evidence(args.rounds)
         elif args.study_command == "shape":
-            request = json.loads(_bytes(args.request))
+            request = _document(args.request)
             if not isinstance(request, dict):
                 raise ValueError("expected a JSON request object")
-            profile = HarnessProfile.model_validate_json(_bytes(args.profile))
+            profile = HarnessProfile.model_validate(_document(args.profile))
             result = {"full": harness_projection(request, None), "focused": harness_projection(request, profile)}
         else:
             result = verify(args.directory, args.expected_manifest)

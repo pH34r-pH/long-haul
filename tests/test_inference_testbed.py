@@ -12,6 +12,7 @@ from long_haul.experiments.crew_study import (
     MEMBERS,
     crew_decisions,
     crew_protocol,
+    harness_projection,
     score_crew,
 )
 from long_haul.experiments.testbed import run_demo, run_transfer, verify
@@ -231,6 +232,30 @@ def test_import_replays_only_selected_records_and_rejects_missing_or_duplicate_i
         run_transfer(tmp_path / "missing", design, history)
 
 
+def test_transfer_import_rejects_coercion_and_ambiguous_keys_before_scoring(tmp_path):
+    history = tmp_path / "history.jsonl"
+    study = demo_transfer(BenchmarkStore(history))
+    design = tmp_path / "study.json"
+    design.write_text(study.model_dump_json(), encoding="utf-8")
+    raw = history.read_text(encoding="utf-8")
+    output = tmp_path / "result"
+    for key, bad in (("decode_tps", "true"), ("prefill_tps", '"5"'), ("decode_tps", "1e999"),
+                     ("decode_tps", '25,"decode_tps":1')):
+        field = f'"{key}":'
+        sample = "25.0" if key == "decode_tps" else "44.0"
+        altered = raw.replace(field + sample, field + bad, 1)
+        assert altered != raw
+        history.write_text(altered, encoding="utf-8")
+        with pytest.raises(ValueError, match="duplicate|finite"):
+            run_transfer(output, design, history)
+        assert not output.exists()
+    history.write_text(raw, encoding="utf-8")
+    design.write_text('{"provenance":"measured",' + study.model_dump_json()[1:], encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate"):
+        run_transfer(output, design, history)
+    assert not output.exists()
+
+
 def test_transfer_rejects_overlap_incomplete_design_and_rehashed_report(tmp_path):
     store = BenchmarkStore(tmp_path / "history.jsonl")
     study = demo_transfer(store)
@@ -258,6 +283,17 @@ def test_transfer_rejects_overlap_incomplete_design_and_rehashed_report(tmp_path
     design.write_bytes(canonical_json(altered).encode())
     with pytest.raises(ValueError, match="same candidate arms"):
         run_transfer(tmp_path / "omitted", design, store.path)
+
+
+def test_harness_preserves_completion_cap_and_rejects_invalid_caps():
+    request = {"max_completion_tokens": 1024, "tools": None}
+    result = harness_projection(request, None)
+    assert result["max_completion_tokens"] == 1024 and result["tools"] == []
+    for key in ("max_completion_tokens", "max_tokens"):
+        for value in (True, -1, "private text", {"nested": "private text"}):
+            with pytest.raises(ValueError, match=key) as exc:
+                harness_projection({key: value}, None)
+            assert "private text" not in str(exc.value)
 
 
 def test_harness_command_preserves_output_constraints_without_logging_prompts(tmp_path, monkeypatch, capsys):

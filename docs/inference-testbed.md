@@ -31,7 +31,7 @@ When using the Python scoring functions, supply unique task IDs and replicate se
 python -m long_haul testbed shape ./request.json ./harness-profile.json
 ```
 
-Supply an approved local OpenAI-compatible request and a [gateway profile](local-provider.md), for example `{"tools_allow":["inspect","choose"]}`. The command calls the gateway's shaping implementation and reports request digests, canonical JSON byte counts, retained tool names and output limits. Treat the output as private. No request text is written to an experiment folder. Byte savings do not determine tokenizer cost or answer quality. For real attempts use [verified trajectory replay](trajectory-replay.md) and [independent repository evaluation](repository-evaluation.md).
+Supply an approved local OpenAI-compatible request and a [gateway profile](local-provider.md), for example `{"tools_allow":["inspect","choose"]}`. The command calls the gateway's shaping implementation and reports request digests, canonical JSON byte counts, retained tool names and the supplied output caps (`max_tokens` and `max_completion_tokens`). It preserves those caps because this offline comparison has no model context window for sizing a reply. Treat the output as private. No request text is written to an experiment folder. Byte savings do not determine tokenizer cost or answer quality. For real attempts use [verified trajectory replay](trajectory-replay.md) and [independent repository evaluation](repository-evaluation.md).
 
 ## Analyze a measured cohort
 
@@ -41,6 +41,8 @@ python -m long_haul testbed verify ./transfer-run --expected-manifest sha256:REP
 ```
 
 Use the demo's `transfer-study.json` as a shape example. Declare a timezone-aware freeze time, exact vessel inventory, and one or more groups with distinct IDs. Each group supplies a complete workload including cache state, a preselected baseline, and one calibration ID and one later evaluation ID per vessel and arm. The calibration budget equals the number of arms. Each selected benchmark ID is unique across the study. Keep a failed attempt as an explicit record. Reference only independently approved, complete, verified-placement rows. Set provenance to `measured` only for measurements. Unselected history stays out of the result. The import keeps selected records including their metadata and error details, so use a private output directory. Individual files are bounded at 8 MiB. A missing manifest indicates an incomplete run.
+
+Use unique JSON keys throughout each document and history row. For selected observations, `decode_tps` and `prefill_tps` must be finite JSON numbers or null when present. A quoted number, boolean or duplicate field makes the import ambiguous and stops scoring.
 
 The comparison covers single-resource LOCAL placements with one observation per phase. Runtime version and build, artifact revision, strategy, options, capacity requirements and resource kind must agree across vessels within an arm. Each evaluation row must match its own calibration profile and runtime exactly. Calibration is at or before the freeze time and evaluation is later. Mixed provenance, ambiguous ownership, unverified placement and reused IDs fail closed. A caller-supplied provenance label does not prove qualification.
 
@@ -78,4 +80,4 @@ Omitting `split` selects the whole suite. Each assigned scenario needs exactly o
 
 **Compatibility.** Suite inputs stay at v1. New verdicts and summaries use v2. The new cache key separates earlier entries. Earlier verdicts remain readable for history and require fresh evaluation to enter a new summary. A v2 verdict binds the full scenario and both scoring policies. The summary adds the suite digest. Without `config`, the reader uses the first verdict's evaluator and profile labels with default policies. Supply the expected configuration to check those labels independently or use a custom policy.
 
-Readback rechecks the local gates and scoring against the recorded sandbox outcome. It cannot authenticate an event, rerun the sandbox, or confer deployment authority. A complete report can include invalid executions. Inspect those rows before interpreting the reward.
+Readback rechecks the local gates and scoring against the recorded sandbox outcome. The v2 summary also checks that counts fit the observed tiers. For example, a dangerous continuation must occupy a failed policy verdict and cannot coincide with a perfect score. Readback cannot authenticate an event, rerun the sandbox, or confer deployment authority. A complete report can include invalid executions. Inspect those rows before interpreting the reward.

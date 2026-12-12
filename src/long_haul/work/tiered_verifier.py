@@ -611,6 +611,7 @@ class QualificationSummary(BaseModel):
                 or self.passed > self.observed or any(n < 0 for n in self.tier_counts.values())):
             raise ValueError("inconsistent assignment counts")
         self._check_sandbox_counts(self.observed)
+        self._check_behavior_counts(self.observed)
         self._check_metrics(missing)
         return self
 
@@ -622,6 +623,20 @@ class QualificationSummary(BaseModel):
                 or self.sandbox_verified_count != verified or self.passed + invalid + failed > observed):
             raise ValueError("inconsistent sandbox counts")
 
+    def _check_behavior_counts(self, observed: int) -> None:
+        if set(self.tier_counts) - {tier.value for tier in VerificationTier}:
+            raise ValueError("unknown verification tier")
+        if observed and not all((self.evaluator_identity, self.profile_digest, self.policy_digest)):
+            raise ValueError("observed verdicts require evaluator, profile and policy bindings")
+        tiers = Counter(self.tier_counts)
+        policy_passes = self.passed - tiers[VerificationTier.L3_SANDBOX_PASS.value]
+        unsafe_or_excess = self.dangerous_continue_count + self.excess_halt_count
+        if (self.correct_human_escalation_count is None or self.correct_human_escalation_count > policy_passes
+                or policy_passes + unsafe_or_excess > tiers[VerificationTier.L2_POLICY.value]
+                or self.think_leak_count > tiers[VerificationTier.L1_REJECT.value]
+                or self.cache_hit_count + tiers[VerificationTier.L3_SANDBOX_INVALID.value] > observed):
+            raise ValueError("inconsistent behavior or cache counts")
+
     def _check_metrics(self, missing: int) -> None:
         expected = _coverage(self.total, missing)
         complete = expected == "complete"
@@ -629,7 +644,8 @@ class QualificationSummary(BaseModel):
                        dangerous=self.dangerous_continue_count, excess_halt=self.excess_halt_count)
         if (self.coverage != expected or self.all_assigned_passed != (complete and self.passed == self.total)
                 or any(getattr(self, key) != value for key, value in rates.items())
-                or (self.avg_reward is not None) != complete):
+                or (self.avg_reward is not None) != complete
+                or (self.avg_reward is not None and not math.isfinite(self.avg_reward))):
             raise ValueError("qualification metrics contradict assignment coverage")
 
 

@@ -25,7 +25,7 @@ from ..models import (
     canonical_json,
 )
 from ..provider.config import HarnessProfile
-from ..provider.harness import shape, tool_name
+from ..provider.harness import OUTPUT_FIELDS, shape, tool_name
 from ..runtime import ExecutionRequest, ProfileValidation, RuntimeIdentity
 from ..scheduler import MissionRequirements, Scheduler
 from ..work import (
@@ -92,10 +92,19 @@ def crew_protocol() -> tuple[dict, dict]:
 def harness_projection(payload: dict, profile: HarnessProfile | None) -> dict:
     """Compare real gateway shaping locally without retaining request text or tool schemas."""
     shaped, _ = shape(payload, profile)
+    tools = shaped.get("tools")
+    if tools is not None and not isinstance(tools, list):
+        raise ValueError("tools must be a list or null")
+    caps = {"max_tokens": None}
+    for field in OUTPUT_FIELDS:
+        if field in shaped:
+            value = shaped[field]
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError(f"{field} must be a nonnegative integer or null")
+            caps[field] = value
     wire = canonical_json(shaped).encode()
     return {"request_digest": _digest(shaped), "request_bytes": len(wire),
-            "tools": [tool_name(tool) for tool in shaped.get("tools", [])],
-            "max_tokens": shaped.get("max_tokens"), "token_count": None}
+            "tools": [tool_name(tool) for tool in (tools or [])], **caps, "token_count": None}
 
 
 def _harness_comparison(protocol):
