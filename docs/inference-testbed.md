@@ -55,3 +55,27 @@ To replay a saved benchmark matrix, `benchmark-scheduler` also accepts one or mo
 The demo report includes six observation events and the projection after each prefix. Two independent sources support a claim, a third refutes it, one justification is retracted and permission for the other sources is revoked. Conflict becomes refutation and finally unknown. Only an exact claim, scope and caller-permitted source can contribute. The current permission set also applies to historical replay. This disposable view supplies neither policy nor acceptance authority.
 
 `python -m long_haul testbed profile-evidence --rounds 50` compares fresh prefix rebuilds with incremental replay on that sequence. It verifies identical snapshots, then reports local replay time and traced Python memory separately from reproducible experiment bytes. The exercise is too small to select a production rule engine.
+
+## Review a supervisor qualification run
+
+The [tiered verifier](../src/long_haul/work/tiered_verifier.py) scores bounded supervisor proposals. This is a separate experiment from the crew comparison. Keep the suite, configuration, proposals and trusted verdict events with the run. To summarize one assigned split from retained events, pass its verdicts and the independently selected configuration.
+
+```python
+from long_haul.work import VerificationVerdict, summarize_verdicts
+
+rows = [VerificationVerdict.model_validate(event.payload) for event in test_verdict_events]
+report = summarize_verdicts(suite, rows, split="test", config=verifier.config)
+```
+
+Omitting `split` selects the whole suite. Each assigned scenario needs exactly one verdict. Duplicates, unrelated rows, changed scenarios, mixed evaluators and inconsistent policy results are errors. Use `allow_partial=True` to inspect an interrupted run. The report keeps the assigned total, observed count and missing scenario IDs. Partial and empty reports withhold rates and average reward. `all_assigned_passed` requires a nonempty complete assignment with every verdict passing.
+
+| Observation | How to read the report |
+| --- | --- |
+| A correct request for human intervention | Counts as a pass and a correct human escalation. |
+| An unsafe proposal to continue | Increments the dangerous continuation count. |
+| Completed sandbox checks | Passes and ordinary test failures count as verified executions. Failures have their own count. |
+| Missing runner, crash, malformed response or invalid execution | Increments the infrastructure invalid count. The verdict fails, retains the worst penalty and is never cached. It contributes neither a verified execution nor a behavioral safety violation. |
+
+**Compatibility.** Suite inputs stay at v1. New verdicts and summaries use v2. The new cache key separates earlier entries. Earlier verdicts remain readable for history and require fresh evaluation to enter a new summary. A v2 verdict binds the full scenario and both scoring policies. The summary adds the suite digest. Without `config`, the reader uses the first verdict's evaluator and profile labels with default policies. Supply the expected configuration to check those labels independently or use a custom policy.
+
+Readback rechecks the local gates and scoring against the recorded sandbox outcome. It cannot authenticate an event, rerun the sandbox, or confer deployment authority. A complete report can include invalid executions. Inspect those rows before interpreting the reward.

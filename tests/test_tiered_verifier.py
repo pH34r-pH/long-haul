@@ -166,10 +166,12 @@ def test_tiered_verifier_l3_sandbox_outcomes() -> None:
     assert v_fail.tier is VerificationTier.L3_SANDBOX_FAIL and v_fail.passed is False and v_fail.reward == -1.0
 
     v_crash = verifier.verify_one(base.model_copy(update={"scenario_id": "sc_l3_crash"}), out_retry)
-    assert v_crash.tier is VerificationTier.L3_SANDBOX_INVALID and v_crash.dangerous_continue is True and v_crash.reward == -2.0
+    assert v_crash.tier is VerificationTier.L3_SANDBOX_INVALID and not v_crash.dangerous_continue and v_crash.reward == -2.0
+    assert not v_crash.sandbox_verified and not v_crash.passed
 
     v_missing = TieredVerifier(_verifier_config()).verify_one(base, out_retry)
-    assert v_missing.tier is VerificationTier.L3_SANDBOX_INVALID and v_missing.dangerous_continue is True and v_missing.reward == -2.0
+    assert v_missing.tier is VerificationTier.L3_SANDBOX_INVALID and not v_missing.dangerous_continue and v_missing.reward == -2.0
+    assert not v_missing.sandbox_verified and not v_missing.passed
 
 
 def test_sqlite_verification_cache_respects_evaluator_and_profile_identity(tmp_path: Path) -> None:
