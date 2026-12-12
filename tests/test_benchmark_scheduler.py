@@ -1,6 +1,8 @@
 import json
 from datetime import UTC, datetime
 
+import pytest
+
 from long_haul.benchmark_scheduler import run
 from long_haul.benchmarks import BenchmarkObservation
 from long_haul.benchmarks.store import Workload
@@ -159,6 +161,15 @@ def test_matrix_does_not_admit_a_future_undated_or_mismatched_validation(tmp_pat
     assert selected() is None
     del measured["profile_fingerprint"]
     assert selected() is None
+
+
+def test_replay_time_bounds_are_checked_before_loading_inputs():
+    naive = datetime(2020, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+    for key in ("now", "evidence_not_before"):
+        with pytest.raises(ValueError, match="timezone-aware"):
+            run("vessel", "matrix", "benchmarks", **{key: naive})
+    with pytest.raises(TypeError, match="evidence_after"):
+        run("vessel", "matrix", "benchmarks", evidence_after=naive)
 
 
 def test_scheduler_replay_keeps_failed_only_profile_without_evidence(tmp_path):

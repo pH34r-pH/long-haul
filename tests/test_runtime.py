@@ -84,6 +84,17 @@ def test_unrecognized_fields_are_not_silently_removed_before_binding():
         ProfileValidation.model_validate({**validation("SUPPORTED").model_dump(), "profile_digest": "x"})
 
 
+def test_new_validation_checks_capture_time_and_observation_details():
+    runtime = RuntimeIdentity(runtime_id="fake", build_id="a")
+    kwargs = {"runtime": runtime, "state": "SUPPORTED", "rationale": "fixture"}
+    with pytest.raises(TypeError, match="rationale"):
+        ProfileValidation.for_profile(profile(), runtime=runtime, state="SUPPORTED")
+    with pytest.raises(ValueError, match="timezone-aware"):
+        ProfileValidation.for_profile(profile(), **kwargs, timestamp=datetime.now(UTC).replace(tzinfo=None))
+    with pytest.raises(ValueError, match="provenance_label"):
+        ProfileValidation.for_profile(profile(), **kwargs, provenance_label="simulated")
+
+
 def test_cli_adapter_refuses_an_old_binding_before_starting_a_process(monkeypatch):
     from long_haul.adapters import llama_cpp
     from long_haul.runtime import ExecutionRequest

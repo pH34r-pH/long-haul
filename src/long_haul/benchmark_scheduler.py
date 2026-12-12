@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from .benchmarks import BenchmarkObservation
 from .benchmarks.store import Workload
@@ -191,6 +191,20 @@ def _selection(candidate: CandidateResult | None) -> dict[str, object] | None:
     }
 
 
+class _ReplayBounds(TypedDict, total=False):
+    now: datetime | None
+    evidence_not_before: datetime | None
+
+
+def _replay_window(
+    *, now: datetime | None = None, evidence_not_before: datetime | None = None,
+) -> tuple[datetime | None, datetime | None]:
+    for instant in (now, evidence_not_before):
+        if instant is not None and (not isinstance(instant, datetime) or instant.utcoffset() is None):
+            raise ValueError("replay time bounds must be timezone-aware")
+    return now, evidence_not_before
+
+
 def run(
     vessel_path: str,
     matrix_report_path: str,
@@ -199,9 +213,10 @@ def run(
     workload: str | None = None,
     current_runtimes: tuple[RuntimeIdentity, ...] = (),
     workload_spec: Workload | None = None,
-    evidence_not_before: datetime | None = None,
-    now: datetime | None = None,
+    **bounds: Unpack[_ReplayBounds],
 ) -> dict[str, object]:
+    """Replay with inclusive evidence_not_before and now bounds."""
+    now, evidence_not_before = _replay_window(**bounds)
     vessel = load_vessel(vessel_path)
     matrix = json.loads(Path(matrix_report_path).read_text())
     if matrix.get("schema") != "long-haul-benchmark-matrix/v1":
@@ -209,7 +224,7 @@ def run(
     profiles, validations = _profiles_and_validations(matrix)
     observations = _load_observations(benchmark_path, workload)
     scheduler = _MatrixReplayScheduler([vessel], benchmarks=observations, validations=validations,
-                                       current_runtimes=current_runtimes, now=now or datetime.now(UTC))
+                                       current_runtimes=current_runtimes, now=now if now is not None else datetime.now(UTC))
     mission = MissionRequirements(
         id=f"benchmark-replay:{workload or 'all'}",
         allow_modes={ExecutionMode.LOCAL},

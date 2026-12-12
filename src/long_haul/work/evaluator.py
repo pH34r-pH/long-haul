@@ -177,6 +177,10 @@ def _binding_error(contract, packet, fingerprint, evaluator, attempt_id):
         return "candidate fingerprint changed"
     if packet.evaluator != evaluator or packet.attempt_id != attempt_id:
         return "missing or mismatched evaluator or attempt"
+    return _check_record_error(contract, packet)
+
+
+def _check_record_error(contract: WorkContract, packet: EvidencePacketV2) -> str | None:
     predicates = {p.predicate_id: p for p in contract.success_predicates}
     if {item.predicate_id for item in packet.checks} != predicates.keys():
         return "predicate set changed"

@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict, Unpack
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
@@ -54,6 +54,10 @@ class RuntimeIdentity(BaseModel):
         return legacy if not policy else legacy + "|environment-policy-v1:" + canonical_json(policy)
 
 
+class _MeasurementDetails(TypedDict, total=False):
+    depth: ValidationDepth
+    provenance: Literal["measured", "probe", "simulated"]
+
 
 class ProfileValidation(BaseModel):
     """Use for_profile for new observations. Missing historical dates stay unknown."""
@@ -74,17 +78,17 @@ class ProfileValidation(BaseModel):
 
     @classmethod
     def for_profile(cls, profile: InferenceProfile, *, runtime: RuntimeIdentity,
-                    state: ValidationState | str, rationale: str,
-                    depth: ValidationDepth = ValidationDepth.PREFLIGHT,
-                    provenance: Literal["measured", "probe", "simulated"] = "probe",
-                    timestamp: datetime | None = None) -> ProfileValidation:
+                    state: ValidationState | str, rationale: str, timestamp: datetime | None = None,
+                    **details: Unpack[_MeasurementDetails]) -> ProfileValidation:
         """Capture the complete profile and runtime at the time of validation."""
+        if timestamp is not None and (not isinstance(timestamp, datetime) or timestamp.utcoffset() is None):
+            raise ValueError("validation timestamp must be timezone-aware")
         snapshot = InferenceProfile.model_validate(profile.model_dump()).model_copy(deep=True)
         return cls(runtime=runtime.model_copy(deep=True), profile_id=snapshot.id,
                    profile_fingerprint=snapshot.fingerprint, artifact_key=snapshot.artifact.key,
                    resources=snapshot.participating_resources, strategy=snapshot.strategy,
                    options=snapshot.options, state=state, rationale=rationale,
-                   depth=depth, provenance=provenance, timestamp=datetime.now(UTC) if timestamp is None else timestamp)
+                   timestamp=datetime.now(UTC) if timestamp is None else timestamp, **details)
 
     @model_validator(mode="after")
     def _explicit_binding(self) -> ProfileValidation:

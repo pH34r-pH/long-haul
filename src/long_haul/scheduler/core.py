@@ -8,7 +8,7 @@ import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, TypedDict, Unpack
 
 from ..benchmarks import BenchmarkObservation
 from ..benchmarks.store import Workload, evidence_is_fresh
@@ -97,15 +97,21 @@ class SelectionPolicy:
                 raise ValueError("tie_break_modes must not repeat a mode")
 
 
+class _DecisionTiming(TypedDict, total=False):
+    now: datetime | None
+    clock: Callable[[], datetime] | None
+
+
 class Scheduler:
-    def __init__(self, vessels: Iterable[Vessel], links: Iterable[Link] = (), benchmarks: Iterable[BenchmarkObservation] = (), validations: Iterable[ProfileValidation] = (), current_runtimes: Iterable[RuntimeIdentity] = (), *, now: datetime | None = None,
-                 policy: SelectionPolicy | None = None, clock: Callable[[], datetime] | None = None):
+    def __init__(
+        self, vessels: Iterable[Vessel], links: Iterable[Link] = (), benchmarks: Iterable[BenchmarkObservation] = (),
+        validations: Iterable[ProfileValidation] = (), current_runtimes: Iterable[RuntimeIdentity] = (),
+        *, policy: SelectionPolicy | None = None, **timing: Unpack[_DecisionTiming],
+    ):
+        """Use now for a fixed replay instant or clock for live decisions."""
         self.policy = policy or SelectionPolicy()
         self.vessels = list(vessels); self.links = list(links); self.benchmarks = list(benchmarks)
-        if now is not None and clock is not None:
-            raise ValueError("choose a fixed replay time or a live clock")
-        self._as_of = self._checked_time(now) if now is not None else None
-        self._clock = clock or (lambda: datetime.now(UTC))
+        self._set_clock(**timing)
         self._index_inventory()
         self.validations = list(validations)
         runtime_groups: dict[str, list[RuntimeIdentity]] = {}
@@ -114,9 +120,17 @@ class Scheduler:
         self.current_runtimes = {key: group[0] for key, group in runtime_groups.items()
                                  if all(runtime == group[0] for runtime in group)}
 
+    def _set_clock(self, *, now: datetime | None = None, clock: Callable[[], datetime] | None = None) -> None:
+        if now is not None and clock is not None:
+            raise ValueError("choose a fixed replay time or a live clock")
+        if clock is not None and not callable(clock):
+            raise TypeError("clock must be callable")
+        self._as_of = self._checked_time(now) if now is not None else None
+        self._clock = clock if clock is not None else lambda: datetime.now(UTC)
+
     @staticmethod
     def _checked_time(value: datetime) -> datetime:
-        if value.tzinfo is None or value.utcoffset() is None:
+        if not isinstance(value, datetime) or value.utcoffset() is None:
             raise ValueError("scheduler time must be timezone-aware")
         return value
 
@@ -278,15 +292,22 @@ class Scheduler:
         self._index_inventory()
         return self._evaluate_at(mission, plan, profile, self.now, include_evidence_assessment)
 
+    def _runtime_reasons(self, mission: MissionRequirements, profile: InferenceProfile, now: datetime) -> list[str]:
+        validation = self._validation(profile, now)
+        if validation is None:
+            return ["no runtime feasibility validation"]
+        if validation.state is ValidationState.UNSUPPORTED:
+            return [f"runtime profile unsupported: {validation.rationale}"]
+        if validation.state is ValidationState.UNKNOWN and not mission.allow_unknown_runtime:
+            return [f"runtime profile unknown outside exploration policy: {validation.rationale}"]
+        return []
+
     def _evaluate_at(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile,
                      now: datetime, include_evidence_assessment: bool) -> CandidateResult:
-        reasons: list[str] = []
-        validation = self._validation(profile, now)
-        if validation is None: reasons.append("no runtime feasibility validation")
-        elif validation.state is ValidationState.UNSUPPORTED: reasons.append(f"runtime profile unsupported: {validation.rationale}")
-        elif validation.state is ValidationState.UNKNOWN and not mission.allow_unknown_runtime: reasons.append(f"runtime profile unknown outside exploration policy: {validation.rationale}")
+        reasons = self._runtime_reasons(mission, profile, now)
         reasons.extend(self._placement_reasons(mission, plan, profile, now))
-        evidence = self._evidence(mission, plan, profile, now) if not reasons else None
+        eligible = not reasons
+        evidence = self._evidence(mission, plan, profile, now) if eligible else None
         if evidence is None: reasons.append("no comparable benchmark evidence; uncertainty retained")
         uses_preemptible = any(
             (self.vessels_by_id.get(vessel_id) is not None)
@@ -302,7 +323,7 @@ class Scheduler:
                     item["reason"] = "comparable-unresolved"
         return CandidateResult(
             plan,
-            not reasons or reasons == ["no comparable benchmark evidence; uncertainty retained"],
+            eligible,
             reasons,
             evidence,
             preemption_penalty,

@@ -99,7 +99,19 @@ def test_freshness_uses_one_inclusive_decision_clock_for_every_plan_and_explanat
     assert replay.select(mission, [profile]).evidence is None
     assert store.query_compatible(profile, runtime, mission.workload, boundary, now=boundary) == []
     assert store.query_compatible(profile, runtime, mission.workload, future, now=future) == [observation]
-    assert store.query_compatible(profile, runtime, mission.workload, future, now=datetime(2030, 1, 1)) == []
+    assert store.query_compatible(profile, runtime, mission.workload, future, now=future.replace(tzinfo=None)) == []
+
+
+def test_scheduler_rejects_unknown_or_ambiguous_clock_settings():
+    when = datetime(2020, 1, 1, tzinfo=UTC)
+    with pytest.raises(TypeError, match="clock_source"):
+        Scheduler([], clock_source=lambda: when)
+    with pytest.raises(ValueError, match="fixed replay"):
+        Scheduler([], now=when, clock=lambda: when)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        Scheduler([], now=when.replace(tzinfo=None))
+    with pytest.raises(ValueError, match="timezone-aware"):
+        Scheduler([], clock=lambda: when.replace(tzinfo=None)).candidates(MissionRequirements(id="m"), [])
 
 
 def test_runtime_validations_are_filtered_before_deduplication_and_conflict_detection():
