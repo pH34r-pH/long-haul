@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .adapters.llama_cpp import LlamaCppAdapter, _accelerated, _gpu_layers
 from .benchmarks import BenchmarkObservation, BenchmarkStore, Workload
@@ -20,6 +21,7 @@ from .runtime import (
 
 
 class MatrixProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: str
     strategy: str
     resources: list[str] = Field(min_length=1)
@@ -88,13 +90,8 @@ def _observation(
 
 def _measured_validation(profile: InferenceProfile, result) -> ProfileValidation:
     unverified_placement = _accelerated(profile) or _gpu_layers(profile) > 0
-    return ProfileValidation(
-        runtime=result.runtime,
-        profile_id=profile.id,
-        artifact_key=profile.artifact.key,
-        resources=profile.participating_resources,
-        strategy=profile.strategy,
-        options=profile.options,
+    return ProfileValidation.for_profile(
+        profile, runtime=result.runtime,
         state=ValidationState.UNKNOWN if unverified_placement else ValidationState.SUPPORTED,
         depth=ValidationDepth.EXECUTION,
         rationale=("process completed; accelerator placement requires independent measured evidence" if unverified_placement else
@@ -121,7 +118,7 @@ def _run_profile(
     runnable = validation.state is ValidationState.SUPPORTED or (
         validation.state is ValidationState.UNKNOWN and specification.explore_unknown
     )
-    if not runnable:
+    if not runnable or not validation.matches(profile, as_of=datetime.now(UTC)):
         return record
 
     measured: ProfileValidation | None = None

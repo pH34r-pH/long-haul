@@ -7,6 +7,7 @@ import pytest
 from long_haul.benchmarks import BenchmarkObservation
 from long_haul.benchmarks.store import BenchmarkStore, Workload
 from long_haul.models import (
+    Capacity,
     ExecutionMode,
     InferenceProfile,
     ModelArtifact,
@@ -20,7 +21,8 @@ from long_haul.scheduler import MissionRequirements, Scheduler
 def fixture():
     profile = InferenceProfile(id='p', runtime_id='r', strategy='resident', artifact=ModelArtifact(foundation='m', revision='1', quantization='Q4'), participating_resources=['gpu'], options={'layers': 1})
     runtime = RuntimeIdentity(runtime_id='r', version='1', build_id='b', backends=['cpu'])
-    validation = ProfileValidation(runtime=runtime, profile_id='p', artifact_key=profile.artifact.key, resources=['gpu'], strategy='resident', options=profile.options, state='SUPPORTED', rationale='fixture')
+    # This historical fixture exercises the exact compatibility projection.
+    validation = ProfileValidation(runtime=runtime, profile_id='p', artifact_key=profile.artifact.key, resources=['gpu'], strategy='resident', options=profile.options, state='SUPPORTED', rationale='fixture', timestamp=datetime(2019, 1, 1, tzinfo=UTC))
     workload = Workload(name='w', prompt_tokens=10, output_tokens=20, cold=True)
     mission = MissionRequirements(id='m', workload=workload, evidence_not_before=datetime(2000, 1, 1, tzinfo=UTC))
     observation = BenchmarkObservation(id='b', profile=profile, runtime=runtime, resources=['gpu'], plan_mode=ExecutionMode.LOCAL, workload=workload, provenance='measured', decode_tps=20)
@@ -80,6 +82,7 @@ def test_freshness_uses_one_inclusive_decision_clock_for_every_plan_and_explanat
     boundary = datetime(2020, 1, 1, tzinfo=UTC)
     future = boundary + timedelta(microseconds=1)
     observation.timestamp = future
+    validation.timestamp = boundary
     mission = replace(mission, evidence_not_before=boundary)
     kwargs = {"benchmarks": [observation], "validations": [validation], "current_runtimes": [runtime]}
     store = BenchmarkStore(tmp_path / "history.jsonl")
@@ -97,6 +100,45 @@ def test_freshness_uses_one_inclusive_decision_clock_for_every_plan_and_explanat
     assert store.query_compatible(profile, runtime, mission.workload, boundary, now=boundary) == []
     assert store.query_compatible(profile, runtime, mission.workload, future, now=future) == [observation]
     assert store.query_compatible(profile, runtime, mission.workload, future, now=datetime(2030, 1, 1)) == []
+
+
+def test_runtime_validations_are_filtered_before_deduplication_and_conflict_detection():
+    profile, runtime, validation, mission, _, vessel = fixture()
+    now = datetime(2020, 1, 1, tzinfo=UTC)
+    current = validation.model_copy(update={"timestamp": now})
+    later = validation.model_copy(update={"timestamp": now + timedelta(microseconds=1)})
+    undated = validation.model_copy(update={"timestamp": None})
+    naive = validation.model_copy(update={"timestamp": now.replace(tzinfo=None)})
+
+    def admitted(*records, when=now):
+        scheduler = Scheduler([vessel], current_runtimes=[runtime], validations=records, now=when)
+        return scheduler.evaluate(mission, scheduler.generate([profile])[0], profile).eligible
+
+    assert admitted(current, current)
+    assert not admitted(later, undated, naive)
+    assert admitted(later, current, naive, undated)
+    assert admitted(later, when=later.timestamp)
+    assert not admitted(current, later, when=later.timestamp)
+
+
+@pytest.mark.parametrize("changes", [
+    {"requirements": [Capacity(kind="memory", amount=5, unit="MiB")]},
+    {"synchronous_cross_node": True}, {"synchronous_cross_node": False}, {"schema_version": 2},
+])
+def test_old_validation_cannot_authorize_unbound_profile_fields(changes):
+    profile, runtime, legacy, mission, _, vessel = fixture()
+    altered = profile.model_copy(update=changes)
+
+    def admitted(record, candidate):
+        scheduler = Scheduler([vessel], current_runtimes=[runtime], validations=[record])
+        return scheduler.evaluate(mission, scheduler.generate([candidate])[0], candidate).eligible
+
+    assert admitted(legacy, profile)
+    assert not admitted(legacy, altered)
+    bound = ProfileValidation.for_profile(altered, runtime=runtime, state="SUPPORTED", rationale="fixture")
+    assert admitted(bound, altered)
+    assert not admitted(bound, profile)
+    assert not admitted(bound.model_copy(update={"strategy": "other"}), altered)
 
 
 @pytest.mark.parametrize("crew", [("A", "A"), ("A", " "), tuple(str(n) for n in range(65))])
@@ -231,10 +273,10 @@ def test_invalid_historical_capacity_is_not_rewritten(tmp_path):
 
 
 def test_repeated_memory_requirements_use_maximum_not_sum():
-    from long_haul.models import Capacity
-    profile, runtime, validation, mission, _, vessel = fixture()
+    profile, runtime, _, mission, _, vessel = fixture()
     for requirements in ([90, 10], [10, 90]):
         candidate_profile = profile.model_copy(update={'requirements': [Capacity(kind='memory', amount=amount, unit='MiB') for amount in requirements]})
+        validation = ProfileValidation.for_profile(candidate_profile, runtime=runtime, state="SUPPORTED", rationale="fixture")
         scheduler = Scheduler([vessel], validations=[validation], current_runtimes=[runtime])
         result = scheduler.evaluate(mission, scheduler.generate([candidate_profile])[0], candidate_profile)
         assert result.eligible

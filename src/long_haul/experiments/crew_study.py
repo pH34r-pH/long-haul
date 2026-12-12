@@ -116,9 +116,10 @@ def _scheduler():
     profiles = {key: InferenceProfile(id=key, runtime_id=runtime.runtime_id, strategy="resident",
                 artifact=ModelArtifact(foundation="fixture", revision="1"), participating_resources=[key])
                 for key in ("cpu", "gpu")}
-    validations = [ProfileValidation(runtime=runtime, profile_id=key, artifact_key=profile.artifact.key,
-                   resources=[key], strategy=profile.strategy, state="SUPPORTED", rationale="synthetic",
-                   timestamp=_WHEN, provenance="simulated") for key, profile in profiles.items()]
+    validations = [ProfileValidation.for_profile(
+        profile, runtime=runtime, state="SUPPORTED", rationale="synthetic", timestamp=_WHEN,
+        provenance="simulated",
+    ) for profile in profiles.values()]
     return Scheduler([vessel], validations=validations, current_runtimes=[runtime], now=_WHEN), profiles
 
 

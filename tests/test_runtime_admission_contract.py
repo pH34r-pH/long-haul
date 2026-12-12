@@ -30,7 +30,11 @@ def test_two_member_admission_examples_and_replay_clock(tmp_path):
     assert record["digests"] == {"request": execution_fingerprint(request), "plan": plan_fingerprint(plan),
                                  "runtime": runtime_fingerprint(runtime)}
     mission = MissionRequirements(**record["mission"])
-    when = datetime(2020, 1, 1, tzinfo=UTC)
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    validation = ProfileValidation.for_profile(request.profile, runtime=runtime, state="SUPPORTED",
+                                              rationale="synthetic conformance only", timestamp=when,
+                                              provenance="simulated")
+    assert record["validation"] == validation.model_dump(mode="json")
     scheduler = Scheduler([Vessel.model_validate(record["vessel"])], current_runtimes=[runtime], now=when,
                           validations=[ProfileValidation.model_validate(record["validation"])])
     assert plan in scheduler.generate([request.profile], crew=mission.crew)

@@ -51,6 +51,7 @@
       "capabilities": {}
     },
     "profile_id": "fixture-profile",
+    "profile_fingerprint": "profile-v2:9dcaf0e674f169065530b972b9833fa37669910ff1a8dec74afdda0fde39866a",
     "artifact_key": "artifact-v2:68e54ea05cde724fa675e8243217d6fa2b5b8ce6c954723b14964fe8b1675e0c",
     "resources": [
       "fixture-cpu"
@@ -157,6 +158,12 @@
     },
     {
       "runtime_id": "replacement"
+    },
+    {
+      "schema_version": 2
+    },
+    {
+      "synchronous_cross_node": false
     },
     {
       "id": "substituted"

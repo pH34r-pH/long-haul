@@ -18,7 +18,6 @@ from ..models import (
     InferenceProfile,
     Link,
     Vessel,
-    canonical_json,
     resource_owners,
 )
 from ..runtime import ProfileValidation, RuntimeIdentity, ValidationState
@@ -190,16 +189,11 @@ class Scheduler:
             reasons.append("LOCAL mode requires exactly one vessel")
         return reasons
 
-    def _validation(self, profile: InferenceProfile) -> ProfileValidation | None:
+    def _validation(self, profile: InferenceProfile, now: datetime) -> ProfileValidation | None:
         runtime = self.current_runtimes.get(profile.runtime_id)
         if runtime is None or not (runtime.version or runtime.build_id):
             return None
-        matches = [v for v in self.validations if (
-            v.profile_id == profile.id and v.runtime == runtime
-            and v.artifact_key == profile.artifact.key
-            and v.resources == profile.participating_resources
-            and v.strategy == profile.strategy and canonical_json(v.options) == canonical_json(profile.options)
-        )]
+        matches = [v for v in self.validations if v.runtime == runtime and v.matches(profile, as_of=now)]
         # Contradictory or repeated validations need an explicit reconciliation
         # policy. Collection order cannot silently decide certification.
         unique = {json.dumps(v.model_dump(mode="json"), sort_keys=True, allow_nan=False): v for v in matches}
@@ -287,7 +281,7 @@ class Scheduler:
     def _evaluate_at(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile,
                      now: datetime, include_evidence_assessment: bool) -> CandidateResult:
         reasons: list[str] = []
-        validation = self._validation(profile)
+        validation = self._validation(profile, now)
         if validation is None: reasons.append("no runtime feasibility validation")
         elif validation.state is ValidationState.UNSUPPORTED: reasons.append(f"runtime profile unsupported: {validation.rationale}")
         elif validation.state is ValidationState.UNKNOWN and not mission.allow_unknown_runtime: reasons.append(f"runtime profile unknown outside exploration policy: {validation.rationale}")

@@ -105,14 +105,8 @@ def _append_observations(
 
 
 def _validation(profile, row: LlamaBenchRow, runtime_identity=None, measured_at=None) -> ProfileValidation:
-    return ProfileValidation(
-        runtime=runtime_identity or _runtime(row),
-        **({"timestamp": measured_at} if measured_at is not None else {}),
-        profile_id=profile.id,
-        artifact_key=profile.artifact.key,
-        resources=profile.participating_resources,
-        strategy=profile.strategy,
-        options=profile.options,
+    return ProfileValidation.for_profile(
+        profile, runtime=runtime_identity or _runtime(row), timestamp=measured_at,
         state=ValidationState.SUPPORTED,
         depth=ValidationDepth.BENCHMARK,
         rationale="native llama-bench completed for the declared execution profile",

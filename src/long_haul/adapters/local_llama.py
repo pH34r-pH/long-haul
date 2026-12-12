@@ -219,9 +219,10 @@ def local_completion(*, binary: Path, model: Path, strategy: str, devices: str |
             options={"transport": "llama-server", "server_port": port, "context_size": CONTEXT, "argv": args[1:],
                      **({"placement_environment": placement_env} if placement_env else {})},
         )
-        binding = ProfileValidation(runtime=identity, profile_id=profile.id, artifact_key=profile.artifact.key,
-                                    resources=profile.participating_resources, strategy=strategy, options=profile.options,
-                                    state=ValidationState.UNKNOWN, rationale="explicit local execution with unverified placement")
+        binding = ProfileValidation.for_profile(
+            profile, runtime=identity, state=ValidationState.UNKNOWN,
+            rationale="explicit local execution with unverified placement",
+        )
         adapter = LlamaServerAdapter(port, binding, max_json_bytes=4 * 1024 * 1024)
         (out / "runtime.json").write_text(json.dumps({"binding": binding.model_dump(mode="json"), "shards": shards},
                                                      indent=2) + "\n", encoding="utf-8")

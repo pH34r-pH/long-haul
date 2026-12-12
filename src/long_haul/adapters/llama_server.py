@@ -12,8 +12,9 @@ import math
 import time
 from collections.abc import Callable
 from copy import deepcopy
+from datetime import UTC, datetime
 
-from ..models import InferenceProfile, canonical_json
+from ..models import InferenceProfile
 from ..runtime import (
     ExecutionRequest,
     ExecutionResult,
@@ -189,12 +190,7 @@ class LlamaServerAdapter:
 
     def validate(self, profile: InferenceProfile) -> ProfileValidation:
         b = self.binding
-        matches = (profile.runtime_id == self.runtime_id and profile.id == b.profile_id
-                   and profile.artifact.key == b.artifact_key
-                   and profile.participating_resources == b.resources
-                   and profile.strategy == b.strategy
-                   and canonical_json(profile.options) == canonical_json(b.options))
-        if matches:
+        if profile.runtime_id == self.runtime_id and b.matches(profile, as_of=datetime.now(UTC)):
             return b.model_copy(deep=True)
         return b.model_copy(update={'state': ValidationState.UNSUPPORTED,
                                     'rationale': 'request differs from owned server profile'})

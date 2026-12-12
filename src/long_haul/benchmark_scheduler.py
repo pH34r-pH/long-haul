@@ -52,6 +52,9 @@ def _profiles_and_validations(
 
 
 def _contract_runtime(record: dict[str, Any]) -> RuntimeIdentity:
+    if set(record) - {"runtime_id", "version", "build_id", "backends", "source_commit",
+                      "binary_sha256", "cuda_architectures", "identity_depth"}:
+        raise ValueError("unsupported fields in historical runtime identity")
     return RuntimeIdentity(
         runtime_id=record["runtime_id"],
         version=record.get("version"),
@@ -66,6 +69,8 @@ def _contract_runtime(record: dict[str, Any]) -> RuntimeIdentity:
 
 
 def _contract_profile(record: dict[str, Any], artifact: ModelArtifact) -> InferenceProfile:
+    if set(record) - {"id", "runtime_id", "strategy", "resources", "options", "schema_version", "validation"}:
+        raise ValueError("unsupported fields in historical runtime profile")
     return InferenceProfile(
         id=record["id"],
         runtime_id=record["runtime_id"],
@@ -83,6 +88,10 @@ def _contract_validation(
     runtime: RuntimeIdentity,
 ) -> ProfileValidation:
     details = record.get("validation", {})
+    # A v1 handoff is historical evidence. Never issue today's verification
+    # timestamp or a new full profile fingerprint on its behalf.
+    if set(details) - {"state", "depth", "measured_runs", "provenance", "timestamp"}:
+        raise ValueError("unsupported fields in historical profile validation")
     return ProfileValidation(
         runtime=runtime,
         profile_id=profile.id,
@@ -94,6 +103,7 @@ def _contract_validation(
         depth=ValidationDepth(details.get("depth", "BENCHMARK")),
         rationale=f"measured runtime-profile contract; {details.get('measured_runs', 0)} runs",
         provenance=details.get("provenance", "measured"),
+        timestamp=details.get("timestamp"),
     )
 
 
@@ -108,11 +118,9 @@ def _validate_contract(contract: dict[str, Any]) -> None:
 
 
 def _contract_artifact(record: dict[str, Any]) -> ModelArtifact:
-    return ModelArtifact(
-        foundation=record["foundation"],
-        revision=record.get("revision"),
-        quantization=record.get("quantization"),
-    )
+    if set(record) - {"foundation", "revision", "quantization"}:
+        raise ValueError("unsupported fields in historical runtime artifact")
+    return ModelArtifact.model_validate(record)
 
 
 def _contract_entries(

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import pytest
 
 from long_haul.llama_bench_import import import_profile
+from long_haul.models import InferenceProfile
 from long_haul.runtime import RuntimeIdentity
 
 
@@ -93,6 +94,8 @@ def test_import_retains_exact_runtime_identity_and_measurement_time(tmp_path):
     assert rows[0]["runtime"] == identity.model_dump(mode="json")
     assert datetime.fromisoformat(rows[0]["timestamp"]) == measured_at
     assert bound["measured_validation"]["runtime"] == identity.model_dump(mode="json")
+    assert bound["measured_validation"]["profile_fingerprint"] == InferenceProfile.model_validate(bound["profile"]).fingerprint
+    assert datetime.fromisoformat(bound["measured_validation"]["timestamp"]) == measured_at
 
 
 def test_native_rows_preserve_unknowns_and_combined_throughput(tmp_path):

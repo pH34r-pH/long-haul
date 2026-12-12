@@ -20,13 +20,9 @@ def _profile(profile_id: str, resource: str) -> InferenceProfile:
 
 
 def _validation(profile: InferenceProfile) -> dict:
-    return ProfileValidation(
-        runtime=RuntimeIdentity(runtime_id="llama.cpp", build_id="fixture"),
-        profile_id=profile.id,
-        artifact_key=profile.artifact.key,
-        resources=profile.participating_resources,
-        strategy=profile.strategy,
-        options=profile.options,
+    return ProfileValidation.for_profile(
+        profile, runtime=RuntimeIdentity(runtime_id="llama.cpp", build_id="fixture"),
+        timestamp=datetime(2019, 1, 1, tzinfo=UTC),
         state=ValidationState.SUPPORTED,
         rationale="measured fixture",
         provenance="measured",
@@ -136,6 +132,33 @@ def test_cli_replay_uses_frozen_workload_runtime_and_decision_time(tmp_path, mon
         main()
         result = json.loads(capsys.readouterr().out)
         assert result["decision_time"] == when and result["selected"]["evidence_id"] == expected
+
+
+def test_matrix_does_not_admit_a_future_undated_or_mismatched_validation(tmp_path):
+    vessel = _write_vessel(tmp_path)
+    gpu = _profile("gpu", "ANC-G0")
+    matrix = _write_matrix(tmp_path, [gpu])
+    observation = _observation(gpu, 11)
+    benchmarks = _write_benchmarks(tmp_path, [observation])
+    raw = json.loads(matrix.read_bytes())
+    measured = raw["profiles"][0]["measured_validation"]
+    as_of = datetime(2019, 1, 1, tzinfo=UTC)
+
+    def selected():
+        matrix.write_text(json.dumps(raw), encoding="utf-8")
+        return run(str(vessel), str(matrix), str(benchmarks),
+                   current_runtimes=(observation.runtime,), now=as_of)["selected"]
+
+    assert selected() is not None
+    measured["timestamp"] = "2019-01-01T00:00:00.000001Z"
+    assert selected() is None
+    del measured["timestamp"]
+    assert selected() is None
+    measured["timestamp"] = as_of.isoformat()
+    raw["profiles"][0]["profile"]["synchronous_cross_node"] = False
+    assert selected() is None
+    del measured["profile_fingerprint"]
+    assert selected() is None
 
 
 def test_scheduler_replay_keeps_failed_only_profile_without_evidence(tmp_path):

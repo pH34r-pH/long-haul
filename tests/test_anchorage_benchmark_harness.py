@@ -164,6 +164,8 @@ def test_manifest_matrix_records_cpu_and_exploratory_gpu(fixture_runtime, tmp_pa
     from long_haul.scheduler import MissionRequirements, Scheduler
 
     profile = InferenceProfile.model_validate(gpu["profile"])
+    assert gpu["preflight"]["profile_fingerprint"] == profile.fingerprint
+    assert gpu["measured_validation"]["profile_fingerprint"] == profile.fingerprint
     validation = ProfileValidation.model_validate(gpu["measured_validation"])
     observation = BenchmarkObservation.model_validate(gpu_observation)
     vessel = Vessel(id="fixture", name="fixture", class_name="station",

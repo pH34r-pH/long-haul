@@ -5,6 +5,7 @@ import os
 import platform
 import ssl
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -90,6 +91,10 @@ class _ReferenceRun:
         )
         self.validation = self.adapter.validate(self.profile)
         self.report.artifact["validation"] = self.validation.model_dump(mode="json")
+        if not self.validation.matches(self.profile, as_of=datetime.now(UTC)):
+            self.report.record(3, LayerState.FAIL_RUNTIME, "validation unavailable for this profile and time")
+            self.checkpoint()
+            return False
         if self.validation.state is ValidationState.SUPPORTED:
             self.report.record(3, LayerState.PASS, self.validation.rationale)
             self.report.record(4, LayerState.PASS, "GGUF artifact present")
@@ -125,8 +130,10 @@ class _ReferenceRun:
             self.report.set_layer(5, _failure_state(result), result.error_detail or "inference failed")
             self.checkpoint()
             return False
-        self.validation.depth = ValidationDepth.EXECUTION
-        self.validation.provenance = "measured"
+        # Preserve when this stronger validation first became available.
+        self.validation = self.validation.model_copy(update={
+            "depth": ValidationDepth.EXECUTION, "provenance": "measured", "timestamp": datetime.now(UTC),
+        })
         self.report.artifact["validation"] = self.validation.model_dump(mode="json")
         self.report.set_layer(5, LayerState.PASS, "normalized inference and model load succeeded")
         self.direct_result = result
@@ -158,7 +165,9 @@ class _ReferenceRun:
             self.report.record(6, LayerState.FAIL_SYSTEM, "benchmark persistence/query returned no observation")
             self.checkpoint()
             return None
-        self.validation.depth = ValidationDepth.BENCHMARK
+        self.validation = self.validation.model_copy(update={
+            "depth": ValidationDepth.BENCHMARK, "timestamp": datetime.now(UTC),
+        })
         self.report.artifact["validation"] = self.validation.model_dump(mode="json")
         self.report.record(6, LayerState.PASS, "measured benchmark persisted and queried")
         return store

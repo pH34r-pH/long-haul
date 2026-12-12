@@ -83,9 +83,8 @@ class _Adapter:
         return RuntimeIdentity(runtime_id="fixture", version="1")
 
     def validate(self, profile):
-        return ProfileValidation(runtime=self.identity(), profile_id=profile.id, artifact_key=profile.artifact.key,
-                                 resources=profile.participating_resources, strategy=profile.strategy,
-                                 state=ValidationState.SUPPORTED, rationale="fixture")
+        return ProfileValidation.for_profile(profile, runtime=self.identity(),
+                                             state=ValidationState.SUPPORTED, rationale="fixture")
 
     def execute(self, request):
         self.calls.append(request)
@@ -316,8 +315,9 @@ def test_selected_plan_is_rechecked_against_current_runtime_and_lease(governed, 
     lease = ResourceLease(id="l", acquired_at=now - timedelta(minutes=3), expires_at=now - timedelta(minutes=1))
     vessel = Vessel(id="v", name="v", class_name="station", lifecycle="ephemeral", lease=lease,
                     resources=[Resource(id="cpu", kind="cpu")])
-    scheduler = Scheduler([vessel], validations=[adapter.validate(request.profile)], current_runtimes=[adapter.identity()],
-                          now=now - timedelta(minutes=2))
+    during_lease = now - timedelta(minutes=2)
+    validation = adapter.validate(request.profile).model_copy(update={"timestamp": during_lease})
+    scheduler = Scheduler([vessel], validations=[validation], current_runtimes=[adapter.identity()], now=during_lease)
     mission = MissionRequirements(id="m", allow_modes={ExecutionMode.LOCAL})
     candidate = scheduler.select(mission, [request.profile])
     with pytest.raises(ValueError, match="scheduler admission"):
