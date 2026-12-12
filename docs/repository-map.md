@@ -1,5 +1,7 @@
 # Long Haul repository map
 
+For a first run, try the [offline architecture tour](architecture-guide.md). It follows one crew decision, a request comparison and a held-out throughput result through the source files below.
+
 This is the implementation-oriented map for the public Long Haul repository. It complements the normative [architecture](architecture.md), the explicit design-only [north star](north-star.md), and the public/private [repository boundary](repository-boundary.md). The wiki under `docs/wiki/` is generated navigation, not a second implementation source.
 
 ## Architecture from the root downward
