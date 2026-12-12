@@ -140,7 +140,10 @@ flowchart LR
   records report the time from the drain decision to the last release (`drain_s`). An external
   policy change can take a cache interval plus the hook timeout to become visible on the request
   path. Housekeeping alone adds up to one polling interval.
-- **Unloading.** A model unloads after `idle_seconds` without requests. Every server runs in a
+- **Unloading.** A model unloads after `idle_seconds` without requests. A replacement waits
+  for the previous process to stop and release its slot, including during a manual unload.
+  If a stop fails and the gateway still holds that slot, new starts receive HTTP 503.
+  Check the previous process and restart the gateway to recover. Every server runs in a
   Windows job owned by the gateway, so stopping or killing the gateway also ends the server.
 
 ## Sizing in T3

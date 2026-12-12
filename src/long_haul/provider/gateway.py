@@ -194,6 +194,10 @@ class Manager:
         decision = self.admission.get(max_age=15)
         if not decision.admitted:
             raise self._deferred(decision.reason)
+        # SlotLock.try_acquire is reentrant. An unconfirmed stop can leave our
+        # own handle locked while the previous process still occupies the GPU.
+        if self._slot.held:
+            raise ProviderUnavailable(503, "previous server has not released the model slot", "slot_busy")
         if not self._slot.try_acquire():
             raise ProviderUnavailable(503, "another Long Haul local model session owns this workstation's model slot",
                                       "slot_busy")
@@ -272,8 +276,12 @@ class Manager:
             self._draining = None
             self._stopping = True
             active, self._active = self._active, None
+        self._finish_stop(active, reason, drain_s=time.monotonic() - since)
+
+    def _finish_stop(self, active: backends.BackendProcess, reason: str, *, drain_s: float = 0) -> None:
+        """Hold off replacement until this server has released the shared model slot."""
         try:
-            self._stop(active, reason, drain_s=time.monotonic() - since)
+            self._stop(active, reason, drain_s=drain_s)
         finally:
             with self._cond:
                 self._stopping = False
@@ -322,10 +330,11 @@ class Manager:
         """Stop the running model now, even mid-request (operator request or shutdown)."""
         with self._cond:
             active, self._active = self._active, None
+            if active is None:
+                return False
             self._draining = None
-        if active is None:
-            return False
-        self._stop(active, reason)
+            self._stopping = True
+        self._finish_stop(active, reason)
         return True
 
     def close(self) -> None:

@@ -10,6 +10,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -701,6 +702,53 @@ def test_gateway_shares_the_workstation_slot_with_native_runs(gateway, tmp_path)
         native.release()
     assert _chat(server.config.port, "alpha")[0] == 200
     assert not native.try_acquire()  # the provider now holds it
+
+
+@pytest.mark.parametrize("stop_fails", [False, True])
+def test_operator_unload_serializes_replacement_with_slot_release(tmp_path, monkeypatch, stop_fails):
+    layout = Layout(tmp_path)
+    slot = SlotLock(tmp_path / "slot.lock")
+    manager = Manager(_gateway_config(8812), layout, telemetry=Telemetry(layout.logs / "requests.jsonl"),
+                      slot=slot, wait_seconds=0)
+    entered, resume = threading.Event(), threading.Event()
+
+    def stop(backend):
+        if backend.model_id == "alpha":
+            entered.set()
+            assert resume.wait(5)
+            if stop_fails:
+                raise OSError("stop unconfirmed")
+
+    monkeypatch.setattr(backends, "stop", stop)
+    monkeypatch.setattr(manager, "_launch", lambda entry: SimpleNamespace(model_id=entry.id, started=time.monotonic()))
+    contender = SlotLock(slot.path)
+    try:
+        manager.acquire("alpha")
+        manager.release()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            unloading = pool.submit(manager.unload, "operator request")
+            try:
+                assert entered.wait(3)
+                assert not manager.unload("duplicate")
+                with pytest.raises(ProviderUnavailable, match="busy"):
+                    manager.acquire("beta")
+            finally:
+                resume.set()
+            if stop_fails:
+                with pytest.raises(OSError, match="unconfirmed"):
+                    unloading.result(timeout=3)
+                with pytest.raises(ProviderUnavailable, match="slot"):
+                    manager.acquire("beta")
+                assert not contender.try_acquire()
+                return
+            assert unloading.result(timeout=3)
+        assert manager.acquire("beta").model_id == "beta"
+        assert not contender.try_acquire()
+        manager.release()
+    finally:
+        manager.close()
+        slot.release()
+        contender.release()
 
 
 def test_gateway_unloads_an_idle_model_and_frees_the_slot(gateway, tmp_path):
