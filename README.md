@@ -11,6 +11,8 @@ Long Haul is a hardware-agnostic runtime and research framework for coordinating
 
 It is built around a simple constraint: **real hardware is not a uniform pool, and reliable multi-agent engineering is not just prompt delegation**.
 
+**[Run the offline architecture tour](docs/architecture-guide.md)** — trace a simulated crew decision, compare request sizes and see why a predicted throughput gain can disappear on a held-out vessel. No model or GPU is required.
+
 ## What Long Haul models
 
 - **Crew members** — persistent operational identities with roles, authority, competence history, and continuity.

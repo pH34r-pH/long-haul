@@ -1,6 +1,7 @@
-**Long Haul**
+# Long Haul
 
 - [Home](Home.md)
+- [Offline architecture tour](https://github.com/pH34r-pH/long-haul/blob/main/docs/architecture-guide.md)
 - [Concepts and invariants](Concepts-and-Invariants.md)
 - [Architecture](Architecture.md)
 - [Scheduling and execution](Scheduling-and-Execution.md)
