@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from long_haul.events.anchors import FileAnchorSink
 from long_haul.events.store import Event, EventStore
 from long_haul.experiments.bottlenecks import (
