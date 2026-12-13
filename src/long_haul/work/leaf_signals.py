@@ -297,6 +297,45 @@ def _signals(events: Iterable[Event]) -> list[Signal]:
     return out
 
 
+def _check_attempt_sequence(
+    candidate: AttemptSummary, attempts: list[AttemptSummary], outcomes: list[LeafOutcome], fingerprints: set[str]
+) -> None:
+    if outcomes:
+        raise ValueError("attempt recorded after the leaf outcome")
+    if any(a.attempt_id == candidate.attempt_id for a in attempts):
+        raise ValueError("duplicate attempt signal")
+    if candidate.verification.pass_ == 2 and not any(a.verification.pass_ == 1 for a in attempts):
+        raise ValueError("repair recorded without a first pass")
+    if fingerprints and fingerprints != {candidate.contract_fingerprint}:
+        raise ValueError("contract fingerprint changed within a run")
+
+
+def _check_outcome_sequence(
+    candidate: LeafOutcome, attempts: list[AttemptSummary], outcomes: list[LeafOutcome], fingerprints: set[str]
+) -> None:
+    if outcomes:
+        raise ValueError("duplicate leaf outcome")
+    if fingerprints and fingerprints != {candidate.contract_fingerprint}:
+        raise ValueError("contract fingerprint changed within a run")
+    if len(attempts) != candidate.usage.attempts:
+        raise ValueError("leaf outcome attempt count differs from recorded attempts")
+    if (candidate.repair is not None) != any(a.verification.pass_ == 2 for a in attempts):
+        raise ValueError("repair outcome disagrees with recorded attempts")
+    if not candidate.escalation.escalated and not attempts:
+        raise ValueError("an accepted leaf requires recorded attempts")
+
+
+def _check_resolution_sequence(
+    candidate: EscalationResolution, outcomes: list[LeafOutcome], resolutions: list[EscalationResolution]
+) -> None:
+    if len(outcomes) != 1 or not outcomes[0].escalation.escalated:
+        raise ValueError("resolution requires one escalated leaf outcome")
+    if resolutions:
+        raise ValueError("duplicate escalation resolution")
+    if outcomes[0].escalation.caller != candidate.caller:
+        raise ValueError("resolution caller differs from the escalation caller")
+
+
 def validate_sequence(history: Sequence[Signal], candidate: Signal) -> None:
     """Identity constraints for one new signal given every earlier one. Raises ``ValueError``."""
     run = [s for s in history if s.run_id == candidate.run_id]
@@ -305,32 +344,11 @@ def validate_sequence(history: Sequence[Signal], candidate: Signal) -> None:
     resolutions = [s for s in run if isinstance(s, EscalationResolution)]
     fingerprints = {s.contract_fingerprint for s in [*attempts, *outcomes]}
     if isinstance(candidate, AttemptSummary):
-        if outcomes:
-            raise ValueError("attempt recorded after the leaf outcome")
-        if any(a.attempt_id == candidate.attempt_id for a in attempts):
-            raise ValueError("duplicate attempt signal")
-        if candidate.verification.pass_ == 2 and not any(a.verification.pass_ == 1 for a in attempts):
-            raise ValueError("repair recorded without a first pass")
-        if fingerprints and fingerprints != {candidate.contract_fingerprint}:
-            raise ValueError("contract fingerprint changed within a run")
+        _check_attempt_sequence(candidate, attempts, outcomes, fingerprints)
     elif isinstance(candidate, LeafOutcome):
-        if outcomes:
-            raise ValueError("duplicate leaf outcome")
-        if fingerprints and fingerprints != {candidate.contract_fingerprint}:
-            raise ValueError("contract fingerprint changed within a run")
-        if len(attempts) != candidate.usage.attempts:
-            raise ValueError("leaf outcome attempt count differs from recorded attempts")
-        if (candidate.repair is not None) != any(a.verification.pass_ == 2 for a in attempts):
-            raise ValueError("repair outcome disagrees with recorded attempts")
-        if not candidate.escalation.escalated and not attempts:
-            raise ValueError("an accepted leaf requires recorded attempts")
+        _check_outcome_sequence(candidate, attempts, outcomes, fingerprints)
     else:
-        if len(outcomes) != 1 or not outcomes[0].escalation.escalated:
-            raise ValueError("resolution requires one escalated leaf outcome")
-        if resolutions:
-            raise ValueError("duplicate escalation resolution")
-        if outcomes[0].escalation.caller != candidate.caller:
-            raise ValueError("resolution caller differs from the escalation caller")
+        _check_resolution_sequence(candidate, outcomes, resolutions)
 
 
 def _event(signal: Signal) -> Event:
@@ -392,43 +410,64 @@ def replay_signals(store: EventStore, *, anchor: ChainCheckpoint | None) -> list
 
 
 # ---------------------------------------------------------------------------------------------------- metrics
-def leaf_metrics(signals: Sequence[Signal]) -> dict[str, Any]:
-    """Deterministic reduction. Rebuilding from the same anchored prefix yields identical canonical bytes."""
-    attempts = [s for s in signals if isinstance(s, AttemptSummary)]
-    outcomes = [s for s in signals if isinstance(s, LeafOutcome)]
-    resolutions = [s for s in signals if isinstance(s, EscalationResolution)]
+def _pass_metrics(attempts: Sequence[AttemptSummary], outcomes: Sequence[LeafOutcome]) -> dict[str, Any]:
     first = [a for a in attempts if a.verification.pass_ == 1]
     repair = [a for a in attempts if a.verification.pass_ == 2]
     repaired_runs = {a.run_id for a in repair}
-    tags = Counter(tag for a in attempts for tag in a.verification.failure_tags)
-    known = [o.counterfactual for o in [*outcomes, *resolutions] if o.counterfactual.frontier_tokens_saved is not None]
-    usd = [c.frontier_usd_saved for c in known if c.frontier_usd_saved is not None]
     return {
-        "metrics_version": 1,
-        "runs": len(outcomes),
         "first_pass": {"attempts": len(first),
                        "public_pass": sum(a.verification.public == "PASS" for a in first),
                        "independent_pass": sum(a.verification.independent == "PASS" for a in first)},
         "repair": {"attempts": len(repair),
                    "public_pass": sum(a.verification.public == "PASS" for a in repair),
                    "rescued": sum(o.final.terminal == "accepted" for o in outcomes if o.run_id in repaired_runs)},
+    }
+
+
+def _outcome_metrics(outcomes: Sequence[LeafOutcome], resolutions: Sequence[EscalationResolution]) -> dict[str, Any]:
+    return {
         "final": {"accepted": sum(o.final.terminal == "accepted" for o in outcomes),
                   "handed_back": sum(o.final.terminal == "handed_back" for o in outcomes),
                   "dispositions": dict(sorted(Counter(o.final.disposition for o in outcomes).items()))},
         "escalation": {"reasons": dict(sorted(Counter(o.escalation.reason for o in outcomes
                                                       if o.escalation.reason).items())),
                        "resolved": dict(sorted(Counter(r.eventual_outcome for r in resolutions).items()))},
+    }
+
+
+def _counterfactual_metrics(outcomes: Sequence[LeafOutcome],
+                            resolutions: Sequence[EscalationResolution]) -> dict[str, Any]:
+    known = [o.counterfactual for o in [*outcomes, *resolutions] if o.counterfactual.frontier_tokens_saved is not None]
+    usd = [c.frontier_usd_saved for c in known if c.frontier_usd_saved is not None]
+    return {
+        "known": len(known),
+        "unknown": len(outcomes) + len(resolutions) - len(known),
+        "frontier_tokens_saved": sum(c.frontier_tokens_saved for c in known) if known else None,  # type: ignore[misc]
+        "frontier_usd_saved": round(sum(usd), 6) if usd else None,
+    }
+
+
+def _usage_metrics(outcomes: Sequence[LeafOutcome]) -> dict[str, Any]:
+    return {"wall_ms": sum(o.usage.wall_ms for o in outcomes),
+            "generation_tokens": (None if any(o.usage.generation_tokens is None for o in outcomes)
+                                  else sum(o.usage.generation_tokens or 0 for o in outcomes))}
+
+
+def leaf_metrics(signals: Sequence[Signal]) -> dict[str, Any]:
+    """Deterministic reduction. Rebuilding from the same anchored prefix yields identical canonical bytes."""
+    attempts = [s for s in signals if isinstance(s, AttemptSummary)]
+    outcomes = [s for s in signals if isinstance(s, LeafOutcome)]
+    resolutions = [s for s in signals if isinstance(s, EscalationResolution)]
+    tags = Counter(tag for a in attempts for tag in a.verification.failure_tags)
+    return {
+        "metrics_version": 1,
+        "runs": len(outcomes),
+        **_pass_metrics(attempts, outcomes),
+        **_outcome_metrics(outcomes, resolutions),
         "failure_tags": dict(sorted(tags.items())),
         "stop_rule": {"triggered": sum(a.verification.triggered for a in attempts)},
-        "counterfactual": {
-            "known": len(known),
-            "unknown": len(outcomes) + len(resolutions) - len(known),
-            "frontier_tokens_saved": sum(c.frontier_tokens_saved for c in known) if known else None,  # type: ignore[misc]
-            "frontier_usd_saved": round(sum(usd), 6) if usd else None,
-        },
-        "usage": {"wall_ms": sum(o.usage.wall_ms for o in outcomes),
-                  "generation_tokens": (None if any(o.usage.generation_tokens is None for o in outcomes)
-                                        else sum(o.usage.generation_tokens or 0 for o in outcomes))},
+        "counterfactual": _counterfactual_metrics(outcomes, resolutions),
+        "usage": _usage_metrics(outcomes),
     }
 
 

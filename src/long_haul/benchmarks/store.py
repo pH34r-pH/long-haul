@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, ValidationInfo, model_serializer, model_validator
@@ -92,6 +92,11 @@ class BenchmarkObservation(BaseModel):
             record.pop("placement_evidence", None)
         return record
 
+class _EvidenceBinding(TypedDict, total=False):
+    now: datetime | None
+    hardware_fingerprint: str | None
+
+
 class BenchmarkStore:
     """Append-only JSONL history.  Records are UTF-8 with LF terminators whatever the platform or locale.
 
@@ -127,9 +132,10 @@ class BenchmarkStore:
                 and (mode is None or x.plan_mode == mode)
                 and (resources is None or resources <= set(x.resources))]
 
-    def query_compatible(self, profile: InferenceProfile, runtime: RuntimeIdentity, workload: Workload, not_before: datetime, mode: ExecutionMode | None = None, *, now: datetime | None = None, hardware_fingerprint: str | None = None) -> list[BenchmarkObservation]:
+    def query_compatible(self, profile: InferenceProfile, runtime: RuntimeIdentity, workload: Workload, not_before: datetime, mode: ExecutionMode | None = None, **binding: Unpack[_EvidenceBinding]) -> list[BenchmarkObservation]:
         """Retrieve bound successful measurements; repetition policy is a consumer gate."""
-        decision_time = now or datetime.now(UTC)
+        decision_time = binding.get("now") or datetime.now(UTC)
+        hardware_fingerprint = binding.get("hardware_fingerprint")
         return [x for x in self.query(mode=mode) if
                 x.hardware_fingerprint == hardware_fingerprint and
                 x.profile.identity == profile.identity and x.runtime == runtime and x.matches_workload(workload)

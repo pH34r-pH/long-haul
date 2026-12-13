@@ -47,16 +47,8 @@ def _scheduler():
     return WindowsTaskScheduler()
 
 
-def _describe(report: dict) -> str:
-    if not report.get("installed"):
-        return f"Long Haul provider: not installed ({report['root']})"
-    lines = [f"Long Haul provider: {'ON' if report['on'] else 'OFF'}  (127.0.0.1:{report['port']}, {report['root']})"]
-    t3 = report["t3"]
-    shown = "visible" if t3["enabled"] else "hidden"
-    lines.append(f"T3: {'registered as ' + repr(t3['instance']) + ', ' + shown if t3['registered'] else 'not registered'}")
-    admission = report.get("admission")
-    if admission:
-        lines.append(f"Admission: {'admitted' if admission['admitted'] else 'deferred'} ({admission['reason']})")
+def _gateway_lines(report: dict) -> list[str]:
+    lines: list[str] = []
     gateway = report.get("gateway")
     if report["on"] and not gateway:
         lines.append("Gateway: not running (see logs\\gateway.log)")
@@ -67,6 +59,20 @@ def _describe(report: dict) -> str:
             lines.append("The gateway still holds the model slot. Retry with long-haul provider unload.")
     elif gateway:
         lines.append("Loaded: no model (one starts on the first request)")
+    return lines
+
+
+def _describe(report: dict) -> str:
+    if not report.get("installed"):
+        return f"Long Haul provider: not installed ({report['root']})"
+    lines = [f"Long Haul provider: {'ON' if report['on'] else 'OFF'}  (127.0.0.1:{report['port']}, {report['root']})"]
+    t3 = report["t3"]
+    shown = "visible" if t3["enabled"] else "hidden"
+    lines.append(f"T3: {'registered as ' + repr(t3['instance']) + ', ' + shown if t3['registered'] else 'not registered'}")
+    admission = report.get("admission")
+    if admission:
+        lines.append(f"Admission: {'admitted' if admission['admitted'] else 'deferred'} ({admission['reason']})")
+    lines.extend(_gateway_lines(report))
     lines.append("Models:")
     for model in report["models"]:
         marker = "*" if model["id"] == report["default_model"] else " "

@@ -24,11 +24,10 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, TypedDict, Unpack
 from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from typing_extensions import Annotated
 
 from ..events.store import Event, EventStore
 from ..models import canonical_json
@@ -297,7 +296,7 @@ def _ms(seconds: str | float | None) -> int | None:
 
 
 def _when(raw: str) -> datetime:
-    return datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).astimezone(UTC)
+    return datetime.fromisoformat(raw.strip()).astimezone(UTC)
 
 
 def _status(value: bool | None) -> Status:
@@ -305,28 +304,27 @@ def _status(value: bool | None) -> Status:
 
 
 # ------------------------------------------------------------------------------------------------ failure taxonomy
+def _tags_for_failed_check(check: dict[str, Any]) -> set[Tag]:
+    tags: set[Tag] = set()
+    name, detail = str(check.get("check", "")), str(check.get("detail", ""))
+    if name == "kit_cli" and "printed" in detail and "expected" in detail:
+        tags.add("boundary")                        # literal output differs from the exact expectation
+    elif name == "kit_speed" and ("timed out" in detail or _TOOK.search(detail)):
+        tags.add("timeout")
+    elif name == "implementation" and "unchanged" in detail:
+        tags.add("delivery")
+    tags.update(GRADER_TAG_MAP[test] for test in _FAILED_TEST.findall(detail) if test in GRADER_TAG_MAP)
+    tags.update(tag for test, tag in GRADER_TAG_MAP.items() if re.search(rf"\b{re.escape(test)}\b", detail))
+    tags.update(_EXCEPTION_TAGS[exc] for exc in _EXCEPTION.findall(detail) if exc in _EXCEPTION_TAGS)
+    return tags
+
+
 def classify_checks(checks: list[dict[str, Any]]) -> set[Tag]:
     """Tags for the failed checks of one sealed-grader receipt, from explicit diagnostics only."""
     tags: set[Tag] = set()
     for check in checks:
-        if check.get("passed", True):
-            continue
-        name, detail = str(check.get("check", "")), str(check.get("detail", ""))
-        if name == "kit_cli" and "printed" in detail and "expected" in detail:
-            tags.add("boundary")                        # literal output differs from the exact expectation
-        elif name == "kit_speed" and ("timed out" in detail or _TOOK.search(detail)):
-            tags.add("timeout")
-        elif name == "implementation" and "unchanged" in detail:
-            tags.add("delivery")
-        for test in _FAILED_TEST.findall(detail):
-            if test in GRADER_TAG_MAP:
-                tags.add(GRADER_TAG_MAP[test])
-        for test, tag in GRADER_TAG_MAP.items():
-            if re.search(rf"\b{re.escape(test)}\b", detail):
-                tags.add(tag)
-        for exception in _EXCEPTION.findall(detail):
-            if exception in _EXCEPTION_TAGS:
-                tags.add(_EXCEPTION_TAGS[exception])
+        if not check.get("passed", True):
+            tags |= _tags_for_failed_check(check)
     return tags
 
 
@@ -387,11 +385,20 @@ class _Context:
         self.events.append((when, _event(obs, when)))
 
 
-def _origin(ctx: _Context, *, stage: str, arm: str, fixture: str, model_id: str, outcome: str, terminal: bool,
-            sources: list[SourceRef], detail: dict[str, Scalar], replay_of: str | None = None) -> Historical:
+class _OriginCell(TypedDict):
+    stage: str
+    arm: str
+    fixture: str
+    model_id: str
+    outcome: str
+    terminal: bool
+
+
+def _origin(ctx: _Context, *, sources: list[SourceRef], detail: dict[str, Scalar], replay_of: str | None = None,
+            **cell: Unpack[_OriginCell]) -> Historical:
     refs = sorted({(ref.role, ref.name): ref for ref in [ctx.ledger_ref, ctx.builds_ref, *sources]}.values(),
                   key=lambda ref: (ref.role, ref.name))
-    return Historical(stage=stage, arm=arm, fixture=fixture, model_id=model_id, outcome=outcome, terminal=terminal,  # type: ignore[arg-type]
+    return Historical(**cell,  # type: ignore[arg-type]
                       counts_as_assignment=replay_of is None, replay_of_run_id=replay_of, sources=refs, detail=detail)
 
 
@@ -400,6 +407,24 @@ def _run_usage(terminal: bool, **values: Any) -> Usage:
         return Usage(scope="unattributed", wall_ms=None, evaluated_prompt_tokens=None, cached_prompt_tokens=None,
                      generation_tokens=None)
     return Usage(scope="run_total", **values)
+
+
+def _attempt_verification(index: int, public: Status, independent: Status, tags: list[Tag]) -> Verification:
+    return Verification(pass_=index + 1, public=public, independent=independent, failure_tags=tags,
+                        stop_mode="off", triggered=False, post_trigger_requests=None, escalated=False)
+
+
+def _attempt_fields(trial: dict[str, Any], run_id: str, index: int, candidate: str | None, execution: Execution,
+                    verification: Verification) -> dict[str, Any]:
+    """The identity, task, execution and verification fields shared by every imported E1/E2 attempt."""
+    return {
+        "kind": "attempt_summary", "run_id": run_id, "attempt_id": f"{run_id}-{index + 1}",
+        "contract_fingerprint": _contract(trial),
+        "candidate_fingerprint": None if candidate is None else _digest(candidate, "candidate"),
+        "task": Task(family=trial["family"], files=len(trial["files"]), context_mode="unknown", core_tokens=None,
+                     evidence_tokens=None),
+        "execution": execution, "verification": verification,
+    }
 
 
 def import_e1(root: Path) -> list[tuple[datetime, Event]]:
@@ -424,16 +449,10 @@ def import_e1(root: Path) -> list[tuple[datetime, Event]]:
             snap = snapshots[index] if index < len(snapshots) else {}
             checks = (snap.get("hidden") or {}).get("checks", [])
             candidate = (snap.get("hidden") or {}).get("digest")
+            tags = failure_tags(pub, ind, checks=checks, outcome=row["outcome"], terminal=terminal)
             ctx.add(Observation(
-                kind="attempt_summary", run_id=run_id, attempt_id=f"{run_id}-{index + 1}",
-                contract_fingerprint=_contract(trial),
-                candidate_fingerprint=None if candidate is None else _digest(candidate, "candidate"),
-                task=Task(family=trial["family"], files=len(trial["files"]), context_mode="unknown", core_tokens=None,
-                          evidence_tokens=None),
-                execution=ctx.execution(model_id, score["protocol"]),
-                verification=Verification(pass_=index + 1, public=pub, independent=ind,
-                                          failure_tags=failure_tags(pub, ind, checks=checks, outcome=row["outcome"], terminal=terminal),
-                                          stop_mode="off", triggered=False, post_trigger_requests=None, escalated=False),
+                **_attempt_fields(trial, run_id, index, candidate, ctx.execution(model_id, score["protocol"]),
+                                  _attempt_verification(index, pub, ind, tags)),
                 usage=_run_usage(terminal, wall_ms=_ms(row["wall"]), evaluated_prompt_tokens=eval_tokens,
                                  cached_prompt_tokens=prompt - eval_tokens, generation_tokens=int(row["completion"]),
                                  usage_complete=True),
@@ -477,16 +496,10 @@ def import_e2(root: Path) -> list[tuple[datetime, Event]]:
             snap = score["snapshots"][index] if index < len(score["snapshots"]) else {}
             checks = (snap.get("hidden") or {}).get("checks", [])
             candidate = (snap.get("hidden") or {}).get("digest")
+            tags = failure_tags(pub, ind, checks=checks, outcome=outcome, terminal=terminal)
             ctx.add(Observation(
-                kind="attempt_summary", run_id=run_id, attempt_id=f"{run_id}-{index + 1}",
-                contract_fingerprint=_contract(trial),
-                candidate_fingerprint=None if candidate is None else _digest(candidate, "candidate"),
-                task=Task(family=trial["family"], files=len(trial["files"]), context_mode="unknown", core_tokens=None,
-                          evidence_tokens=None),
-                execution=ctx.execution(trial["model"], row["protocol"]),
-                verification=Verification(pass_=index + 1, public=pub, independent=ind,
-                                          failure_tags=failure_tags(pub, ind, checks=checks, outcome=outcome, terminal=terminal),
-                                          stop_mode="off", triggered=False, post_trigger_requests=None, escalated=False),
+                **_attempt_fields(trial, run_id, index, candidate, ctx.execution(trial["model"], row["protocol"]),
+                                  _attempt_verification(index, pub, ind, tags)),
                 usage=_run_usage(terminal, wall_ms=_ms(row["wall_s"]), evaluated_prompt_tokens=int(row["prompt_evaluated"]),
                                  cached_prompt_tokens=int(row["prompt_cached"]), generation_tokens=int(row["completion_tokens"]),
                                  context_exhausted=compactions > 0, usage_complete=_flag(row["tokens_lower_bound"]) is not True),

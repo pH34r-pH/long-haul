@@ -86,6 +86,19 @@ def _validate_arms(group: Group, hosts: set[str]):
         raise ValueError("all vessels must have exactly the same candidate arms")
 
 
+def _validate_calibrations(study: TransferStudy, hosts: set[str]) -> None:
+    by_host = {c.vessel_id: c for c in study.calibrations}
+    if by_host.keys() != hosts or len(by_host) != len(study.calibrations):
+        raise ValueError("one calibration required per vessel")
+    for vessel in study.vessels:
+        sample = by_host[vessel.id]
+        sample.check(vessel)
+        if sample.timestamp > study.freeze_time or sample.provenance != study.provenance:
+            raise ValueError("calibration outside the frozen comparison domain")
+        if sample.failures or sample.rates().keys() != study.calibrations[0].rates().keys():
+            raise ValueError("calibration channels must be complete and identical")
+
+
 def _validate_design(study: TransferStudy):
     resource_owners(study.vessels)
     hosts = {v.id for v in study.vessels}
@@ -94,16 +107,7 @@ def _validate_design(study: TransferStudy):
     if study.schema_version == 1 and study.calibrations:
         raise ValueError("calibration requires transfer study v2")
     if study.schema_version == 2:
-        by_host = {c.vessel_id: c for c in study.calibrations}
-        if by_host.keys() != hosts or len(by_host) != len(study.calibrations):
-            raise ValueError("one calibration required per vessel")
-        for vessel in study.vessels:
-            sample = by_host[vessel.id]
-            sample.check(vessel)
-            if sample.timestamp > study.freeze_time or sample.provenance != study.provenance:
-                raise ValueError("calibration outside the frozen comparison domain")
-            if sample.failures or sample.rates().keys() != study.calibrations[0].rates().keys():
-                raise ValueError("calibration channels must be complete and identical")
+        _validate_calibrations(study, hosts)
     if len({group.id for group in study.groups}) != len(study.groups):
         raise ValueError("duplicate comparison group")
     ids = set()
@@ -183,6 +187,26 @@ def _calibrated_neighbor(rates, target):
                for host, other in rates.items() if host != target)[1]
 
 
+def _estimate_arms(host_arms, sources, arms):
+    """Mean throughput (and its range across sources) per arm; an arm missing any observation gets none."""
+    estimates, ranges = {}, {}
+    for arm in arms:
+        samples = [_metric(host_arms[host, arm]) for host in sources if host is not None]
+        if len(samples) == len(sources) and None not in samples:
+            estimates[arm] = mean(samples)
+            if len(samples) > 1:
+                ranges[arm] = [min(samples), max(samples)]
+    return estimates, ranges
+
+
+def _choose_arm(arms, estimates):
+    # No rescue by copying a missing observation from another host.
+    if len(estimates) != len(arms):
+        return None
+    ranked = sorted(arms, key=lambda arm: (-estimates[arm], arm))
+    return ranked[0] if estimates[ranked[0]] > estimates[ranked[1]] else None
+
+
 def _predict(view, pairs, target, baseline, policies, calibrations):
     """Policy input deliberately contains no store, held-out ID, label or environment path."""
     source, calibration = view.observations()
@@ -194,24 +218,13 @@ def _predict(view, pairs, target, baseline, policies, calibrations):
     for policy in policies:
         neighbor = (_calibrated_neighbor(calibrations, target)
                     if policy == "calibrated-neighbor" else nominal)
-        estimates, ranges = {}, {}
         if policy == "cold":
             yield policy, baseline, None, None, None
             continue
         sources = {"hardware-neighbor": [neighbor], "calibrated-neighbor": [neighbor], "target-only": [target],
                    "source-informed": [target, neighbor]}[policy]
-        for arm in arms:
-            samples = [_metric(host_arms[host, arm]) for host in sources if host is not None]
-            if len(samples) == len(sources) and None not in samples:
-                estimates[arm] = mean(samples)
-                if len(samples) > 1:
-                    ranges[arm] = [min(samples), max(samples)]
-        # No rescue by copying a missing observation from another host.
-        chosen = None
-        if len(estimates) == len(arms):
-            ranked = sorted(arms, key=lambda arm: (-estimates[arm], arm))
-            if estimates[ranked[0]] > estimates[ranked[1]]:
-                chosen = ranked[0]
+        estimates, ranges = _estimate_arms(host_arms, sources, arms)
+        chosen = _choose_arm(arms, estimates)
         yield policy, chosen, estimates.get(chosen), ranges.get(chosen), neighbor if neighbor in sources else None
 
 
@@ -227,6 +240,19 @@ def _visible_rows(study, group, view):
             raise ValueError("incompatible artifact, strategy, resource kind or runtime across vessels")
 
 
+def _frozen_digest(study: TransferStudy, view_digest: str) -> str:
+    if not study.calibrations:
+        return view_digest
+    frozen = [c.model_dump(mode="json") for c in study.calibrations]
+    return "sha256:" + hashlib.sha256(canonical_json([view_digest, frozen]).encode()).hexdigest()
+
+
+def _microbenchmark_usage(study: TransferStudy, policy: str) -> dict[str, int]:
+    if not study.calibrations:
+        return {}
+    return {"microbenchmarks_used": len(study.calibrations[0].samples) if policy == "calibrated-neighbor" else 0}
+
+
 def plan_transfer(study: TransferStudy, store: BenchmarkStore) -> list[dict]:
     """Commit all policies per rotation using one exact view per vessel and workload."""
     _validate_design(study)
@@ -240,10 +266,7 @@ def plan_transfer(study: TransferStudy, store: BenchmarkStore) -> list[dict]:
                                         source_ids=source, calibration_ids=calibration,
                                         calibration_budget=group.calibration_budget)
             _visible_rows(study, group, view)
-            digest = view.digest
-            if study.calibrations:
-                frozen = [c.model_dump(mode="json") for c in study.calibrations]
-                digest = "sha256:" + hashlib.sha256(canonical_json([digest, frozen]).encode()).hexdigest()
+            digest = _frozen_digest(study, view.digest)
             rates = {c.vessel_id: c.rates() for c in study.calibrations}
             for policy, choice, estimate, interval, neighbor in _predict(
                     view, pairs, target, group.baseline, study.policies, rates):
@@ -251,8 +274,7 @@ def plan_transfer(study: TransferStudy, store: BenchmarkStore) -> list[dict]:
                     "group": group.id, "vessel": target, "policy": policy,
                     "choice": choice, "estimate_tps": estimate, "range_tps": interval, "neighbor": neighbor,
                     "view_digest": digest, "calibration_budget": group.calibration_budget,
-                    **({"microbenchmarks_used": len(study.calibrations[0].samples)
-                        if policy == "calibrated-neighbor" else 0} if study.calibrations else {}),
+                    **_microbenchmark_usage(study, policy),
                     "target_probes_used": len(calibration) if policy in {"target-only", "source-informed"} else 0,
                     "measurement_required": True,
                 })

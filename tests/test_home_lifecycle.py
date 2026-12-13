@@ -17,12 +17,31 @@ from pathlib import Path
 import pytest
 
 from long_haul.home import lifecycle
-from long_haul.home.fixtures import (FixtureControl, FixtureEngine, build_world, write_fixture_manifest)
+from long_haul.home.fixtures import (
+    FixtureControl,
+    FixtureEngine,
+    build_world,
+    write_fixture_manifest,
+)
 from long_haul.home.launcher import InstanceLock, safe_extract
-from long_haul.home.lifecycle import (EngineError, EngineStatus, HomeLayout, HomeLifecycle, ManifestItem, TrustMonitor,
-                                      admission_exit_code, build_provider_config, execute_uninstall, export_chats,
-                                      is_loopback, parse_sse, probe_online, read_manifest, uninstall_plan,
-                                      write_manifest)
+from long_haul.home.lifecycle import (
+    EngineError,
+    EngineStatus,
+    HomeLayout,
+    HomeLifecycle,
+    ManifestItem,
+    TrustMonitor,
+    admission_exit_code,
+    build_provider_config,
+    execute_uninstall,
+    export_chats,
+    is_loopback,
+    parse_sse,
+    probe_online,
+    read_manifest,
+    uninstall_plan,
+    write_manifest,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -161,10 +180,10 @@ def test_admission_command_line_defers_while_paused(tmp_path):
     layout.ensure()
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
     cmd = [sys.executable, "-m", "long_haul.home", "admit", "--root", str(root)]
-    ok = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
+    ok = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60, check=False)
     assert ok.returncode == 0 and json.loads(ok.stdout)["admitted"] is True
     layout.paused_flag.write_text("now", encoding="utf-8")
-    paused = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
+    paused = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60, check=False)
     assert paused.returncode == 3 and json.loads(paused.stdout) == {"admitted": False, "reason": "paused by you"}
 
 

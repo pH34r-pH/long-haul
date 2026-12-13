@@ -104,9 +104,11 @@ def run(
     targets = [CampaignTarget(adapter, _profile(spec, manifest.artifact, model),
                               spec.explore_unknown, spec.hardware_fingerprint) for spec in manifest.profiles]
     inputs = {"binary": str(Path(binary)), "model": str(Path(model)), "manifest": manifest.model_dump(mode="json")}
+    limits = campaign.CampaignLimits(
+        timeout_seconds=timeout_seconds, simulated=False, max_requests=4096, budget_seconds=budget_seconds)
     report = campaign._run(
-        targets, manifest.workloads, out, timeout_seconds, simulated=False, max_requests=4096,
-        budget_seconds=budget_seconds, matrix=inputs, observe=_observation, validate_execution=_measured_validation,
+        targets, manifest.workloads, out, limits,
+        matrix=inputs, observe=_observation, validate_execution=_measured_validation,
     )
     report = {**report, **inputs, "schema": "long-haul-benchmark-matrix/v1"}
     campaign._write(out / "matrix-report.json", report)

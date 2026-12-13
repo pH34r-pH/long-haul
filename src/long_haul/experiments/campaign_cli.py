@@ -66,21 +66,25 @@ class Campaign(BaseModel):
     budget_seconds: float = Field(default=3600, gt=0, le=86400, allow_inf_nan=False)
 
 
+def _check_model_switch(config: Campaign, pinned: bool, artifacts: set) -> None:
+    if (len(config.targets) != 2 or any(t.grid for t in config.targets)
+            or not pinned or len(artifacts) != 2 or config.parallelism != 1
+            or len(config.workloads) != 1 or config.workloads[0].repetitions < 4):
+        raise ValueError("model-switch needs two distinct pinned artifacts and one serial workload repeated >=4 times")
+    first, second = config.targets
+    key = "model_path" if first.binary else "model_id"
+    exclude = {"profile": {"id": True, "artifact": True, "options": {key}}}
+    if (first.model_dump(exclude=exclude) != second.model_dump(exclude=exclude)
+            or not all(t.profile.options.get(key) for t in config.targets)
+            or first.profile.options[key] == second.profile.options[key]):
+        raise ValueError("model-switch needs distinct model selectors with identical runtime and placement settings")
+
+
 def _workloads(config: Campaign, targets: list[CampaignTarget]) -> list[MatrixWorkload]:
     pinned = all((t.profile.artifact.revision or "").strip() for t in targets)
     artifacts = {t.profile.artifact.key for t in targets}
     if config.mode == "model-switch":
-        if (len(config.targets) != 2 or any(t.grid for t in config.targets)
-                or not pinned or len(artifacts) != 2 or config.parallelism != 1
-                or len(config.workloads) != 1 or config.workloads[0].repetitions < 4):
-            raise ValueError("model-switch needs two distinct pinned artifacts and one serial workload repeated >=4 times")
-        first, second = config.targets
-        key = "model_path" if first.binary else "model_id"
-        exclude = {"profile": {"id": True, "artifact": True, "options": {key}}}
-        if (first.model_dump(exclude=exclude) != second.model_dump(exclude=exclude)
-                or not all(t.profile.options.get(key) for t in config.targets)
-                or first.profile.options[key] == second.profile.options[key]):
-            raise ValueError("model-switch needs distinct model selectors with identical runtime and placement settings")
+        _check_model_switch(config, pinned, artifacts)
         return [config.workloads[0].model_copy(update={"shape": "model-switch"})]
     if len(artifacts) != 1 or not pinned:
         raise ValueError("comparison requires one exact versioned artifact across profiles")
@@ -136,6 +140,29 @@ def _check_journal(path: Path, report: dict) -> None:
         raise ValueError("missing results or preflights in campaign journal")
 
 
+def _check_preflight(preflight: ProfileValidation, profile: InferenceProfile, target: dict) -> None:
+    if (preflight.profile_fingerprint != profile.fingerprint or preflight.timestamp is None
+            or not preflight.matches(profile, as_of=preflight.timestamp)
+            or preflight.hardware_fingerprint not in (None, target["hardware_fingerprint"])
+            or preflight.state is ValidationState.UNSUPPORTED
+            or (preflight.state is ValidationState.UNKNOWN and not target["explore_unknown"])):
+        raise ValueError("profile differs from preflight")
+
+
+def _check_profile_runs(entry: dict, profile: InferenceProfile, target: dict, plan_simulated: bool,
+                        order: list[dict]) -> None:
+    preflight = ProfileValidation.model_validate(entry["preflight"])
+    _check_preflight(preflight, profile, target)
+    simulated = plan_simulated or preflight.provenance == "simulated"
+    for run in entry["runs"]:
+        i = run["ordinal"]
+        if (type(i) is not int or not 1 <= i <= len(order)
+                or canonical_json(order[i-1]) != canonical_json({k: run[k] for k in order[i-1]})
+                or run["provenance"] != ("simulated" if simulated else "measured")
+                or canonical_json(run["result"]["runtime"]) != canonical_json(preflight.runtime.model_dump(mode="json"))):
+            raise ValueError("run differs from assignment, provenance or runtime")
+
+
 def _checked_report(path: Path) -> dict:
     """Check the assignment and preflight before joining reviews to a retained run."""
     report = _document(path)
@@ -156,23 +183,8 @@ def _checked_report(path: Path) -> dict:
         target = targets.pop(profile.id)
         if canonical_json(entry["profile"]) != canonical_json(target["profile"]):
             raise ValueError("profile differs from plan")
-        if not entry["runs"]:
-            continue
-        preflight = ProfileValidation.model_validate(entry["preflight"])
-        if (preflight.profile_fingerprint != profile.fingerprint or preflight.timestamp is None
-                or not preflight.matches(profile, as_of=preflight.timestamp)
-                or preflight.hardware_fingerprint not in (None, target["hardware_fingerprint"])
-                or preflight.state is ValidationState.UNSUPPORTED
-                or (preflight.state is ValidationState.UNKNOWN and not target["explore_unknown"])):
-            raise ValueError("profile differs from preflight")
-        simulated = plan["simulated"] or preflight.provenance == "simulated"
-        for run in entry["runs"]:
-            i = run["ordinal"]
-            if (type(i) is not int or not 1 <= i <= len(order)
-                    or canonical_json(order[i-1]) != canonical_json({k: run[k] for k in order[i-1]})
-                    or run["provenance"] != ("simulated" if simulated else "measured")
-                    or canonical_json(run["result"]["runtime"]) != canonical_json(preflight.runtime.model_dump(mode="json"))):
-                raise ValueError("run differs from assignment, provenance or runtime")
+        if entry["runs"]:
+            _check_profile_runs(entry, profile, target, plan["simulated"], order)
     if targets:
         raise ValueError("missing planned profile")
     _check_journal(path.with_name("campaign-runs.jsonl"), report)

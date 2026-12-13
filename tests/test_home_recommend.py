@@ -7,7 +7,12 @@ from datetime import date
 import pytest
 
 from long_haul.home.catalog import QWEN4_ID, QWEN35_ID, bundled_catalog
-from long_haul.home.discovery import GpuInfo, HardwareProfile, driver_at_least, parse_nvidia_smi
+from long_haul.home.discovery import (
+    GpuInfo,
+    HardwareProfile,
+    driver_at_least,
+    parse_nvidia_smi,
+)
 from long_haul.home.fixtures import HARDWARE_PROFILES, fixture_catalog
 from long_haul.home.recommend import describe_hardware, recommend
 

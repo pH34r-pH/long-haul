@@ -18,7 +18,6 @@ import pytest
 
 from long_haul.home import server as home_server
 from long_haul.home.launcher import fixture_services
-from long_haul.home.lifecycle import HomeLayout
 from long_haul.home.server import CSP, ERROR_COPY, HomeApp, create_server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,8 +36,12 @@ class Client:
         conn.request(method, path, body=body, headers=headers or {})
         return conn, conn.getresponse()
 
-    def call(self, method, path, body=None, headers=None, *, auth=True, csrf=True, json_body=None):
+    def call(self, method, path, body=None, headers=None, **options):
+        """``options``: ``auth`` and ``csrf`` (both default True) and ``json_body``."""
         sent = dict(headers or {})
+        json_body = options.pop("json_body", None)
+        auth, csrf = options.pop("auth", True), options.pop("csrf", True)
+        assert not options, f"unexpected options: {sorted(options)}"
         if json_body is not None:
             body, sent["Content-Type"] = json.dumps(json_body), "application/json"
         if auth and self.cookie:
@@ -51,7 +54,7 @@ class Client:
         return response.status, response, data
 
     def api(self, method, path, json_body=None, **kwargs):
-        status, response, data = self.call(method, path, json_body=json_body, **kwargs)
+        status, _response, data = self.call(method, path, json_body=json_body, **kwargs)
         try:
             return status, json.loads(data or b"{}")
         except ValueError:
@@ -170,7 +173,7 @@ def test_the_page_needs_a_session_and_the_launch_link_works_once(tmp_path):
 
 
 def test_page_carries_the_csrf_token_and_the_fixture_flag(home):
-    status, response, page = home.client.call("GET", "/", csrf=False)
+    status, _response, page = home.client.call("GET", "/", csrf=False)
     assert status == 200 and b"{{CSRF}}" not in page and b"{{FIXTURE}}" not in page
     assert home.client.csrf.encode() in page and b'name="lh-fixture" content="1"' in page
 
@@ -270,15 +273,15 @@ def test_assets_are_self_contained_with_no_inline_code_and_no_remote_resources()
 
 def test_primary_markup_has_no_banned_jargon_outside_settings_and_hood():
     html = (HOME_SRC / "assets" / "index.html").read_text(encoding="utf-8")
-    html = re.sub(r"<dialog id=\"settings-dialog\".*?</dialog>", "", html, flags=re.S)
-    html = re.sub(r"<details.*?</details>", "", html, flags=re.S)
+    html = re.sub(r"<dialog id=\"settings-dialog\".*?</dialog>", "", html, flags=re.DOTALL)
+    html = re.sub(r"<details.*?</details>", "", html, flags=re.DOTALL)
     text = re.sub(r"<[^>]+>", " ", html)
     banned = r"\b(GGUF|quantization|KV|MTP|port|venv|llama|CUDA|VRAM|tokens?|gateway|admission|vessel|fleet|crew|slot|endpoint|API|GPU)\b"
-    assert re.findall(banned, text, flags=re.I) == []
+    assert re.findall(banned, text, flags=re.IGNORECASE) == []
 
 
 def test_hardware_card_primary_text_has_no_banned_jargon(home):
-    banned = re.compile(r"\b(GGUF|quantization|KV|MTP|port|venv|llama|CUDA|VRAM|tokens?|gateway|admission|vessel|fleet|crew|slot|endpoint|API|GPU)\b", re.I)
+    banned = re.compile(r"\b(GGUF|quantization|KV|MTP|port|venv|llama|CUDA|VRAM|tokens?|gateway|admission|vessel|fleet|crew|slot|endpoint|API|GPU)\b", re.IGNORECASE)
     for hardware in ("dual_1070", "single_gpu", "cpu_only", "none"):
         home.control.hardware = hardware
         card = home.api("GET", "/api/hardware")[1]
@@ -323,7 +326,7 @@ def test_cost_is_an_example_until_measured_then_uses_real_readings(home):
     home.install()
     home.control.token_delay = 0.06  # long enough for the power sampler to see the card working
     sid = home.api("POST", "/api/chats", {})[1]["id"]
-    status, events = home.client.events(f"/api/chats/{sid}/messages", {"text": "hello"})
+    _status, events = home.client.events(f"/api/chats/{sid}/messages", {"text": "hello"})
     usage = next(d for k, d in events if k == "usage")
     assert usage["watts_avg"] == pytest.approx(200.0) and usage["cost_cents"] == pytest.approx(200 / 1000 * 11.2 / 3600 * 0.16 * 100)
     after = home.api("GET", "/api/hardware")[1]["cost"]
@@ -336,7 +339,7 @@ def test_cost_is_an_example_until_measured_then_uses_real_readings(home):
 
 def test_setup_downloads_verifies_and_reaches_ready(home):
     assert home.api("GET", "/api/state")[1]["phase"] == "welcome"
-    status, data = home.api("POST", "/api/setup/start", {})
+    status, _data = home.api("POST", "/api/setup/start", {})
     assert status == 202
     status, events = home.client.events("/api/setup/events", method="GET")
     kinds = [k for k, _ in events]
@@ -546,12 +549,12 @@ def test_pdf_and_docx_text_is_extracted_and_a_message_can_use_the_file(home):
     chat = start_chat(home)
     pdf = (b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length 80 >> stream\n"
            b"BT /F1 12 Tf (Your balance is 1234 dollars due on March first) Tj ET\nendstream endobj\n%%EOF")
-    status, data = home.client.upload("bill.pdf", pdf, chat_id=chat)
+    _status, data = home.client.upload("bill.pdf", pdf, chat_id=chat)
     assert data["accepted"] and data["type"] == "pdf" and data["pages"] == 1
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("word/document.xml", "<w:document><w:p><w:r><w:t>Meeting at noon with the landlord about the lease</w:t></w:r></w:p></w:document>")
-    status, doc = home.client.upload("letter.docx", buf.getvalue(), chat_id=chat)
+    _status, doc = home.client.upload("letter.docx", buf.getvalue(), chat_id=chat)
     assert doc["accepted"] and doc["type"] == "docx" and doc["words"] >= 8
     _s, events = home.client.events(f"/api/chats/{chat}/messages", {"text": "Summarize", "file_ids": [data["id"], doc["id"]]})
     assert ("status", {"phase": "reading"}) in events and events[-1][0] == "done"
@@ -729,7 +732,7 @@ def test_home_never_uses_the_operator_install_flow():
 
 def run_python(code: str, extra_path: Path | None = None, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "PYTHONPATH": str(extra_path or ROOT / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
-    return subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True, env=env, timeout=120)
+    return subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True, env=env, timeout=120, check=False)
 
 
 LOADED_CHECK = """
@@ -762,7 +765,7 @@ def test_the_windows_bundle_is_a_reproducible_whitelist_without_operator_code(tm
     def build(name):
         out = tmp_path / name
         done = subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-OutDir", str(out)],
-                              capture_output=True, text=True, timeout=300)
+                              capture_output=True, text=True, timeout=300, check=False)
         assert done.returncode == 0, done.stdout + done.stderr
         return out
 

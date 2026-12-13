@@ -38,12 +38,60 @@ class CalibrationResult:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class CalibrationLimits:
+    """Hard bounds on one calibration run, plus the clock used to time it."""
+
+    max_seconds: float = 90.0
+    max_tokens: int = 64
+    clock: Callable[[], float] = time.monotonic
+
+
+class _Progress:
+    """What one calibration stream has produced so far."""
+
+    def __init__(self) -> None:
+        self.first: float | None = None
+        self.last: float | None = None
+        self.tokens = 0
+        self.peak: float | None = None
+
+    def token(self, now: float, used: float | None) -> None:
+        self.first = self.first if self.first is not None else now
+        self.last, self.tokens = now, self.tokens + 1
+        self.peak = used if self.peak is None or (used is not None and used > self.peak) else self.peak
+
+    def decode_tps(self) -> float | None:
+        if self.first is not None and self.last is not None and self.last > self.first and self.tokens > 1:
+            return round((self.tokens - 1) / (self.last - self.first), 1)
+        return None
+
+
+def _stream_probe(engine: Engine, cancel: threading.Event, gpu_memory_gb: Callable[[], float | None],
+                  limits: CalibrationLimits) -> tuple[_Progress, bool]:
+    """Stream the fixed prompt; returns the progress made and whether the run completed unaided."""
+    progress = _Progress()
+    try:
+        for kind, data in engine.stream_chat([{"role": "user", "content": PROMPT}], max_tokens=limits.max_tokens,
+                                             cancel=cancel):
+            if kind == "token":
+                progress.token(limits.clock(), gpu_memory_gb())
+                if progress.tokens >= limits.max_tokens:
+                    cancel.set()
+            elif kind == "usage" and data.get("completion_tokens"):
+                progress.tokens = int(data["completion_tokens"])
+        return progress, not (cancel.is_set() and progress.tokens < limits.max_tokens)
+    except EngineError:
+        return progress, False
+
+
 def run_calibration(engine: Engine, *, model_id: str, placement: str, sampler: PowerSampler | None = None,
-                    gpu_memory_gb: Callable[[], float | None] = lambda: None, max_seconds: float = 90.0,
-                    max_tokens: int = 64, clock: Callable[[], float] = time.monotonic) -> CalibrationResult:
-    """Never runs longer than `max_seconds` nor generates more than `max_tokens` tokens."""
+                    gpu_memory_gb: Callable[[], float | None] = lambda: None,
+                    limits: CalibrationLimits | None = None) -> CalibrationResult:
+    """Never runs longer than `limits.max_seconds` nor generates more than `limits.max_tokens` tokens."""
+    limits = limits or CalibrationLimits()
     cancel = threading.Event()
-    timer = threading.Timer(max_seconds, cancel.set)
+    timer = threading.Timer(limits.max_seconds, cancel.set)
     timer.daemon = True
     timer.start()
     idle = sampler.gpu_watts() if sampler else []
@@ -56,34 +104,18 @@ def run_calibration(engine: Engine, *, model_id: str, placement: str, sampler: P
 
     sampler_thread = threading.Thread(target=sample, name="home-power-sampler", daemon=True)
     sampler_thread.start()
-    started, first, last, tokens, peak = clock(), None, None, 0, None
-    completed = False
+    started = limits.clock()
     try:
-        for kind, data in engine.stream_chat([{"role": "user", "content": PROMPT}], max_tokens=max_tokens,
-                                             cancel=cancel):
-            if kind == "token":
-                now = clock()
-                first = first if first is not None else now
-                last, tokens = now, tokens + 1
-                used = gpu_memory_gb()
-                peak = used if peak is None or (used is not None and used > peak) else peak
-                if tokens >= max_tokens:
-                    cancel.set()
-            elif kind == "usage" and data.get("completion_tokens"):
-                tokens = int(data["completion_tokens"])
-        completed = not (cancel.is_set() and tokens < max_tokens)
-    except EngineError:
-        completed = False
+        progress, completed = _stream_probe(engine, cancel, gpu_memory_gb, limits)
     finally:
         stop.set()
         timer.cancel()
-    decode = None
-    if first is not None and last is not None and last > first and tokens > 1:
-        decode = round((tokens - 1) / (last - first), 1)
     active = [sum(s) / len(s) for s in samples if s]
     obs = observation_from_samples([sum(active) / len(active)] if active else [], [sum(idle)] if idle else None)
-    return CalibrationResult(model_id, placement, completed, round(first - started, 2) if first else None, decode,
-                             tokens, peak, obs.watts, obs.scope, datetime.now(UTC).isoformat(timespec="seconds"))
+    first = progress.first
+    return CalibrationResult(model_id, placement, completed, round(first - started, 2) if first else None,
+                             progress.decode_tps(), progress.tokens, progress.peak, obs.watts, obs.scope,
+                             datetime.now(UTC).isoformat(timespec="seconds"))
 
 
 def save_calibration(path: Path, result: CalibrationResult) -> None:

@@ -243,25 +243,30 @@ def _traces():
     assert [int(r["order"]) for r in rows] == list(range(1, 25))
     assert Counter(r["arm"] for r in rows) == {"structured": 12, "tools": 12}
     sessions = list((E2 / "isolated-pi" / "sessions").rglob("*.jsonl"))
-    traces = []
-    for r in rows:
-        out = E2 / "evidence" / r["evidence"]
-        assert out.parent == E2 / "evidence" and not (out / "quarantine.json").exists()
-        b, score = _read(out / "trial.json"), _read(out / "score.json")
-        assert b["protocol"] == frozen["protocol"] == r["protocol"]
-        assert r["session"] == score["session"] == (out / "session.lock").read_text()
-        log = _lines(out / "events.jsonl")
-        assert log[0]["kind"] == "start" and log[0]["session"] == r["session"]
-        tools = [x for x in log[1:] if x["kind"] == "tool"]
-        path, = [p for p in sessions if p.name == score["file"]]
-        entries = _lines(path)
-        assert entries[0]["id"] == r["session"]
-        messages = [e["message"] for e in entries if "message" in e]
-        turns = [m for m in messages if m["role"] == "assistant"]
-        calls = [c["id"] for m in turns for c in m["content"] if c["type"] == "toolCall"]
-        assert calls == [x["id"] for x in tools] and len(calls) == len(set(calls))
-        traces.append({"binding": b, "session": r["session"], "turns": turns, "tools": tools})
-    return frozen, traces
+    return frozen, [_trace_for_row(r, frozen, sessions) for r in rows]
+
+
+def _trace_for_row(r, frozen, sessions):
+    out = E2 / "evidence" / r["evidence"]
+    assert out.parent == E2 / "evidence" and not (out / "quarantine.json").exists()
+    b, score = _read(out / "trial.json"), _read(out / "score.json")
+    assert b["protocol"] == frozen["protocol"] == r["protocol"]
+    assert r["session"] == score["session"] == (out / "session.lock").read_text()
+    log = _lines(out / "events.jsonl")
+    assert log[0]["kind"] == "start" and log[0]["session"] == r["session"]
+    tools = [x for x in log[1:] if x["kind"] == "tool"]
+    path, = [p for p in sessions if p.name == score["file"]]
+    turns = _assistant_turns(path, r["session"])
+    calls = [c["id"] for m in turns for c in m["content"] if c["type"] == "toolCall"]
+    assert calls == [x["id"] for x in tools] and len(calls) == len(set(calls))
+    return {"binding": b, "session": r["session"], "turns": turns, "tools": tools}
+
+
+def _assistant_turns(path, session):
+    entries = _lines(path)
+    assert entries[0]["id"] == session
+    messages = [e["message"] for e in entries if "message" in e]
+    return [m for m in messages if m["role"] == "assistant"]
 
 
 REPLAY = r"""
@@ -289,6 +294,16 @@ process.stdout.write(JSON.stringify({hits}));
 """
 
 
+def _assert_ledger_reconstruction_agrees(traces, hits):
+    """Independent ledger reconstruction (driver.py audit) agrees with the JavaScript decision on every trace."""
+    for trace, found in zip(traces, hits, strict=True):
+        if trace["binding"]["arm"] != "structured":
+            assert found == []
+            continue
+        assert reconcile_stop_transcript(trace["turns"], trace["tools"], trace["binding"]["initial"]) == \
+            [h["id"] for h in found]
+
+
 @NODE
 @pytest.mark.skipif(not (E2 / "E2-trials.csv").is_file() or not ARCHIVED.is_file(),
                     reason="frozen E2 evidence is not present on this host")
@@ -308,13 +323,7 @@ def test_frozen_e2_traces_replay_identically_through_production_rule(tmp_path):
         {o: (a["turn"], a["digest"]) for o, a in archived.items()}
     assert [o for o, a in archived.items() if a["independent_pass"]] == [15]
 
-    # Independent ledger reconstruction (driver.py audit) agrees with the JavaScript decision on every trace.
-    for trace, found in zip(traces, hits, strict=True):
-        if trace["binding"]["arm"] != "structured":
-            assert found == []
-            continue
-        assert reconcile_stop_transcript(trace["turns"], trace["tools"], trace["binding"]["initial"]) == \
-            [h["id"] for h in found]
+    _assert_ledger_reconstruction_agrees(traces, hits)
     assert {p: _sha(p.read_bytes()) for p in before} == before  # frozen evidence untouched
 
 

@@ -6,6 +6,7 @@ import itertools
 import math
 from collections import defaultdict
 from copy import deepcopy
+from dataclasses import dataclass, field
 from statistics import median
 from typing import Literal
 
@@ -14,6 +15,23 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from ..models import InferenceProfile, canonical_json
 
 Knob = Literal["threads", "context_size", "gpu_layers", "cpu_moe_layers", "draft_depth", "kv_cache", "expert_io"]
+
+
+_AXIS_LIMITS = {"draft_depth": (0, 2), "gpu_layers": (0, 999), "cpu_moe_layers": (0, 32),
+                "threads": (1, 1024), "context_size": (1, 2**31 - 1)}
+_AXIS_CHOICES = {"kv_cache": ("f16", "q8_0"), "expert_io": ("direct", "mmap")}
+
+
+def _validate_axis(key: str, values: list[StrictInt | StrictStr]) -> None:
+    if not values or len(set(values)) != len(values):
+        raise ValueError(f"expected distinct nonempty settings for {key}")
+    for value in values:
+        if key in _AXIS_LIMITS:
+            lo, hi = _AXIS_LIMITS[key]
+            if type(value) is not int or not lo <= value <= hi:
+                raise ValueError(f"invalid {key}")
+        elif value not in _AXIS_CHOICES[key]:
+            raise ValueError(f"invalid {key}")
 
 
 class SearchGrid(BaseModel):
@@ -29,19 +47,8 @@ class SearchGrid(BaseModel):
         names = sorted(self.axes)
         if math.prod(len(values) for values in self.axes.values()) > 4096:
             raise ValueError("trial grid exceeds 4096 combinations")
-        limits = {"draft_depth": (0, 2), "gpu_layers": (0, 999), "cpu_moe_layers": (0, 32),
-                  "threads": (1, 1024), "context_size": (1, 2**31 - 1)}
-        choices = {"kv_cache": ("f16", "q8_0"), "expert_io": ("direct", "mmap")}
         for key, values in self.axes.items():
-            if not values or len(set(values)) != len(values):
-                raise ValueError(f"expected distinct nonempty settings for {key}")
-            for value in values:
-                if key in limits:
-                    lo, hi = limits[key]
-                    if type(value) is not int or not lo <= value <= hi:
-                        raise ValueError(f"invalid {key}")
-                elif value not in choices[key]:
-                    raise ValueError(f"invalid {key}")
+            _validate_axis(key, values)
         trials = []
         for combination in itertools.product(*(self.axes[name] for name in names)):
             options = deepcopy(profile.options) | dict(zip(names, combination, strict=True))
@@ -73,13 +80,8 @@ class Review(BaseModel):
     speculative_acceptance_rate: float | None = Field(default=None, ge=0, le=1)
 
 
-def _switch_costs(report: dict, rows: list[dict]) -> list[dict]:
-    """Measure changes in the requested model without assuming a cache hit or a reload."""
-    if (len(rows) != 2 or len(report["summary"]) != 2
-            or any(s["shape"] != "model-switch" for s in report["summary"])):
-        raise ValueError("mixed artifacts require a dedicated model-switch experiment")
-    if any(row["median_round_seconds"] is None for row in rows):
-        return []
+def _switch_groups(report: dict) -> dict[tuple[str, bool], list[float]]:
+    """Batch wall times keyed by (profile, whether the previous request used a different profile)."""
     runs = sorted((r for p in report["profiles"] for r in p["runs"]), key=lambda r: r["ordinal"])
     groups = defaultdict(list)
     previous = None
@@ -90,6 +92,17 @@ def _switch_costs(report: dict, rows: list[dict]) -> list[dict]:
         if previous is not None:
             groups[current, current != previous].append(run["batch_wall_seconds"])
         previous = current
+    return groups
+
+
+def _switch_costs(report: dict, rows: list[dict]) -> list[dict]:
+    """Measure changes in the requested model without assuming a cache hit or a reload."""
+    if (len(rows) != 2 or len(report["summary"]) != 2
+            or any(s["shape"] != "model-switch" for s in report["summary"])):
+        raise ValueError("mixed artifacts require a dedicated model-switch experiment")
+    if any(row["median_round_seconds"] is None for row in rows):
+        return []
+    groups = _switch_groups(report)
     costs = []
     for row in rows:
         name = row["profile_id"]
@@ -101,15 +114,25 @@ def _switch_costs(report: dict, rows: list[dict]) -> list[dict]:
     return costs
 
 
-def recommend(report: dict, reviews: list[Review] | None = None) -> dict:
-    """Minimize median full-round elapsed time, counting a concurrent batch once."""
+@dataclass
+class _Evidence:
+    """Review index plus the provenance and result digests collected across every profile."""
+
+    reviews: list[Review] | None
+    checks: dict[str, Review]
+    origins: set = field(default_factory=set)
+    digests: dict[str, str] = field(default_factory=dict)
+
+
+def _review_index(reviews: list[Review] | None) -> dict[str, Review]:
     checks = {review.request_id: review for review in reviews or ()}
     if len(checks) != len(reviews or ()) or len({r.evaluator for r in checks.values()}) > 1:
         raise ValueError("duplicate or inconsistent external reviews")
-    rows, scores, digests = [], [], {}
+    return checks
+
+
+def _required_assignments(report: dict) -> dict[str, set]:
     required = defaultdict(set)
-    origins = set()
-    artifacts = set()
     for entry in report["summary"]:
         if type(entry["planned"]) is not int or not 1 <= entry["planned"] <= 100:
             raise ValueError("invalid campaign size")
@@ -120,49 +143,79 @@ def recommend(report: dict, reviews: list[Review] | None = None) -> dict:
     if (not required or len({frozenset(keys) for keys in required.values()}) != 1
             or set(ids) != required.keys() or len(ids) != len(required)):
         raise ValueError("unequal workload assignments")
+    return required
+
+
+def _audit_run(run: dict, profile_id: str, expected: set, observed: set, evidence: _Evidence) -> tuple:
+    """Check one run's provenance and identity; return its key, request id, result digest and success."""
+    key = (run["workload"], run["repetition"])
+    request = run["request_id"]
+    result = run["result"]
+    evidence.origins.add(run.get("provenance"))
+    if len(evidence.origins) != 1 or not evidence.origins <= {"simulated", "measured"}:
+        raise ValueError("invalid or mixed campaign provenance")
+    if (key not in expected or key in observed or request in evidence.digests
+            or run["profile_id"] != profile_id or result["request_id"] != request):
+        raise ValueError("ambiguous attempt")
+    observed.add(key)
+    digest = hashlib.sha256(canonical_json(result).encode()).hexdigest()
+    evidence.digests[request] = digest
+    good = result["success"] is True and bool((result.get("output") or "").strip())
+    return key, request, digest, good
+
+
+def _record_batch_wall(batches: dict, batch: tuple, wall: object) -> None:
+    if type(wall) not in (int, float) or not math.isfinite(wall) or wall < 0 or batches.setdefault(batch, wall) != wall:
+        raise ValueError("invalid batch timing")
+
+
+def _median_round_seconds(batches: dict, verified: dict) -> float | None:
+    rounds = defaultdict(float)
+    for batch, seconds in batches.items():
+        rounds[batch[0]] += seconds + verified.get(batch, 0)
+        if not math.isfinite(rounds[batch[0]]):
+            raise ValueError("nonfinite round time")
+    return median(rounds.values()) if rounds else None
+
+
+def _score_target(target: dict, required: dict[str, set], evidence: _Evidence) -> tuple:
+    """Return the validated profile, its report row and its score (``None`` unless complete and good)."""
+    profile = InferenceProfile.model_validate(target["profile"])
+    batches, verified, observed = {}, {}, set()
+    good = True
+    for run in target["runs"]:
+        key, request, digest, run_good = _audit_run(run, profile.id, required[profile.id], observed, evidence)
+        good &= run_good
+        batch = (key[1], run["batch"])
+        _record_batch_wall(batches, batch, run["batch_wall_seconds"])
+        if evidence.reviews is not None:
+            review = evidence.checks.pop(request, None)
+            if not review or review.result_sha256 != digest:
+                raise ValueError("missing or mismatched external review")
+            good &= review.passed
+            verified[batch] = verified.get(batch, 0) + review.verification_seconds
+    median_round = _median_round_seconds(batches, verified)
+    complete = median_round is not None and observed == required[profile.id]
+    score = median_round if complete and good else None
+    if score is not None and not math.isfinite(score):
+        raise ValueError("nonfinite median round time")
+    row = {"profile_id": profile.id, "profile_fingerprint": profile.fingerprint,
+           "complete": complete, "median_round_seconds": score}
+    return profile, row, score
+
+
+def recommend(report: dict, reviews: list[Review] | None = None) -> dict:
+    """Minimize median full-round elapsed time, counting a concurrent batch once."""
+    evidence = _Evidence(reviews, _review_index(reviews))
+    required = _required_assignments(report)
+    rows, scores, artifacts = [], [], set()
     for target in report["profiles"]:
-        profile = InferenceProfile.model_validate(target["profile"])
+        profile, row, score = _score_target(target, required, evidence)
         artifacts.add(profile.artifact.key)
-        batches, verified, observed = {}, {}, set()
-        good = True
-        for run in target["runs"]:
-            key = (run["workload"], run["repetition"])
-            request = run["request_id"]
-            result = run["result"]
-            origins.add(run.get("provenance"))
-            if len(origins) != 1 or not origins <= {"simulated", "measured"}:
-                raise ValueError("invalid or mixed campaign provenance")
-            if (key not in required[profile.id] or key in observed or request in digests
-                    or run["profile_id"] != profile.id or result["request_id"] != request):
-                raise ValueError("ambiguous attempt")
-            observed.add(key)
-            digest = hashlib.sha256(canonical_json(result).encode()).hexdigest()
-            digests[request] = digest
-            good &= result["success"] is True and bool((result.get("output") or "").strip())
-            batch = (key[1], run["batch"])
-            wall = run["batch_wall_seconds"]
-            if type(wall) not in (int, float) or not math.isfinite(wall) or wall < 0 or batches.setdefault(batch, wall) != wall:
-                raise ValueError("invalid batch timing")
-            if reviews is not None:
-                review = checks.pop(request, None)
-                if not review or review.result_sha256 != digest:
-                    raise ValueError("missing or mismatched external review")
-                good &= review.passed
-                verified[batch] = verified.get(batch, 0) + review.verification_seconds
-        rounds = defaultdict(float)
-        for batch, seconds in batches.items():
-            rounds[batch[0]] += seconds + verified.get(batch, 0)
-            if not math.isfinite(rounds[batch[0]]):
-                raise ValueError("nonfinite round time")
-        complete = bool(rounds) and observed == required[profile.id]
-        score = median(rounds.values()) if complete and good else None
-        if score is not None and not math.isfinite(score):
-            raise ValueError("nonfinite median round time")
+        rows.append(row)
         if score is not None:
             scores.append((score, profile.id))
-        rows.append({"profile_id": profile.id, "profile_fingerprint": profile.fingerprint,
-                     "complete": complete, "median_round_seconds": score})
-    if checks:
+    if evidence.checks:
         raise ValueError("unrelated review")
     scores.sort()
     winner = None
@@ -172,7 +225,7 @@ def recommend(report: dict, reviews: list[Review] | None = None) -> dict:
     elif len(scores) >= 2 and scores[0][0] < scores[1][0]:
         winner = scores[0][1]
     return {"plan_digest": report["plan_digest"], "promotion": "none", "eligible_for_dispatch": False,
-            "provenance": next(iter(origins), None),
+            "provenance": next(iter(evidence.origins), None),
             "basis": "elapsed" if reviews is None else "elapsed_plus_external_checks",
-            "profiles": rows, "result_sha256": digests, "candidate_for_retest": winner,
+            "profiles": rows, "result_sha256": evidence.digests, "candidate_for_retest": winner,
             "reviews": [review.model_dump(exclude_none=True) for review in reviews or ()], **extra}

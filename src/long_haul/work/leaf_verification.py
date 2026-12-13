@@ -520,6 +520,17 @@ def assert_no_sealed_leak(text: str, plan: VerificationPlan, grade: SealedGrade 
 
 
 # ------------------------------------------------------------------------------- stop-rule ledger reconciliation
+def _green_check_digest(call: Mapping[str, Any], act: Mapping[str, Any], seen: set[str], initial: str) -> str | None:
+    """The unchanged-tree digest when this single tool call is a fresh, complete, passing public check."""
+    receipt = act.get("receipt") or {}
+    if (call.get("id") not in seen and call.get("name") == "bash" and call.get("arguments") == {"check": "public"}
+            and act.get("check") == "public" and act.get("exit") == 0 and not act.get("error")
+            and act.get("before") == act.get("after") != initial and receipt.get("passed") is True
+            and receipt.get("digest") == act.get("after")):
+        return act["after"]
+    return None
+
+
 def reconcile_stop_transcript(turns: Sequence[Mapping[str, Any]], tools: Sequence[Mapping[str, Any]],
                               initial: str) -> list[str]:
     """Independent Python reconstruction of E2.1 stop triggers from a Pi transcript and tool ledger.
@@ -537,13 +548,7 @@ def reconcile_stop_transcript(turns: Sequence[Mapping[str, Any]], tools: Sequenc
         cursor += len(batch)
         key = None
         if len(batch) == 1 and message.get("stopReason") == "toolUse":
-            call, act = batch[0], activity[0]
-            receipt = act.get("receipt") or {}
-            if (call.get("id") not in seen and call.get("name") == "bash" and call.get("arguments") == {"check": "public"}
-                    and act.get("check") == "public" and act.get("exit") == 0 and not act.get("error")
-                    and act.get("before") == act.get("after") != initial and receipt.get("passed") is True
-                    and receipt.get("digest") == act.get("after")):
-                key = act["after"]
+            key = _green_check_digest(batch[0], activity[0], seen, initial)
         for call in batch:
             seen.add(call.get("id"))
         streak = 0 if key is None else streak + 1 if key == previous else 1

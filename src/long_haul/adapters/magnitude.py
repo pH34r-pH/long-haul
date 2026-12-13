@@ -118,6 +118,10 @@ def _content(reply: dict, model_id: str) -> str:
     return message["content"]
 
 
+def _exact_model(model: object) -> bool:
+    return isinstance(model, str) and bool(model.strip()) and model == model.strip()
+
+
 class MagnitudeAdapter:
     """Use an externally managed Magnitude ACN service. The host owns exclusion."""
 
@@ -128,21 +132,31 @@ class MagnitudeAdapter:
             raise ValueError("explicit loopback port required")
         if type(max_json_bytes) is not int or max_json_bytes <= 0:
             raise ValueError("positive JSON byte limit required")
+        self._check_binding(binding, port)
+        self._binding = binding.model_copy(deep=True)
+        self._port, self._limit = port, max_json_bytes
+
+    @classmethod
+    def _owned(cls, binding: ProfileValidation) -> bool:
+        return (binding.runtime.runtime_id == cls.runtime_id and bool((binding.runtime.build_id or "").strip())
+                and bool(binding.profile_fingerprint) and binding.strategy == "managed")
+
+    @staticmethod
+    def _exact_options(binding: ProfileValidation, bound_port: object, port: int) -> bool:
+        return (not binding.options.keys() - {"model_id", "server_port", "transport"}
+                and binding.options.get("transport", "magnitude") == "magnitude"
+                and type(bound_port) is int and bound_port == port)
+
+    @classmethod
+    def _check_binding(cls, binding: ProfileValidation, port: int) -> None:
         model = binding.options.get("model_id")
         bound_port = binding.options.get("server_port", port)
-        if (binding.runtime.runtime_id != self.runtime_id or not (binding.runtime.build_id or "").strip()
-                or not binding.profile_fingerprint or binding.strategy != "managed"
-                or not isinstance(model, str) or not model.strip() or model != model.strip()
-                or binding.options.keys() - {"model_id", "server_port", "transport"}
-                or binding.options.get("transport", "magnitude") != "magnitude"
-                or type(bound_port) is not int or bound_port != port):
+        if not (cls._owned(binding) and _exact_model(model) and cls._exact_options(binding, bound_port, port)):
             raise ValueError("expected an owner-bound managed Magnitude profile and exact model ID")
         if binding.state is ValidationState.SUPPORTED and (
                 binding.depth not in {ValidationDepth.EXECUTION, ValidationDepth.BENCHMARK}
                 or binding.provenance != "measured"):
             raise ValueError("supported binding requires measured execution evidence")
-        self._binding = binding.model_copy(deep=True)
-        self._port, self._limit = port, max_json_bytes
 
     def identity(self) -> RuntimeIdentity:
         return self._binding.runtime.model_copy(deep=True)

@@ -148,29 +148,8 @@ def build_dependency_closure(proposal: ProposalDraft) -> dict[str, Any]:
     }
 
 
-def build_ro_crate_metadata(proposal: ProposalDraft) -> dict[str, Any]:
-    part_paths = [
-        "experiment/protocol.md",
-        *(archive_path for _, _, archive_path in SOURCE_JSON_MEMBERS),
-        "dependency-closure.json",
-    ]
-    budget = proposal.resource_budget
-    file_entities = [
-        {
-            "@id": archive_path,
-            "@type": "File",
-            "encodingFormat": "application/json",
-        }
-        for _, _, archive_path in SOURCE_JSON_MEMBERS
-    ] + [
-        {
-            "@id": "dependency-closure.json",
-            "@type": "File",
-            "encodingFormat": "application/json",
-        }
-    ]
-
-    graph: list[dict[str, Any]] = [
+def _crate_root_entities(proposal: ProposalDraft, part_paths: list[str]) -> list[dict[str, Any]]:
+    return [
         {
             "@id": "ro-crate-metadata.json",
             "@type": "CreativeWork",
@@ -228,61 +207,88 @@ def build_ro_crate_metadata(proposal: ProposalDraft) -> dict[str, Any]:
                 {"@id": "experiment/acceptance.json"},
             ],
         },
+    ]
+
+
+def _planned_value(entity_id: str, technique: str, property_id: str, unit: str, value: int,
+                   reference: str) -> dict[str, Any]:
+    return {
+        "@id": entity_id,
+        "@type": "PropertyValue",
+        "measurementTechnique": technique,
+        "propertyID": property_id,
+        "unitText": unit,
+        "value": value,
+        "valueReference": {"@id": reference},
+    }
+
+
+def _unknown_observation(entity_id: str, property_id: str) -> dict[str, Any]:
+    return {
+        "@id": entity_id,
+        "@type": "PropertyValue",
+        "measurementTechnique": "no execution attempt has been made",
+        "propertyID": property_id,
+        "value": "unknown",
+    }
+
+
+def _crate_measurement_entities(budget: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        _planned_value(
+            "#assignment-wall-cap",
+            "preregistered per-assignment wall-clock ceiling including at most one repair",
+            "maximum wall-clock duration per assignment",
+            "seconds",
+            int(budget["max_wall_seconds_per_assignment"]),
+            "experiment/resource-budget.json",
+        ),
+        _planned_value(
+            "#campaign-assignment-wall-cap",
+            "preregistered total campaign assignment wall-clock ceiling",
+            "maximum total assignment wall-clock duration",
+            "seconds",
+            int(budget["max_total_assignment_wall_seconds"]),
+            "experiment/resource-budget.json",
+        ),
+        _planned_value(
+            "#planned-assignments",
+            "preregistered counterbalanced paired pilot design",
+            "planned paired assignment count",
+            "assignments",
+            int(budget["total_assignments"]),
+            "experiment/workload.json",
+        ),
+        _unknown_observation("#observed-wall-unknown", "observed wall-clock duration"),
+        _unknown_observation("#observed-vram-unknown", "observed peak accelerator memory"),
+        _unknown_observation("#observed-ram-unknown", "observed peak host process memory"),
+        _unknown_observation("#observed-energy-unknown", "observed incremental energy consumption"),
+    ]
+
+
+def build_ro_crate_metadata(proposal: ProposalDraft) -> dict[str, Any]:
+    part_paths = [
+        "experiment/protocol.md",
+        *(archive_path for _, _, archive_path in SOURCE_JSON_MEMBERS),
+        "dependency-closure.json",
+    ]
+    file_entities = [
         {
-            "@id": "#assignment-wall-cap",
-            "@type": "PropertyValue",
-            "measurementTechnique": "preregistered per-assignment wall-clock ceiling including at most one repair",
-            "propertyID": "maximum wall-clock duration per assignment",
-            "unitText": "seconds",
-            "value": int(budget["max_wall_seconds_per_assignment"]),
-            "valueReference": {"@id": "experiment/resource-budget.json"},
-        },
+            "@id": archive_path,
+            "@type": "File",
+            "encodingFormat": "application/json",
+        }
+        for _, _, archive_path in SOURCE_JSON_MEMBERS
+    ] + [
         {
-            "@id": "#campaign-assignment-wall-cap",
-            "@type": "PropertyValue",
-            "measurementTechnique": "preregistered total campaign assignment wall-clock ceiling",
-            "propertyID": "maximum total assignment wall-clock duration",
-            "unitText": "seconds",
-            "value": int(budget["max_total_assignment_wall_seconds"]),
-            "valueReference": {"@id": "experiment/resource-budget.json"},
-        },
-        {
-            "@id": "#planned-assignments",
-            "@type": "PropertyValue",
-            "measurementTechnique": "preregistered counterbalanced paired pilot design",
-            "propertyID": "planned paired assignment count",
-            "unitText": "assignments",
-            "value": int(budget["total_assignments"]),
-            "valueReference": {"@id": "experiment/workload.json"},
-        },
-        {
-            "@id": "#observed-wall-unknown",
-            "@type": "PropertyValue",
-            "measurementTechnique": "no execution attempt has been made",
-            "propertyID": "observed wall-clock duration",
-            "value": "unknown",
-        },
-        {
-            "@id": "#observed-vram-unknown",
-            "@type": "PropertyValue",
-            "measurementTechnique": "no execution attempt has been made",
-            "propertyID": "observed peak accelerator memory",
-            "value": "unknown",
-        },
-        {
-            "@id": "#observed-ram-unknown",
-            "@type": "PropertyValue",
-            "measurementTechnique": "no execution attempt has been made",
-            "propertyID": "observed peak host process memory",
-            "value": "unknown",
-        },
-        {
-            "@id": "#observed-energy-unknown",
-            "@type": "PropertyValue",
-            "measurementTechnique": "no execution attempt has been made",
-            "propertyID": "observed incremental energy consumption",
-            "value": "unknown",
-        },
+            "@id": "dependency-closure.json",
+            "@type": "File",
+            "encodingFormat": "application/json",
+        }
+    ]
+    graph: list[dict[str, Any]] = [
+        *_crate_root_entities(proposal, part_paths),
+        *_crate_measurement_entities(proposal.resource_budget),
         {
             "@id": "https://www.apache.org/licenses/LICENSE-2.0",
             "@type": "CreativeWork",

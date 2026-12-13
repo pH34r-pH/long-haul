@@ -69,13 +69,17 @@ def _chunk(model: str, delta: dict[str, Any], finish: str | None, created: int) 
     return b"data: " + json.dumps(body).encode() + b"\n\n"
 
 
+_Gate = Callable[[], None]
+
+
 class ApiProxy(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
     def __init__(self, engine: Engine, keys: ScopedKeys, model_id: str, label: str,
-                 gate: Callable[[], None] = lambda: None, port: int = 0):
-        self.engine, self.keys, self.model_id, self.label, self.gate = engine, keys, model_id, label, gate
+                 gate: _Gate | None = None, port: int = 0):
+        self.engine, self.keys, self.model_id, self.label = engine, keys, model_id, label
+        self.gate = gate or (lambda: None)
         super().__init__(("127.0.0.1", port), _ProxyHandler)
 
     @property
@@ -96,15 +100,15 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
     def _json(self, status: int, value: Any) -> None:
         body = json.dumps(value).encode()
+        headers = {"Content-Type": "application/json", "Content-Length": str(len(body)), "Cache-Control": "no-store"}
         self.send_response(status)
-        for k, v in (("Content-Type", "application/json"), ("Content-Length", str(len(body))),
-                     ("Cache-Control", "no-store")):
-            self.send_header(k, v)
+        for name, content in headers.items():
+            self.send_header(name, content)
         self.end_headers()
         self.wfile.write(body)
 
-    def _error(self, status: int, message: str, kind: str) -> None:
-        self._json(status, {"error": {"message": message, "type": kind, "code": kind}})
+    def _error(self, status: int, detail: str, code: str) -> None:
+        self._json(status, {"error": {"message": detail, "type": code, "code": code}})
 
     def _authorized(self) -> bool:
         if self.headers.get("Host") not in self.server.hosts:

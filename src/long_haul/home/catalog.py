@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
 CATALOG_SCHEMA = 1
@@ -169,7 +169,9 @@ class Ed25519Verifier:
     def verify(self, message: bytes, signature: bytes) -> bool:
         try:
             from cryptography.exceptions import InvalidSignature
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+                Ed25519PublicKey,
+            )
         except ImportError as error:  # pragma: no cover - environment dependent
             raise CatalogError("verifier_unavailable", "Ed25519 verification needs the cryptography package") from error
         try:

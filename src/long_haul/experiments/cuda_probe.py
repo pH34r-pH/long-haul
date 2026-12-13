@@ -18,10 +18,7 @@ _UUID = re.compile(r"gpu-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.ASCII 
 _H2D, _D2H, _D2D = 1, 2, 3  # cudaMemcpyKind
 
 
-def measure_cuda(*, library: Path, device_uuid: str, peer_uuid: str | None = None) -> dict[str, float]:
-    """Time synchronized payload bytes/s. Peer copies go from device_uuid to peer_uuid."""
-    from ..bounded_process import run_bounded
-
+def _checked_ids(library: Path, device_uuid: str, peer_uuid: str | None) -> list[str]:
     if not library.is_absolute() or not library.is_file():
         raise ValueError("CUDA calibration requires an absolute path to an existing trusted runtime library")
     ids = [device_uuid] if peer_uuid is None else [device_uuid, peer_uuid]
@@ -30,6 +27,25 @@ def measure_cuda(*, library: Path, device_uuid: str, peer_uuid: str | None = Non
     ids = [key.lower() for key in ids]
     if len(set(ids)) != len(ids):
         raise ValueError("peer calibration requires two distinct GPU UUIDs")
+    return ids
+
+
+def _parse_rates(stdout: bytes, expected: set[str]) -> dict[str, float]:
+    try:
+        rates = json.loads(stdout)
+    except (ValueError, RecursionError) as exc:
+        raise RuntimeError("invalid CUDA calibration output") from exc
+    if (not isinstance(rates, dict) or rates.keys() != expected
+            or any(type(rate) is not float or not math.isfinite(rate) or rate <= 0 for rate in rates.values())):
+        raise RuntimeError("invalid CUDA calibration rates")
+    return rates
+
+
+def measure_cuda(*, library: Path, device_uuid: str, peer_uuid: str | None = None) -> dict[str, float]:
+    """Time synchronized payload bytes/s. Peer copies go from device_uuid to peer_uuid."""
+    from ..bounded_process import run_bounded
+
+    ids = _checked_ids(library, device_uuid, peer_uuid)
     # Respect the caller's existing device mask. The child verifies UUIDs before allocating.
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP", "CUDA_VISIBLE_DEVICES",
                                           "CUDA_DEVICE_ORDER") if key in os.environ}
@@ -43,14 +59,7 @@ def measure_cuda(*, library: Path, device_uuid: str, peer_uuid: str | None = Non
     expected = {"host_to_device", "device_to_host", "device_copy"}
     if peer_uuid is not None:
         expected.add("peer_copy")
-    try:
-        rates = json.loads(result.stdout)
-    except (ValueError, RecursionError) as exc:
-        raise RuntimeError("invalid CUDA calibration output") from exc
-    if (not isinstance(rates, dict) or rates.keys() != expected
-            or any(type(rate) is not float or not math.isfinite(rate) or rate <= 0 for rate in rates.values())):
-        raise RuntimeError("invalid CUDA calibration rates")
-    return rates
+    return _parse_rates(result.stdout, expected)
 
 
 def _call(function, *args):

@@ -12,7 +12,10 @@ from pydantic import ValidationError
 from long_haul.engine_cli import main as engine_cli_main
 from long_haul.events.anchors import FileAnchorSink
 from long_haul.events.store import EventStore
-from long_haul.experiments.bottlenecks import canonical_bottlenecks_bytes, detect_bottlenecks
+from long_haul.experiments.bottlenecks import (
+    canonical_bottlenecks_bytes,
+    detect_bottlenecks,
+)
 from long_haul.experiments.compiler_handoff import (
     DEFAULT_COMPILER_ROOT,
     CompilerHandoffError,
@@ -22,7 +25,10 @@ from long_haul.experiments.compiler_handoff import (
     write_draft_recipe,
 )
 from long_haul.experiments.leaf_history import import_history
-from long_haul.experiments.leaf_metrics import canonical_metrics_bytes, reduce_leaf_metrics
+from long_haul.experiments.leaf_metrics import (
+    canonical_metrics_bytes,
+    reduce_leaf_metrics,
+)
 from long_haul.experiments.proposals import (
     E3_RESERVED_FIXTURES,
     ProposalDraft,
@@ -49,18 +55,8 @@ EXPECTED_RECIPE_FILES = {
 }
 
 
-def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_path: Path):
-    """Full CPU/offline validation gate:
-    1. Ingest real E1/E2/E2.1 receipts into a temp anchored EventStore.
-    2. Rebuild cohort metrics twice -> byte-identical.
-    3. Detect real bottlenecks.
-    4. Synthesize ``leaf-boundary-feedback-v1`` twice -> canonical bytes identical & E3 reservations preserved.
-    5. Compile TWICE with actual ``experiment_compiler`` -> retained SHA-256 matches both & verifies cleanly.
-    6. Mutate protocol & evaluator files -> assert ``verify`` FAILS!
-    """
-    assert PHASE_E_ROOT.is_dir(), f"expected retained Phase E receipts at {PHASE_E_ROOT}"
-    assert (DEFAULT_COMPILER_ROOT / "experiment_compiler" / "__init__.py").is_file()
-
+def _ingest_and_detect(tmp_path: Path) -> EventStore:
+    """Steps 1-3: ingest the real receipts, then rebuild metrics and bottlenecks twice (byte-identical)."""
     anchor_path = tmp_path / "anchor" / "head.json"
     store = EventStore(tmp_path / "store" / "events.jsonl", anchor_sink=FileAnchorSink(anchor_path))
 
@@ -81,7 +77,10 @@ def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_p
     assert bottlenecks_1["finding_count"] >= 3
     rule_ids = {f["rule_id"] for f in bottlenecks_1["findings"]}
     assert {"public_green_independent_red", "repeated_green_checks", "low_useful_yield"} <= rule_ids
+    return store
 
+
+def _synthesize_twice(store: EventStore):
     # 4. Synthesize leaf-boundary-feedback-v1 twice -> canonical bytes identical
     draft_1 = select_proposal(synthesize_proposals(store), recipe_id="leaf-boundary-feedback-v1")
     draft_2 = select_proposal(synthesize_proposals(store), recipe_id="leaf-boundary-feedback-v1")
@@ -97,7 +96,10 @@ def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_p
     assert draft_1.resource_budget["max_total_assignment_wall_seconds"] == 14400
     assert draft_1.acceptance["pilot_decision_rule"]["min_additional_paired_first_pass_wins"] == 2
     assert len(draft_1.evidence_inventory["corroborating_e1_boundary_cohorts"]) == 4
+    return draft_1, draft_2
 
+
+def _emit_and_compile_twice(tmp_path: Path, draft_1, draft_2) -> tuple[Path, Path, str]:
     # 5. Emit recipe directory twice and compile TWICE with actual experiment_compiler
     dir_1 = tmp_path / "build1" / "leaf-boundary-feedback-v1"
     dir_2 = tmp_path / "build2" / "leaf-boundary-feedback-v1"
@@ -125,7 +127,10 @@ def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_p
     assert verify_report["lifecycle"]["attemptCount"] == 0
     assert verify_report["lifecycle"]["processRunCrate"] is False
     assert verify_report["lifecycle"]["potentialActionCount"] == 1
+    return dir_1, zip_1, retained_sha256
 
+
+def _assert_source_tampering_fails(tmp_path: Path, dir_1: Path, zip_1: Path, retained_sha256: str) -> None:
     # 6a. Mutate source/protocol.md on disk -> verify_draft and compile_draft MUST FAIL
     tampered_dir = tmp_path / "tampered-source" / "leaf-boundary-feedback-v1"
     shutil.copytree(dir_1, tampered_dir)
@@ -139,6 +144,8 @@ def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_p
     with pytest.raises(CompilerHandoffError, match="source integrity mismatch for source/protocol.md"):
         compile_draft(tampered_dir / "experiment.json", tmp_path / "tampered-source" / "out.zip")
 
+
+def _assert_archive_tampering_fails(tmp_path: Path, zip_1: Path, retained_sha256: str) -> None:
     # 6b. Mutate experiment/protocol.md inside the compiled ZIP archive -> actual experiment_compiler verify MUST FAIL
     tampered_zip = tmp_path / "tampered-archive.zip"
     with zipfile.ZipFile(zip_1, "r") as src_zf, zipfile.ZipFile(tampered_zip, "w", compression=zipfile.ZIP_DEFLATED) as dst_zf:
@@ -153,6 +160,8 @@ def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_p
     with pytest.raises(CompilerHandoffError, match="experiment_compiler verify failed"):
         verify_draft(tampered_zip, expected_sha256=retained_sha256)
 
+
+def _assert_altered_recipe_fails(tmp_path: Path, draft_1, dir_1: Path, retained_sha256: str) -> None:
     # 6c. Re-emit a legitimately re-hashed recipe with altered protocol text -> actual experiment_compiler verify
     # against original recipe OR original retained expected_sha256 MUST FAIL
     altered_draft = draft_1.model_copy(
@@ -173,6 +182,8 @@ def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_p
     with pytest.raises(CompilerHandoffError, match="Package manifest differs from reviewed recipe"):
         verify_draft(altered_zip, recipe_path=dir_1 / "experiment.json")
 
+
+def _assert_grader_tampering_fails(tmp_path: Path, dir_1: Path, zip_1: Path, retained_sha256: str) -> None:
     # 6d. Mutate source/grader-contract.json (evaluator identity) -> verify_draft MUST FAIL
     grader_tampered = tmp_path / "tampered-grader" / "leaf-boundary-feedback-v1"
     shutil.copytree(dir_1, grader_tampered)
@@ -182,6 +193,27 @@ def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_p
     grader_path.write_text(json.dumps(grader_doc, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     with pytest.raises(CompilerHandoffError, match="source integrity mismatch for source/grader-contract.json"):
         verify_draft(zip_1, recipe_path=grader_tampered / "experiment.json", expected_sha256=retained_sha256)
+
+
+def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_path: Path):
+    """Full CPU/offline validation gate:
+    1. Ingest real E1/E2/E2.1 receipts into a temp anchored EventStore.
+    2. Rebuild cohort metrics twice -> byte-identical.
+    3. Detect real bottlenecks.
+    4. Synthesize ``leaf-boundary-feedback-v1`` twice -> canonical bytes identical & E3 reservations preserved.
+    5. Compile TWICE with actual ``experiment_compiler`` -> retained SHA-256 matches both & verifies cleanly.
+    6. Mutate protocol & evaluator files -> assert ``verify`` FAILS!
+    """
+    assert PHASE_E_ROOT.is_dir(), f"expected retained Phase E receipts at {PHASE_E_ROOT}"
+    assert (DEFAULT_COMPILER_ROOT / "experiment_compiler" / "__init__.py").is_file()
+
+    store = _ingest_and_detect(tmp_path)
+    draft_1, draft_2 = _synthesize_twice(store)
+    dir_1, zip_1, retained_sha256 = _emit_and_compile_twice(tmp_path, draft_1, draft_2)
+    _assert_source_tampering_fails(tmp_path, dir_1, zip_1, retained_sha256)
+    _assert_archive_tampering_fails(tmp_path, zip_1, retained_sha256)
+    _assert_altered_recipe_fails(tmp_path, draft_1, dir_1, retained_sha256)
+    _assert_grader_tampering_fails(tmp_path, dir_1, zip_1, retained_sha256)
 
 
 def test_proposal_identity_sensitivity_and_e3_reservation_guard():
@@ -259,6 +291,11 @@ def test_proposal_identity_sensitivity_and_e3_reservation_guard():
         )
 
 
+def _run_engine_cli(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
+    assert engine_cli_main(list(argv)) == 0
+    return capsys.readouterr().out
+
+
 def test_engine_cli_all_five_subcommands(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     store_path = tmp_path / "cli" / "events.jsonl"
     anchor_path = tmp_path / "cli" / "anchor.json"
@@ -268,82 +305,23 @@ def test_engine_cli_all_five_subcommands(tmp_path: Path, capsys: pytest.CaptureF
     handoff_out = tmp_path / "cli" / "handoff.json"
     recipe_dir = tmp_path / "cli" / "recipes" / "leaf-boundary-feedback-v1"
     package_zip = tmp_path / "cli" / "packages" / "leaf-boundary-feedback-v1.zip"
+    source = ["--store", str(store_path), "--anchor", str(anchor_path)]
+    recipe = ["--recipe-id", "leaf-boundary-feedback-v1"]
 
-    assert (
-        engine_cli_main(
-            [
-                "import-history",
-                "--store",
-                str(store_path),
-                "--anchor",
-                str(anchor_path),
-                "--phase-e",
-                str(PHASE_E_ROOT),
-            ]
-        )
-        == 0
-    )
-    imp_stdout = json.loads(capsys.readouterr().out)
-    assert imp_stdout["appended"] == 80
+    imported = _run_engine_cli(capsys, "import-history", *source, "--phase-e", str(PHASE_E_ROOT))
+    assert json.loads(imported)["appended"] == 80
 
-    assert (
-        engine_cli_main(
-            ["metrics", "--store", str(store_path), "--anchor", str(anchor_path), "--output", str(metrics_out)]
-        )
-        == 0
-    )
-    capsys.readouterr()
+    _run_engine_cli(capsys, "metrics", *source, "--output", str(metrics_out))
     assert json.loads(metrics_out.read_text(encoding="utf-8"))["overall"]["assignments"]["runs"] == 48
 
-    assert (
-        engine_cli_main(
-            ["detect", "--store", str(store_path), "--anchor", str(anchor_path), "--output", str(detect_out)]
-        )
-        == 0
-    )
-    capsys.readouterr()
+    _run_engine_cli(capsys, "detect", *source, "--output", str(detect_out))
     assert json.loads(detect_out.read_text(encoding="utf-8"))["finding_count"] >= 3
 
-    assert (
-        engine_cli_main(
-            [
-                "propose",
-                "--store",
-                str(store_path),
-                "--anchor",
-                str(anchor_path),
-                "--recipe-id",
-                "leaf-boundary-feedback-v1",
-                "--output",
-                str(propose_out),
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
+    _run_engine_cli(capsys, "propose", *source, *recipe, "--output", str(propose_out))
     assert json.loads(propose_out.read_text(encoding="utf-8"))["recipe_id"] == "leaf-boundary-feedback-v1"
 
-    assert (
-        engine_cli_main(
-            [
-                "handoff",
-                "--store",
-                str(store_path),
-                "--anchor",
-                str(anchor_path),
-                "--recipe-id",
-                "leaf-boundary-feedback-v1",
-                "--recipe-dir",
-                str(recipe_dir),
-                "--package",
-                str(package_zip),
-                "--output",
-                str(handoff_out),
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
+    _run_engine_cli(capsys, "handoff", *source, *recipe, "--recipe-dir", str(recipe_dir),
+                    "--package", str(package_zip), "--output", str(handoff_out))
     handoff_doc = json.loads(handoff_out.read_text(encoding="utf-8"))
     assert handoff_doc["compiled"] is True
     assert handoff_doc["verify_report"]["status"] == "integrity-verified"

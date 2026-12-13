@@ -149,6 +149,22 @@ def network_sample(link: Link, vessel_id: str) -> Sample:
                   latency_seconds=link.latency_ms / 1000, source=f"{link.kind} to {link.target} via {link.path}")
 
 
+def _cuda_samples(vessel: Vessel, cuda_library: Path, gpu: str | None, peer: str | None) -> tuple[list[Sample], list[str]]:
+    from .cuda_probe import measure_cuda
+
+    uuids = {r.id: r.metadata.get("device_uuid") for r in vessel.resources if r.kind.value == "gpu"}
+    if not uuids.get(gpu) or (peer is not None and (not uuids.get(peer) or uuids[peer] == uuids[gpu])):
+        raise ValueError("CUDA probes require distinct discovered GPUs with UUIDs")
+    try:
+        rates = measure_cuda(library=cuda_library, device_uuid=uuids[gpu], peer_uuid=uuids.get(peer))
+        if rates.keys() != (_GPU if peer else _GPU - {"peer_copy"}):
+            raise ValueError("incomplete CUDA measurement")
+        return [Sample(channel=k, bytes_per_second=(v,), source=f"cuda-copy/v1 {gpu} {peer or ''}".strip())
+                for k, v in sorted(rates.items())], []
+    except (OSError, RuntimeError, ValueError) as exc:
+        return [], [f"cuda: {exc}"]
+
+
 def calibrate(vessel: Vessel, *, storage: Path | None = None, network: Link | None = None,
               cuda_library: Path | None = None, gpu: str | None = None, peer: str | None = None) -> Calibration:
     """The caller supplies freshly discovered local inventory. Optional probes do not run implicitly."""
@@ -164,19 +180,9 @@ def calibrate(vessel: Vessel, *, storage: Path | None = None, network: Link | No
     if network is not None:
         samples.append(network_sample(network, vessel.id))
     if cuda_library is not None:
-        from .cuda_probe import measure_cuda
-
-        uuids = {r.id: r.metadata.get("device_uuid") for r in vessel.resources if r.kind.value == "gpu"}
-        if not uuids.get(gpu) or (peer is not None and (not uuids.get(peer) or uuids[peer] == uuids[gpu])):
-            raise ValueError("CUDA probes require distinct discovered GPUs with UUIDs")
-        try:
-            rates = measure_cuda(library=cuda_library, device_uuid=uuids[gpu], peer_uuid=uuids.get(peer))
-            if rates.keys() != (_GPU if peer else _GPU - {"peer_copy"}):
-                raise ValueError("incomplete CUDA measurement")
-            samples.extend(Sample(channel=k, bytes_per_second=(v,), source=f"cuda-copy/v1 {gpu} {peer or ''}".strip())
-                           for k, v in sorted(rates.items()))
-        except (OSError, RuntimeError, ValueError) as exc:
-            failures.append(f"cuda: {exc}")
+        cuda_samples, cuda_failures = _cuda_samples(vessel, cuda_library, gpu, peer)
+        samples.extend(cuda_samples)
+        failures.extend(cuda_failures)
     return Calibration(vessel_id=vessel.id, timestamp=datetime.now(UTC), provenance="measured",
                        hardware_fingerprint=hardware_fingerprint([vessel], [r.id for r in vessel.resources]),
                        samples=tuple(samples), failures=tuple(failures))

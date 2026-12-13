@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -177,7 +178,7 @@ def _primary_tag(tag_counts: Counter[str]) -> str | None:
         return None
     non_unknown = {k: v for k, v in tag_counts.items() if k != "unknown"}
     pool = non_unknown if non_unknown else dict(tag_counts)
-    return sorted(pool.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    return min(pool.items(), key=lambda kv: (-kv[1], kv[0]))[0]
 
 
 def _build_constituents(
@@ -206,20 +207,30 @@ def _build_constituents(
     return out
 
 
+@dataclass(frozen=True)
+class _FindingEvidence:
+    """The runs and measurements that support one detector finding."""
+
+    runs: Sequence[RunRecord]
+    triggered_runs: Sequence[RunRecord]
+    wasted_by_run: dict[str, int]
+    tag_counts: Counter[str]
+    measurements: dict[str, Any]
+    replay_triggers: Sequence[AttemptRecord] = ()
+    trigger_count_override: int | None = None
+
+
 def _make_finding(
-    *,
     cutoff: dict[str, Any],
     thresholds: DetectorThresholds,
     rule_id: RuleId,
     scope: Literal["exact_cohort", "comparable_cohort_group"],
-    runs: Sequence[RunRecord],
-    triggered_runs: Sequence[RunRecord],
-    wasted_by_run: dict[str, int],
-    tag_counts: Counter[str],
-    measurements: dict[str, Any],
-    replay_triggers: Sequence[AttemptRecord] = (),
-    trigger_count_override: int | None = None,
+    evidence: _FindingEvidence,
 ) -> dict[str, Any]:
+    runs, triggered_runs = evidence.runs, evidence.triggered_runs
+    wasted_by_run, tag_counts = evidence.wasted_by_run, evidence.tag_counts
+    replay_triggers, trigger_count_override = evidence.replay_triggers, evidence.trigger_count_override
+    measurements = evidence.measurements
     ordered_runs = sorted(runs, key=lambda r: r.run_id)
     ordered_trig = sorted(triggered_runs, key=lambda r: r.run_id)
     trig_ids = [r.run_id for r in ordered_trig]
@@ -292,15 +303,17 @@ def _eval_pg_ir(
         "timeout_failures": tags.get("timeout", 0),
     }
     return _make_finding(
-        cutoff=cutoff,
-        thresholds=thresholds,
-        rule_id="public_green_independent_red",
-        scope=scope,
-        runs=runs,
-        triggered_runs=trig,
-        wasted_by_run=wasted,
-        tag_counts=tags,
-        measurements=measurements,
+        cutoff,
+        thresholds,
+        "public_green_independent_red",
+        scope,
+        _FindingEvidence(
+            runs=runs,
+            triggered_runs=trig,
+            wasted_by_run=wasted,
+            tag_counts=tags,
+            measurements=measurements,
+        ),
     )
 
 
@@ -328,14 +341,10 @@ def _material_replay_shadow_trigger(rep: AttemptRecord, thresholds: DetectorThre
     )
 
 
-def _eval_repeated_green(
-    runs: Sequence[RunRecord],
-    replays: Sequence[AttemptRecord],
-    *,
-    scope: Literal["exact_cohort", "comparable_cohort_group"],
-    cutoff: dict[str, Any],
-    thresholds: DetectorThresholds,
-) -> dict[str, Any] | None:
+def _live_shadow_triggers(
+    runs: Sequence[RunRecord], thresholds: DetectorThresholds
+) -> tuple[list[RunRecord], dict[str, int], int, int]:
+    """Runs with a material live shadow trigger, their wasted wall time, and post-trigger tokens and requests."""
     live_trig_runs: list[RunRecord] = []
     wasted: dict[str, int] = {}
     post_tokens = 0
@@ -347,29 +356,50 @@ def _eval_repeated_green(
             wasted[run.run_id] = sum(a.verification.post_trigger_wall_ms or 0 for a in atts)
             post_tokens += sum(a.verification.post_trigger_generation_tokens or 0 for a in atts)
             post_requests += sum(a.verification.post_trigger_requests or 0 for a in atts)
+    return live_trig_runs, wasted, post_tokens, post_requests
 
-    live_ids = {r.run_id for r in live_trig_runs}
-    run_by_id = {r.run_id: r for r in runs}
-    eligible_replays: list[AttemptRecord] = []
+
+def _eligible_replays(
+    runs: Sequence[RunRecord],
+    replays: Sequence[AttemptRecord],
+    live_ids: set[str],
+    thresholds: DetectorThresholds,
+) -> list[AttemptRecord]:
+    """Material replay triggers whose origin run is in this cohort and has no live trigger of its own."""
+    run_ids = {r.run_id for r in runs}
+    eligible: list[AttemptRecord] = []
     for rep in replays:
         origin = rep.historical.replay_of_run_id if rep.historical is not None else None
-        if origin is None or origin not in run_by_id or origin in live_ids:
+        if origin is None or origin not in run_ids or origin in live_ids:
             continue
         if _material_replay_shadow_trigger(rep, thresholds):
-            eligible_replays.append(rep)
+            eligible.append(rep)
+    return eligible
+
+
+def _later_tool_calls(rep: AttemptRecord) -> int:
+    detail = rep.historical.detail if rep.historical is not None else {}
+    value = detail.get("later_tool_calls")
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _eval_repeated_green(
+    runs: Sequence[RunRecord],
+    replays: Sequence[AttemptRecord],
+    *,
+    scope: Literal["exact_cohort", "comparable_cohort_group"],
+    cutoff: dict[str, Any],
+    thresholds: DetectorThresholds,
+) -> dict[str, Any] | None:
+    live_trig_runs, wasted, post_tokens, post_requests = _live_shadow_triggers(runs, thresholds)
+    eligible_replays = _eligible_replays(runs, replays, {r.run_id for r in live_trig_runs}, thresholds)
 
     total_triggers = len(live_trig_runs) + len(eligible_replays)
     if total_triggers < thresholds.stop_min_triggers:
         return None
 
     replay_wall_ms = sum(r.verification.post_trigger_wall_ms or 0 for r in eligible_replays)
-    replay_tools = sum(
-        int(r.historical.detail["later_tool_calls"])
-        for r in eligible_replays
-        if r.historical is not None
-        and isinstance(r.historical.detail.get("later_tool_calls"), int)
-        and not isinstance(r.historical.detail.get("later_tool_calls"), bool)
-    )
+    replay_tools = sum(_later_tool_calls(r) for r in eligible_replays)
     tags = Counter(t for r in live_trig_runs for t in r.terminal_failure_tags)
     measurements = {
         "eligible_shadow_triggers": total_triggers,
@@ -383,17 +413,19 @@ def _eval_repeated_green(
         "replay_post_trigger_tool_calls": replay_tools,
     }
     return _make_finding(
-        cutoff=cutoff,
-        thresholds=thresholds,
-        rule_id="repeated_green_checks",
-        scope=scope,
-        runs=runs,
-        triggered_runs=live_trig_runs,
-        wasted_by_run=wasted,
-        tag_counts=tags,
-        measurements=measurements,
-        replay_triggers=eligible_replays,
-        trigger_count_override=total_triggers,
+        cutoff,
+        thresholds,
+        "repeated_green_checks",
+        scope,
+        _FindingEvidence(
+            runs=runs,
+            triggered_runs=live_trig_runs,
+            wasted_by_run=wasted,
+            tag_counts=tags,
+            measurements=measurements,
+            replay_triggers=eligible_replays,
+            trigger_count_override=total_triggers,
+        ),
     )
 
 
@@ -431,15 +463,17 @@ def _eval_missing_symbol_or_syntax(
         "comparable_assignments": len(runs),
     }
     return _make_finding(
-        cutoff=cutoff,
-        thresholds=thresholds,
-        rule_id="missing_symbol_or_syntax",
-        scope=scope,
-        runs=runs,
-        triggered_runs=trig,
-        wasted_by_run=wasted,
-        tag_counts=tags,
-        measurements=measurements,
+        cutoff,
+        thresholds,
+        "missing_symbol_or_syntax",
+        scope,
+        _FindingEvidence(
+            runs=runs,
+            triggered_runs=trig,
+            wasted_by_run=wasted,
+            tag_counts=tags,
+            measurements=measurements,
+        ),
     )
 
 
@@ -464,28 +498,37 @@ def _eval_context_exhaustion(
         "exhaustion_rate": round(len(trig) / len(known), 6),
     }
     return _make_finding(
-        cutoff=cutoff,
-        thresholds=thresholds,
-        rule_id="context_exhaustion",
-        scope=scope,
-        runs=known,
-        triggered_runs=trig,
-        wasted_by_run=wasted,
-        tag_counts=tags,
-        measurements=measurements,
+        cutoff,
+        thresholds,
+        "context_exhaustion",
+        scope,
+        _FindingEvidence(
+            runs=known,
+            triggered_runs=trig,
+            wasted_by_run=wasted,
+            tag_counts=tags,
+            measurements=measurements,
+        ),
+    )
+
+
+def _is_allocation_or_resource_failure(run: RunRecord) -> bool:
+    return run.allocation_failure is True or "resource" in run.terminal_failure_tags
+
+
+def _has_low_headroom(run: RunRecord, thresholds: DetectorThresholds) -> bool:
+    return (run.min_free_vram_mib is not None and run.min_free_vram_mib <= thresholds.low_vram_headroom_mib) or (
+        run.min_free_ram_mib is not None and run.min_free_ram_mib <= thresholds.low_ram_headroom_mib
     )
 
 
 def _is_memory_pressured(run: RunRecord, thresholds: DetectorThresholds) -> bool:
-    if run.allocation_failure is True:
-        return True
-    if "resource" in run.terminal_failure_tags:
-        return True
-    if run.min_free_vram_mib is not None and run.min_free_vram_mib <= thresholds.low_vram_headroom_mib:
-        return True
-    if run.min_free_ram_mib is not None and run.min_free_ram_mib <= thresholds.low_ram_headroom_mib:
-        return True
-    return False
+    return _is_allocation_or_resource_failure(run) or _has_low_headroom(run, thresholds)
+
+
+def _min_known(runs: Sequence[RunRecord], attr: str) -> int | None:
+    values = [value for value in (getattr(r, attr) for r in runs) if value is not None]
+    return min(values) if values else None
 
 
 def _eval_memory_pressure(
@@ -495,13 +538,8 @@ def _eval_memory_pressure(
     cutoff: dict[str, Any],
     thresholds: DetectorThresholds,
 ) -> dict[str, Any] | None:
-    alloc_runs = [r for r in runs if r.allocation_failure is True or "resource" in r.terminal_failure_tags]
-    low_headroom = [
-        r
-        for r in runs
-        if (r.min_free_vram_mib is not None and r.min_free_vram_mib <= thresholds.low_vram_headroom_mib)
-        or (r.min_free_ram_mib is not None and r.min_free_ram_mib <= thresholds.low_ram_headroom_mib)
-    ]
+    alloc_runs = [r for r in runs if _is_allocation_or_resource_failure(r)]
+    low_headroom = [r for r in runs if _has_low_headroom(r, thresholds)]
     if (
         len(alloc_runs) < thresholds.memory_min_allocation_failures
         and len(low_headroom) < thresholds.memory_min_low_headroom_runs
@@ -510,25 +548,34 @@ def _eval_memory_pressure(
     trig = [r for r in runs if _is_memory_pressured(r, thresholds)]
     tags = Counter(t for r in trig for t in r.terminal_failure_tags)
     wasted = {r.run_id: (r.wall_ms or 0) for r in trig if not r.accepted}
-    vram_vals = [r.min_free_vram_mib for r in trig if r.min_free_vram_mib is not None]
-    ram_vals = [r.min_free_ram_mib for r in trig if r.min_free_ram_mib is not None]
     measurements = {
         "allocation_or_resource_failure_runs": len(alloc_runs),
         "low_headroom_runs": len(low_headroom),
-        "min_observed_free_vram_mib": min(vram_vals) if vram_vals else None,
-        "min_observed_free_ram_mib": min(ram_vals) if ram_vals else None,
+        "min_observed_free_vram_mib": _min_known(trig, "min_free_vram_mib"),
+        "min_observed_free_ram_mib": _min_known(trig, "min_free_ram_mib"),
     }
     return _make_finding(
-        cutoff=cutoff,
-        thresholds=thresholds,
-        rule_id="memory_pressure",
-        scope=scope,
-        runs=runs,
-        triggered_runs=trig,
-        wasted_by_run=wasted,
-        tag_counts=tags,
-        measurements=measurements,
+        cutoff,
+        thresholds,
+        "memory_pressure",
+        scope,
+        _FindingEvidence(
+            runs=runs,
+            triggered_runs=trig,
+            wasted_by_run=wasted,
+            tag_counts=tags,
+            measurements=measurements,
+        ),
     )
+
+
+def _yield_triggers(
+    runs: Sequence[RunRecord], failed_runs: Sequence[RunRecord], thresholds: DetectorThresholds
+) -> tuple[list[RunRecord], dict[str, int]]:
+    if failed_runs:
+        return list(failed_runs), {r.run_id: (r.wall_ms or 0) for r in failed_runs}
+    cap = thresholds.yield_max_wall_ms_per_accepted
+    return list(runs), {r.run_id: max(0, (r.wall_ms or 0) - cap) for r in runs}
 
 
 def _eval_low_useful_yield(
@@ -542,20 +589,14 @@ def _eval_low_useful_yield(
         return None
     accepted = sum(1 for r in runs if r.accepted)
     total_wall = sum(r.wall_ms or 0 for r in runs)
-    if accepted == 0:
-        if total_wall < thresholds.yield_zero_acceptance_min_wall_ms:
-            return None
-    else:
-        if total_wall < accepted * thresholds.yield_max_wall_ms_per_accepted:
-            return None
+    floor = thresholds.yield_zero_acceptance_min_wall_ms if accepted == 0 else (
+        accepted * thresholds.yield_max_wall_ms_per_accepted
+    )
+    if total_wall < floor:
+        return None
 
     failed_runs = [r for r in runs if not r.accepted]
-    if not failed_runs:
-        trig = list(runs)
-        wasted = {r.run_id: max(0, (r.wall_ms or 0) - thresholds.yield_max_wall_ms_per_accepted) for r in runs}
-    else:
-        trig = failed_runs
-        wasted = {r.run_id: (r.wall_ms or 0) for r in failed_runs}
+    trig, wasted = _yield_triggers(runs, failed_runs, thresholds)
 
     tags = Counter(t for r in failed_runs for t in r.terminal_failure_tags)
     measurements = {
@@ -566,59 +607,71 @@ def _eval_low_useful_yield(
         "wall_ms_per_accepted": round(total_wall / accepted, 3) if accepted > 0 else None,
     }
     return _make_finding(
-        cutoff=cutoff,
-        thresholds=thresholds,
-        rule_id="low_useful_yield",
-        scope=scope,
-        runs=runs,
-        triggered_runs=trig,
-        wasted_by_run=wasted,
-        tag_counts=tags,
-        measurements=measurements,
+        cutoff,
+        thresholds,
+        "low_useful_yield",
+        scope,
+        _FindingEvidence(
+            runs=runs,
+            triggered_runs=trig,
+            wasted_by_run=wasted,
+            tag_counts=tags,
+            measurements=measurements,
+        ),
     )
 
 
-def detect_bottlenecks_from_dataset(
-    dataset: ReplayedDataset,
-    *,
-    thresholds: DetectorThresholds = DEFAULT_THRESHOLDS,
-) -> dict[str, Any]:
-    """Run all six versioned detection rules over stratified cohorts and rank findings deterministically."""
-    by_exact: dict[CohortKey, list[RunRecord]] = defaultdict(list)
-    for run in dataset.runs:
-        by_exact[run.key].append(run)
-
+def _replays_by_origin(dataset: ReplayedDataset) -> dict[str, list[AttemptRecord]]:
     replays_by_origin: dict[str, list[AttemptRecord]] = defaultdict(list)
     for rep in dataset.replays:
         if rep.historical is not None and rep.historical.replay_of_run_id is not None:
             replays_by_origin[rep.historical.replay_of_run_id].append(rep)
+    return replays_by_origin
 
-    raw_findings: list[dict[str, Any]] = []
-    covered_by_exact: dict[RuleId, set[str]] = defaultdict(set)
 
-    # 1. Exact stratified cohort evaluation (preserves stage, arm, model, runtime, vessel, profile, protocol, task_family)
+def _exact_cohort_findings(
+    dataset: ReplayedDataset,
+    thresholds: DetectorThresholds,
+    replays_by_origin: dict[str, list[AttemptRecord]],
+    covered_by_exact: dict[RuleId, set[str]],
+) -> list[dict[str, Any]]:
+    """Exact stratified cohort evaluation (stage, arm, model, runtime, vessel, profile, protocol, task_family)."""
+    by_exact: dict[CohortKey, list[RunRecord]] = defaultdict(list)
+    for run in dataset.runs:
+        by_exact[run.key].append(run)
+
+    findings: list[dict[str, Any]] = []
     for key in sorted(by_exact):
         c_runs = by_exact[key]
         c_replays = [rep for r in c_runs for rep in replays_by_origin.get(r.run_id, ())]
+        scope_args = {"scope": "exact_cohort", "cutoff": dataset.cutoff, "thresholds": thresholds}
         candidates = [
-            _eval_pg_ir(c_runs, scope="exact_cohort", cutoff=dataset.cutoff, thresholds=thresholds),
-            _eval_repeated_green(c_runs, c_replays, scope="exact_cohort", cutoff=dataset.cutoff, thresholds=thresholds),
-            _eval_missing_symbol_or_syntax(c_runs, scope="exact_cohort", cutoff=dataset.cutoff, thresholds=thresholds),
-            _eval_context_exhaustion(c_runs, scope="exact_cohort", cutoff=dataset.cutoff, thresholds=thresholds),
-            _eval_memory_pressure(c_runs, scope="exact_cohort", cutoff=dataset.cutoff, thresholds=thresholds),
-            _eval_low_useful_yield(c_runs, scope="exact_cohort", cutoff=dataset.cutoff, thresholds=thresholds),
+            _eval_pg_ir(c_runs, **scope_args),
+            _eval_repeated_green(c_runs, c_replays, **scope_args),
+            _eval_missing_symbol_or_syntax(c_runs, **scope_args),
+            _eval_context_exhaustion(c_runs, **scope_args),
+            _eval_memory_pressure(c_runs, **scope_args),
+            _eval_low_useful_yield(c_runs, **scope_args),
         ]
         for item in candidates:
             if item is not None:
-                raw_findings.append(item)
+                findings.append(item)
                 covered_by_exact[item["rule_id"]].update(item["triggering_run_ids"])
                 covered_by_exact[item["rule_id"]].update(item["replay_trigger_run_ids"])
+    return findings
 
-    # 2. Comparable task-family cohort groups (same runtime, vessel, task_family) when individual arm cells are smaller
+
+def _task_group_findings(
+    dataset: ReplayedDataset,
+    thresholds: DetectorThresholds,
+    covered_by_exact: dict[RuleId, set[str]],
+) -> list[dict[str, Any]]:
+    """Comparable task-family groups (same runtime, vessel, task_family) when single arm cells are smaller."""
     by_task_group: dict[tuple[str, str, str], list[RunRecord]] = defaultdict(list)
     for run in dataset.runs:
         by_task_group[(run.key.runtime, run.key.vessel, run.key.task_family)].append(run)
 
+    findings: list[dict[str, Any]] = []
     for group_key in sorted(by_task_group):
         g_runs = by_task_group[group_key]
         if len({r.key for r in g_runs}) <= 1:
@@ -634,13 +687,21 @@ def detect_bottlenecks_from_dataset(
                 continue
             item = evaluator(g_runs, scope="comparable_cohort_group", cutoff=dataset.cutoff, thresholds=thresholds)
             if item is not None and not set(item["triggering_run_ids"]).issubset(covered_by_exact[rule_id]):  # type: ignore[index]
-                raw_findings.append(item)
+                findings.append(item)
+    return findings
 
-    # 3. Comparable placement-profile groups (same vessel, profile) for memory pressure
+
+def _placement_group_findings(
+    dataset: ReplayedDataset,
+    thresholds: DetectorThresholds,
+    covered_by_exact: dict[RuleId, set[str]],
+) -> list[dict[str, Any]]:
+    """Comparable placement-profile groups (same vessel, profile) for memory pressure."""
     by_placement: dict[tuple[str, str], list[RunRecord]] = defaultdict(list)
     for run in dataset.runs:
         by_placement[(run.key.vessel, run.key.profile)].append(run)
 
+    findings: list[dict[str, Any]] = []
     for place_key in sorted(by_placement):
         p_runs = by_placement[place_key]
         if len({r.key for r in p_runs}) <= 1:
@@ -649,9 +710,17 @@ def detect_bottlenecks_from_dataset(
             p_runs, scope="comparable_cohort_group", cutoff=dataset.cutoff, thresholds=thresholds
         )
         if item is not None and not set(item["triggering_run_ids"]).issubset(covered_by_exact["memory_pressure"]):
-            raw_findings.append(item)
+            findings.append(item)
+    return findings
 
-    # 4. Comparable stop-rule evaluation groups (same runtime, vessel) for repeated green checks
+
+def _stop_rule_group_findings(
+    dataset: ReplayedDataset,
+    thresholds: DetectorThresholds,
+    replays_by_origin: dict[str, list[AttemptRecord]],
+    covered_by_exact: dict[RuleId, set[str]],
+) -> list[dict[str, Any]]:
+    """Comparable stop-rule evaluation groups (same runtime, vessel) for repeated green checks."""
     by_runtime_vessel: dict[tuple[str, str], list[RunRecord]] = defaultdict(list)
     for run in dataset.runs:
         has_stop_evidence = any(a.verification.stop_mode != "off" for a in run.attempts.values()) or (
@@ -660,6 +729,7 @@ def detect_bottlenecks_from_dataset(
         if has_stop_evidence:
             by_runtime_vessel[(run.key.runtime, run.key.vessel)].append(run)
 
+    findings: list[dict[str, Any]] = []
     for rv_key in sorted(by_runtime_vessel):
         rv_runs = by_runtime_vessel[rv_key]
         if len({r.key for r in rv_runs}) <= 1:
@@ -671,7 +741,22 @@ def detect_bottlenecks_from_dataset(
         if item is not None:
             trig_union = set(item["triggering_run_ids"]) | set(item["replay_trigger_run_ids"])
             if not trig_union.issubset(covered_by_exact["repeated_green_checks"]):
-                raw_findings.append(item)
+                findings.append(item)
+    return findings
+
+
+def detect_bottlenecks_from_dataset(
+    dataset: ReplayedDataset,
+    *,
+    thresholds: DetectorThresholds = DEFAULT_THRESHOLDS,
+) -> dict[str, Any]:
+    """Run all six versioned detection rules over stratified cohorts and rank findings deterministically."""
+    replays_by_origin = _replays_by_origin(dataset)
+    covered_by_exact: dict[RuleId, set[str]] = defaultdict(set)
+    raw_findings = _exact_cohort_findings(dataset, thresholds, replays_by_origin, covered_by_exact)
+    raw_findings += _task_group_findings(dataset, thresholds, covered_by_exact)
+    raw_findings += _placement_group_findings(dataset, thresholds, covered_by_exact)
+    raw_findings += _stop_rule_group_findings(dataset, thresholds, replays_by_origin, covered_by_exact)
 
     # Deterministic ranking: wasted wall time desc, avoidable frontier USD desc, trigger count desc,
     # comparable assignments desc, then rule_id & finding_id asc.

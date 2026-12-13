@@ -46,6 +46,17 @@ def _structure(resource: Resource) -> dict:
     }
 
 
+def _host_structure(host: Vessel, ids: set[str]) -> dict:
+    domains = [d for d in host.memory_domains if ids.intersection(d.resources)]
+    physical = ids.union(*(d.resources for d in domains))
+    return {
+        "vessel": host.id,
+        "resources": sorted((_structure(r) for r in host.resources if r.id in physical), key=lambda r: r["id"]),
+        "domains": sorted((d.id, sorted(d.resources), d.capacity_bytes, d.provenance) for d in domains),
+        "links": _links(link for link in host.links if {link.source, link.target} & physical),
+    }
+
+
 def hardware_fingerprint(vessels: Iterable[Vessel], resources: Iterable[str],
                          links: Iterable[Link] = ()) -> str:
     """Bind selected resources, their physical memory and incident topology.
@@ -59,18 +70,7 @@ def hardware_fingerprint(vessels: Iterable[Vessel], resources: Iterable[str],
     if not ids or ids - owners.keys():
         raise ValueError("hardware fingerprint requires known participating resources")
     hosts = {owners[key] for key in ids}
-    structures = []
-    for host in sorted(inventory, key=lambda v: v.id):
-        if host.id not in hosts:
-            continue
-        domains = [d for d in host.memory_domains if ids.intersection(d.resources)]
-        physical = ids.union(*(d.resources for d in domains))
-        structures.append({
-            "vessel": host.id,
-            "resources": sorted((_structure(r) for r in host.resources if r.id in physical), key=lambda r: r["id"]),
-            "domains": sorted((d.id, sorted(d.resources), d.capacity_bytes, d.provenance) for d in domains),
-            "links": _links(link for link in host.links if {link.source, link.target} & physical),
-        })
+    structures = [_host_structure(host, ids) for host in sorted(inventory, key=lambda v: v.id) if host.id in hosts]
     paths = _links(link for link in links if {link.source, link.target} <= hosts | ids)
     encoded = canonical_json(["hardware-v1", sorted(ids), structures, paths])
     return "hardware-v1:" + hashlib.sha256(encoded.encode()).hexdigest()

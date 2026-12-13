@@ -9,7 +9,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.error
@@ -19,55 +18,29 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from ..provider.backends import SlotLock
 from .catalog import CatalogModel, bundled_catalog
 from .discovery import SystemProbe
 from .download import HttpTransport
 from .energy import NvidiaSmiSampler
-from .lifecycle import GatewayEngine, HomeLayout, build_provider_config, netstat_connections, probe_online
+from .lifecycle import (
+    GatewayEngine,
+    HomeLayout,
+    build_provider_config,
+    netstat_connections,
+    probe_online,
+)
 from .recommend import Candidate
 from .server import HomeApp, HomeServer, Services, create_server
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-class InstanceLock:
+class InstanceLock(SlotLock):
     """One Home per user: an exclusive lock on a file in Home's own state folder."""
 
-    def __init__(self, path: Path):
-        self.path, self._file = path, None
-
     def acquire(self) -> bool:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        handle = self.path.open("a+b")
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            handle.close()
-            return False
-        self._file = handle
-        return True
-
-    def release(self) -> None:
-        handle, self._file = self._file, None
-        if handle is None:
-            return
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass
-        handle.close()
+        return self.try_acquire()
 
 
 def safe_extract(archive: Path, destination: Path) -> list[str]:
@@ -94,55 +67,62 @@ def _gpu_memory_gb() -> float | None:
         return None
 
 
+def _sha256_file(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify_artifacts(layout: HomeLayout, model: CatalogModel) -> None:
+    if model.release_pending or not all(f.pinned for f in model.files):
+        raise RuntimeError(f"Refusing to activate unpinned model {model.id}")
+    for f in model.files:
+        artifact = layout.models / model.id / f.name
+        if not artifact.is_file() or artifact.stat().st_size != f.size_bytes or _sha256_file(artifact) != f.sha256:
+            raise RuntimeError(f"Artifact integrity verification failed for {model.id}/{f.name}")
+
+
+def _runtime_is_current(server_exe: Path, stamp_path: Path, bundle: Any) -> bool:
+    """True when the extracted runtime still matches the stamp written when it was verified."""
+    if not (server_exe.is_file() and stamp_path.is_file()):
+        return False
+    try:
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return stamp.get("bundle_sha256") == bundle.sha256 and stamp.get("server_sha256") == _sha256_file(server_exe)
+
+
+def _prepare_runtime(layout: HomeLayout, model: CatalogModel) -> Path:
+    """Extract (when stale) the pinned llama-server bundle and return its executable."""
+    runtime = layout.root / "runtime" / model.id
+    bundle = next((f for f in model.files if f.kind == "runtime"), None)
+    server_exe = runtime / "llama-server.exe"
+    stamp_path = runtime / "runtime-verified.json"
+    if bundle and not _runtime_is_current(server_exe, stamp_path, bundle):
+        if runtime.exists():
+            shutil.rmtree(runtime)
+        safe_extract(layout.models / model.id / bundle.name, runtime)
+        if not server_exe.is_file():
+            raise RuntimeError(f"Verified runtime archive missing llama-server.exe for {model.id}")
+        stamp_path.write_text(
+            json.dumps({"bundle_sha256": bundle.sha256, "server_sha256": _sha256_file(server_exe)}),
+            encoding="utf-8",
+        )
+    return server_exe
+
+
 def real_services(layout: HomeLayout) -> Services:
     """Services for this PC. The slot is the workstation's shared model slot, so Home and other Long Haul work never overlap."""
-    from ..provider.backends import SlotLock
-
     slot = SlotLock()
     catalog = bundled_catalog()
 
-    def _sha256_file(path: Path) -> str:
-        import hashlib
-        h = hashlib.sha256()
-        with path.open("rb") as fh:
-            while chunk := fh.read(1024 * 1024):
-                h.update(chunk)
-        return h.hexdigest()
-
     def engine_factory(model: CatalogModel, candidate: Candidate) -> GatewayEngine:
-        if model.release_pending or not all(f.pinned for f in model.files):
-            raise RuntimeError(f"Refusing to activate unpinned model {model.id}")
-        for f in model.files:
-            artifact = layout.models / model.id / f.name
-            if not artifact.is_file() or artifact.stat().st_size != f.size_bytes or _sha256_file(artifact) != f.sha256:
-                raise RuntimeError(f"Artifact integrity verification failed for {model.id}/{f.name}")
-        runtime = layout.root / "runtime" / model.id
-        bundle = next((f for f in model.files if f.kind == "runtime"), None)
-        server_exe = runtime / "llama-server.exe"
-        stamp_path = runtime / "runtime-verified.json"
-        if bundle:
-            needs_extract = True
-            if server_exe.is_file() and stamp_path.is_file():
-                try:
-                    stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
-                    if (
-                        stamp.get("bundle_sha256") == bundle.sha256
-                        and stamp.get("server_sha256") == _sha256_file(server_exe)
-                    ):
-                        needs_extract = False
-                except (OSError, ValueError):
-                    needs_extract = True
-            if needs_extract:
-                if runtime.exists():
-                    import shutil
-                    shutil.rmtree(runtime)
-                safe_extract(layout.models / model.id / bundle.name, runtime)
-                if not server_exe.is_file():
-                    raise RuntimeError(f"Verified runtime archive missing llama-server.exe for {model.id}")
-                stamp_path.write_text(
-                    json.dumps({"bundle_sha256": bundle.sha256, "server_sha256": _sha256_file(server_exe)}),
-                    encoding="utf-8",
-                )
+        _verify_artifacts(layout, model)
+        server_exe = _prepare_runtime(layout, model)
         weights = next(f for f in model.files if f.kind == "weights")
         config = build_provider_config(
             layout, model_id=model.id, label=model.name, server=server_exe,
@@ -206,11 +186,29 @@ def _existing_instance(layout: HomeLayout) -> str | None:
         info = json.loads(_instance_file(layout).read_text(encoding="utf-8"))
         request = urllib.request.Request(f"http://127.0.0.1:{info['port']}/internal/ticket", method="POST",
                                          headers={"X-LH-Instance": info["token"]})
-        with urllib.request.urlopen(request, timeout=3) as response:  # noqa: S310 - loopback http
+        with urllib.request.urlopen(request, timeout=3) as response:
             secret = json.loads(response.read())["secret"]
         return f"http://127.0.0.1:{info['port']}/launch?secret={secret}"
     except (OSError, ValueError, KeyError, urllib.error.URLError):
         return None
+
+
+def _hand_off_to_running(layout: HomeLayout, browser: bool, print_url: bool) -> int:
+    """Another Home already holds the lock: open (or print) its fresh launch link instead of starting a second."""
+    url = _existing_instance(layout)
+    if url and browser:
+        open_window(url)
+    if print_url and url:
+        print(f"LONG_HAUL_HOME_URL={url}", flush=True)
+    return 0 if url else 1
+
+
+def _remove_empty_home(layout: HomeLayout) -> None:
+    shutil.rmtree(layout.state, ignore_errors=True)
+    try:
+        layout.root.rmdir()  # stays if the person chose to keep the downloaded assistant
+    except OSError:
+        pass
 
 
 def run(*, fixture: bool = False, fixture_hardware: str = "dual_1070", root: str | None = None, port: int = 0,
@@ -224,12 +222,7 @@ def run(*, fixture: bool = False, fixture_hardware: str = "dual_1070", root: str
         layout.ensure()
     lock = InstanceLock(layout.state / "home.lock")
     if not lock.acquire():
-        url = _existing_instance(layout)
-        if url and browser:
-            open_window(url)
-        if print_url and url:
-            print(f"LONG_HAUL_HOME_URL={url}", flush=True)
-        return 0 if url else 1
+        return _hand_off_to_running(layout, browser, print_url)
     if not fixture:
         services = real_services(layout)
     app = HomeApp(services)
@@ -253,11 +246,7 @@ def run(*, fixture: bool = False, fixture_hardware: str = "dual_1070", root: str
         _instance_file(layout).unlink(missing_ok=True)
         lock.release()
         if app.uninstalled:  # the lock file was the last thing in the folder: now it can really go
-            shutil.rmtree(layout.state, ignore_errors=True)
-            try:
-                layout.root.rmdir()  # stays if the person chose to keep the downloaded assistant
-            except OSError:
-                pass
+            _remove_empty_home(layout)
         if fixture and not root:
             shutil.rmtree(layout.root, ignore_errors=True)
         time.sleep(0)

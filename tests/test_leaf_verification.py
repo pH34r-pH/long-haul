@@ -223,7 +223,7 @@ def test_sealed_diagnostics_stay_private_and_public_feedback_is_exact(tmp_path):
 
 
 def test_public_checks_timeout_and_skip(tmp_path):
-    git, task, plan, base = repo(tmp_path)
+    git, _task, plan, base = repo(tmp_path)
     target = tmp_path / "c"
     target.mkdir()
     git.materialize(base, target)

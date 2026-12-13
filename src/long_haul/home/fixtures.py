@@ -18,7 +18,13 @@ from typing import Any
 from .catalog import ArtifactFile, Catalog, CatalogModel, bundled_catalog
 from .discovery import GpuInfo, HardwareProfile
 from .download import RemoteIdentity, TransportError
-from .lifecycle import EngineError, EngineStatus, HomeLayout, ManifestItem, write_manifest
+from .lifecycle import (
+    EngineError,
+    EngineStatus,
+    HomeLayout,
+    ManifestItem,
+    write_manifest,
+)
 
 _GIB = 1024 ** 3
 _MIB = 1024 ** 2
@@ -139,6 +145,31 @@ class FixtureSampler:
         return [self.idle + (extra if busy else 0.0)]
 
 
+def _set_download_hold(transport: ScriptedTransport, value: Any) -> None:
+    transport.gate.clear() if value else transport.gate.set()
+
+
+def _set_download_fail_after(transport: ScriptedTransport, value: Any) -> None:
+    for url in transport.blobs:
+        transport.fail_after[url] = int(value)
+
+
+def _set_download_delay(transport: ScriptedTransport, value: Any) -> None:
+    transport.delay = float(value)
+
+
+def _set_download_corrupt(transport: ScriptedTransport, value: Any) -> None:
+    (transport.corrupt.update if value else transport.corrupt.clear)(*([transport.blobs] if value else []))
+
+
+_TRANSPORT_CHANGES: dict[str, Callable[[ScriptedTransport, Any], None]] = {
+    "download_hold": _set_download_hold,
+    "download_fail_after": _set_download_fail_after,
+    "download_delay": _set_download_delay,
+    "download_corrupt": _set_download_corrupt,
+}
+
+
 @dataclass
 class FixtureControl:
     """Mutable switches for tests. Applied through ``POST /api/fixture/control`` in fixture mode only."""
@@ -158,15 +189,8 @@ class FixtureControl:
 
     def apply(self, changes: dict[str, Any], transport: ScriptedTransport | None = None) -> None:
         for key, value in changes.items():
-            if key == "download_hold" and transport is not None:
-                transport.gate.clear() if value else transport.gate.set()
-            elif key == "download_fail_after" and transport is not None:
-                for url in transport.blobs:
-                    transport.fail_after[url] = int(value)
-            elif key == "download_delay" and transport is not None:
-                transport.delay = float(value)
-            elif key == "download_corrupt" and transport is not None:
-                (transport.corrupt.update if value else transport.corrupt.clear)(*([transport.blobs] if value else []))
+            if transport is not None and key in _TRANSPORT_CHANGES:
+                _TRANSPORT_CHANGES[key](transport, value)
             elif hasattr(self, key) and not key.startswith("_"):
                 setattr(self, key, value)
 

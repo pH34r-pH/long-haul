@@ -105,38 +105,35 @@ def test_real_history_metrics_rebuild_byte_identical_and_exclude_replays(tmp_pat
     assert e2_arms == {"tools", "structured"}
 
 
-def test_counterfactual_negative_savings_escalation_and_tamper_detection(tmp_path: Path):
-    anchor_file = tmp_path / "anchor.json"
-    store = EventStore(tmp_path / "live.jsonl", anchor_sink=FileAnchorSink(anchor_file))
-    emitter = LeafSignalEmitter(store)
+def _attempt_base(n: int) -> dict:
+    """The identity, task and execution fields shared by the first attempt of live run ``n``."""
+    return {
+        "signal_version": 1,
+        "kind": "attempt_summary",
+        "run_id": f"live-00{n}",
+        "attempt_id": f"live-00{n}-1",
+        "contract_fingerprint": _digest(f"c{n}"),
+        "candidate_fingerprint": _digest(f"cand{n}"),
+        "task": {"family": "format", "files": 1, "context_mode": "deterministic", "core_tokens": 900,
+                 "evidence_tokens": 300},
+        "execution": {
+            "model_digest": _digest("m1"),
+            "runtime_digest": _digest("rt1"),
+            "profile": "resident-mtp2",
+            "vessel_snapshot": _digest("v1"),
+            "protocol_digest": _digest("p1"),
+        },
+    }
 
-    baseline = FrontierBaseline(
-        baseline_version=1,
-        task_family="format",
-        matched_on=_digest("contract-class"),
-        expected_frontier_tokens=4000,
-        expected_frontier_usd=0.04,
-    )
+
+def _emit_accepted_run(emitter: LeafSignalEmitter, store: EventStore, baseline: FrontierBaseline) -> None:
     # Run 1: accepted on pass 1, positive savings (+3000 tokens, +$0.03), plus unrelated non-leaf event ignored
     store.append(Event(event_type="observation", source="home-chat", payload={"ignored": True}))
     gain = counterfactual(baseline, actual_frontier_tokens=1000, actual_frontier_usd=0.01)
     emitter.emit(
         parse_signal(
             {
-                "signal_version": 1,
-                "kind": "attempt_summary",
-                "run_id": "live-001",
-                "attempt_id": "live-001-1",
-                "contract_fingerprint": _digest("c1"),
-                "candidate_fingerprint": _digest("cand1"),
-                "task": {"family": "format", "files": 1, "context_mode": "deterministic", "core_tokens": 900, "evidence_tokens": 300},
-                "execution": {
-                    "model_digest": _digest("m1"),
-                    "runtime_digest": _digest("rt1"),
-                    "profile": "resident-mtp2",
-                    "vessel_snapshot": _digest("v1"),
-                    "protocol_digest": _digest("p1"),
-                },
+                **_attempt_base(1),
                 "verification": {
                     "pass": 1,
                     "public": "PASS",
@@ -179,25 +176,13 @@ def test_counterfactual_negative_savings_escalation_and_tamper_detection(tmp_pat
         )
     )
 
+
+def _emit_escalated_attempt(emitter: LeafSignalEmitter) -> None:
     # Run 2: failed boundary check, escalated to frontier caller, negative net savings (-5500 tokens, -$0.055)
-    loss = counterfactual(baseline, actual_frontier_tokens=9500, actual_frontier_usd=0.095)
     emitter.emit(
         parse_signal(
             {
-                "signal_version": 1,
-                "kind": "attempt_summary",
-                "run_id": "live-002",
-                "attempt_id": "live-002-1",
-                "contract_fingerprint": _digest("c2"),
-                "candidate_fingerprint": _digest("cand2"),
-                "task": {"family": "format", "files": 1, "context_mode": "deterministic", "core_tokens": 900, "evidence_tokens": 300},
-                "execution": {
-                    "model_digest": _digest("m1"),
-                    "runtime_digest": _digest("rt1"),
-                    "profile": "resident-mtp2",
-                    "vessel_snapshot": _digest("v1"),
-                    "protocol_digest": _digest("p1"),
-                },
+                **_attempt_base(2),
                 "verification": {
                     "pass": 1,
                     "public": "PASS",
@@ -221,6 +206,11 @@ def test_counterfactual_negative_savings_escalation_and_tamper_detection(tmp_pat
             }
         )
     )
+
+
+def _emit_escalated_run(emitter: LeafSignalEmitter, baseline: FrontierBaseline) -> None:
+    loss = counterfactual(baseline, actual_frontier_tokens=9500, actual_frontier_usd=0.095)
+    _emit_escalated_attempt(emitter)
     emitter.emit(
         parse_signal(
             {
@@ -254,6 +244,22 @@ def test_counterfactual_negative_savings_escalation_and_tamper_detection(tmp_pat
             }
         )
     )
+
+
+def test_counterfactual_negative_savings_escalation_and_tamper_detection(tmp_path: Path):
+    anchor_file = tmp_path / "anchor.json"
+    store = EventStore(tmp_path / "live.jsonl", anchor_sink=FileAnchorSink(anchor_file))
+    emitter = LeafSignalEmitter(store)
+
+    baseline = FrontierBaseline(
+        baseline_version=1,
+        task_family="format",
+        matched_on=_digest("contract-class"),
+        expected_frontier_tokens=4000,
+        expected_frontier_usd=0.04,
+    )
+    _emit_accepted_run(emitter, store, baseline)
+    _emit_escalated_run(emitter, baseline)
 
     report = reduce_leaf_metrics(store)
     assert len(report["cohorts"]) == 1

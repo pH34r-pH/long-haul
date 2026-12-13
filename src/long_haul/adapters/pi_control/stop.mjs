@@ -25,19 +25,28 @@ const plain = x => x !== null && typeof x === "object" && !Array.isArray(x);
 // Validate and freeze a trusted protocol binding:
 //   {image: "sha256:<64>", suites: {task: [check, ...]}, mode?: "shadow"|"enabled", arm?: "structured",
 //    protocols?: [sha], kits?: {task: sha}}
+function validSuite(checks) {
+  return Array.isArray(checks) && checks.length > 0 && !checks.some(c => typeof c !== "string" || !c) &&
+    new Set(checks).size === checks.length;
+}
+
+function suiteTable(suites) {
+  if (!plain(suites) || !Object.keys(suites).length) throw new TypeError("suites must name at least one task");
+  const table = new Map();
+  for (const [task, checks] of Object.entries(suites)) {
+    if (!validSuite(checks)) throw new TypeError("suite " + task + " needs unique check names");
+    table.set(task, Object.freeze([...checks]));
+  }
+  return table;
+}
+
 export function createProtocol(spec) {
   if (!plain(spec)) throw new TypeError("protocol binding must be an object");
   const {image, suites, mode = "shadow", arm = "structured", protocols = [], kits = {}} = spec;
   if (typeof image !== "string" || !IMAGE.test(image)) throw new TypeError("verifier image must be sha256:<64 hex>");
   if (!MODES.has(mode)) throw new TypeError("mode must be shadow or enabled");
   if (typeof arm !== "string" || !arm) throw new TypeError("arm must be a non-empty string");
-  if (!plain(suites) || !Object.keys(suites).length) throw new TypeError("suites must name at least one task");
-  const table = new Map();
-  for (const [task, checks] of Object.entries(suites)) {
-    if (!Array.isArray(checks) || !checks.length || checks.some(c => typeof c !== "string" || !c) ||
-        new Set(checks).size !== checks.length) throw new TypeError("suite " + task + " needs unique check names");
-    table.set(task, Object.freeze([...checks]));
-  }
+  const table = suiteTable(suites);
   if (!Array.isArray(protocols) || !protocols.every(sha)) throw new TypeError("protocols must be sha256 hex digests");
   if (!plain(kits) || !Object.values(kits).every(sha)) throw new TypeError("kits must map tasks to sha256 hex digests");
   return Object.freeze({
@@ -66,30 +75,49 @@ function boundTask(protocol, b) {
   return task;
 }
 
+function receiptBoundTo(protocol, b, r, digest, task) {
+  return sha(digest) && r?.digest === digest && r.mode === "public" && r.task === task &&
+    r.kit_digest === b.kit && r.image === protocol.image;
+}
+
+function receiptChecksConsistent(r) {
+  return typeof r.passed === "boolean" && Array.isArray(r.checks) && r.checks.length > 0 &&
+    r.checks.every(x => typeof x?.passed === "boolean") && r.passed === r.checks.every(x => x.passed);
+}
+
 export function validPublicReceipt(protocol, b, r, digest) {
   const task = boundTask(protocol, b);
   if (!task) return false;
   const expected = protocol.suites.get(task);
-  if (!sha(digest) || r?.digest !== digest || r.mode !== "public" || r.task !== task || r.kit_digest !== b.kit ||
-      r.image !== protocol.image || typeof r.passed !== "boolean" || !Array.isArray(r.checks) ||
-      !r.checks.length || !r.checks.every(x => typeof x?.passed === "boolean") ||
-      r.passed !== r.checks.every(x => x.passed)) return false;
+  if (!receiptBoundTo(protocol, b, r, digest, task) || !receiptChecksConsistent(r)) return false;
   // Failed verifications can short-circuit before all public checks have run.
   return !r.passed || (r.feedback === "" && expected.length === r.checks.length &&
     expected.every((name, i) => name === r.checks[i].check));
 }
 
 // The identity of one complete, passing public check on a changed candidate, or null.
+function boundToolTurn(protocol, b, session, message) {
+  return Boolean(b?.trial) && b.arm === protocol.arm && Boolean(session) && sha(b.initial) &&
+    Boolean(boundTask(protocol, b)) && message?.role === "assistant" && message.stopReason === "toolUse" &&
+    Array.isArray(message.content);
+}
+
+function matchesPublicCall(c, log) {
+  return c.name === "bash" && Boolean(c.id) && c.id === log?.id && c.arguments?.check === "public" &&
+    Object.keys(c.arguments).length === 1 && log.name === "bash" && log.check === "public";
+}
+
+function cleanPublicRun(b, log) {
+  return log.exit === 0 && !log.error && !log.denied && !log.malformed && log.changed === false &&
+    log.before === log.after && log.after !== b.initial && Boolean(log.receipt?.passed);
+}
+
 export function publicKey(protocol, b, session, message, log) {
-  if (!b?.trial || b.arm !== protocol.arm || !session || !sha(b.initial) || !boundTask(protocol, b) ||
-      message?.role !== "assistant" || message.stopReason !== "toolUse" || !Array.isArray(message.content)) return null;
+  if (!boundToolTurn(protocol, b, session, message)) return null;
   const calls = message.content.filter(x => x?.type === "toolCall");
   if (calls.length !== 1) return null;
   const [c] = calls;
-  if (c.name !== "bash" || !c.id || c.id !== log?.id || c.arguments?.check !== "public" ||
-      Object.keys(c.arguments).length !== 1 || log.name !== "bash" || log.check !== "public" ||
-      log.exit !== 0 || log.error || log.denied || log.malformed || log.changed !== false ||
-      log.before !== log.after || log.after === b.initial || !log.receipt?.passed ||
+  if (!matchesPublicCall(c, log) || !cleanPublicRun(b, log) ||
       !validPublicReceipt(protocol, b, log.receipt, log.after)) return null;
   return JSON.stringify([b.trial, session, b.protocol, taskOf(b), b.kit, log.receipt.image, log.after]);
 }

@@ -21,6 +21,12 @@ def _parser() -> argparse.ArgumentParser:
     discover.add_argument("--resource-prefix")
     discover.add_argument("--output")
 
+    _add_benchmark_commands(sub)
+    _add_extension_commands(sub)
+    return parser
+
+
+def _add_benchmark_commands(sub) -> None:
     reference = sub.add_parser("validate-reference")
     reference.add_argument("--binary", required=True)
     reference.add_argument("--model", required=True)
@@ -60,6 +66,8 @@ def _parser() -> argparse.ArgumentParser:
     native.add_argument("--raw", required=True)
     native.add_argument("--output", required=True)
 
+
+def _add_extension_commands(sub) -> None:
     from .experiments.campaign_cli import add_commands as add_campaign_commands
     from .experiments.testbed import add_commands as add_testbed_commands
     from .local_cli import add_commands
@@ -69,7 +77,6 @@ def _parser() -> argparse.ArgumentParser:
     add_campaign_commands(sub)
     add_testbed_commands(sub)
     add_provider_commands(sub)
-    return parser
 
 
 def _show(args) -> None:

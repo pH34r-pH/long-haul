@@ -55,6 +55,39 @@ def rows(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def _assert_plan_and_status(out, calls, report):
+    plan = json.loads((out / "campaign-plan.json").read_text())
+    assert plan.pop("plan_digest") == sha256(canonical_json(plan).encode()).hexdigest() == report["plan_digest"]
+    assert [item["profile_id"] for item in plan["execution_order"]] == list("ABBA")
+    assert report["status"] == "completed" and report["completed"] == 4
+    assert report["skipped"] == report["failed"] == 0
+    assert [request.profile.id for request in calls] == list("ABBA")
+    assert len({request.request_id for request in calls}) == len(calls)
+
+
+def _assert_requests_match_workload(calls, work):
+    for request in calls:
+        assert request.prompt == work.prompt and request.seed == 0 and request.temperature == 0.3
+        assert request.context_tokens == 512 and request.max_tokens == 8 and request.prompt_mode == "rendered"
+
+
+def _assert_report_profiles_and_observations(out, report):
+    for profile in report["profiles"]:
+        assert "measured_validation" not in profile and "accepted" not in profile
+        for run in profile["runs"]:
+            assert run["elapsed_seconds"] >= 0 and run["result"]["diagnostics"] == {"expert_loads": 7}
+    observations = BenchmarkStore(out / "benchmarks.jsonl").query()
+    assert len(observations) == 4 and len({o.workload.request_digest for o in observations}) == 1
+    assert all(o.placement_evidence == "unverified" and o.hardware_fingerprint == HARDWARE
+               and o.workload.cold is None and o.provenance == "simulated" for o in observations)
+
+
+def _assert_campaign_report(out, calls, work, report):
+    _assert_plan_and_status(out, calls, report)
+    _assert_requests_match_workload(calls, work)
+    _assert_report_profiles_and_observations(out, report)
+
+
 def test_counterbalanced_traffic_has_an_immutable_plan_and_no_acceptance(tmp_path):
     calls = []
     work = MatrixWorkload(name="control", prompt="return 1", seed=0, repetitions=2, max_tokens=8,
@@ -65,24 +98,7 @@ def test_counterbalanced_traffic_has_an_immutable_plan_and_no_acceptance(tmp_pat
         a, b = Adapter(out, calls), Adapter(out, calls, runtime_id="b")
         report = run_campaign([target(a, "A"), target(b, "B")], [work], out, simulated=True)
         campaigns.append(report["plan_digest"])
-        plan = json.loads((out / "campaign-plan.json").read_text())
-        assert plan.pop("plan_digest") == sha256(canonical_json(plan).encode()).hexdigest() == report["plan_digest"]
-        assert [item["profile_id"] for item in plan["execution_order"]] == list("ABBA")
-        assert report["status"] == "completed" and report["completed"] == 4
-        assert report["skipped"] == report["failed"] == 0
-        assert [request.profile.id for request in calls] == list("ABBA")
-        assert len({request.request_id for request in calls}) == len(calls)
-        for request in calls:
-            assert request.prompt == work.prompt and request.seed == 0 and request.temperature == 0.3
-            assert request.context_tokens == 512 and request.max_tokens == 8 and request.prompt_mode == "rendered"
-        for profile in report["profiles"]:
-            assert "measured_validation" not in profile and "accepted" not in profile
-            for run in profile["runs"]:
-                assert run["elapsed_seconds"] >= 0 and run["result"]["diagnostics"] == {"expert_loads": 7}
-        observations = BenchmarkStore(out / "benchmarks.jsonl").query()
-        assert len(observations) == 4 and len({o.workload.request_digest for o in observations}) == 1
-        assert all(o.placement_evidence == "unverified" and o.hardware_fingerprint == HARDWARE
-                   and o.workload.cold is None and o.provenance == "simulated" for o in observations)
+        _assert_campaign_report(out, calls, work, report)
         calls.clear()
     assert len(set(campaigns)) == 1
 

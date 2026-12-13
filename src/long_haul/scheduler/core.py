@@ -103,6 +103,7 @@ class SelectionPolicy:
 class _DecisionTiming(TypedDict, total=False):
     now: datetime | None
     clock: Callable[[], datetime] | None
+    headroom_max_age: timedelta | None
 
 
 class Scheduler:
@@ -110,12 +111,15 @@ class Scheduler:
         self, vessels: Iterable[Vessel], links: Iterable[Link] = (), benchmarks: Iterable[BenchmarkObservation] = (),
         validations: Iterable[ProfileValidation] = (), current_runtimes: Iterable[RuntimeIdentity] = (),
         *, policy: SelectionPolicy | None = None, placements: Iterable[PlacementReport] | None = None,
-        headroom_max_age: timedelta | None = None, **timing: Unpack[_DecisionTiming],
+        **timing: Unpack[_DecisionTiming],
     ):
-        """Use now for a fixed replay instant or clock for live decisions."""
+        """Use now for a fixed replay instant or clock for live decisions.
+
+        ``headroom_max_age`` bounds how stale measured placement headroom may be.
+        """
         self.policy = policy or SelectionPolicy()
         self.placements = None if placements is None else tuple(placements)
-        self.headroom_max_age = headroom_max_age
+        self.headroom_max_age = timing.pop("headroom_max_age", None)
         self.vessels = list(vessels); self.links = list(links); self.benchmarks = list(benchmarks)
         self._set_clock(**timing)
         self._index_inventory()

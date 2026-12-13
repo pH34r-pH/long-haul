@@ -2,7 +2,7 @@
  * Plain browser JavaScript on purpose: no build step, nothing to fetch. Every piece of text is set with
  * textContent, so nothing a document or a reply contains can become markup. */
 "use strict";
-(() => {
+{
   const $ = (id) => document.getElementById(id);
   const csrf = document.querySelector('meta[name="lh-csrf"]').content;
   const MAX_FILE = 50 * 1024 * 1024;
@@ -67,7 +67,7 @@
   function money(amount, cur) { return `${cur}${amount.toFixed(2)}`; }
   function centsFine(cents, cur) {   // the calculator: exact enough to check by hand
     if (cents >= 100) return money(cents / 100, cur);
-    const digits = cents < 1 ? 3 : cents < 10 ? 2 : 1;
+    const digits = cents < 1 ? 3 : (cents < 10 ? 2 : 1);
     return `${cents.toFixed(digits)}${minorUnit(cur)}`;
   }
   function usedPhrase(cents, cur) {  // a reply footer: short and honest
@@ -296,6 +296,37 @@
              kwhMonth: (watts / 1000) * 30 };
   }
 
+  function setCost(id, cents, text) {
+    const el = $(id);
+    el.textContent = text;
+    if (cents == null) delete el.dataset.cents; else el.dataset.cents = String(cents);
+  }
+
+  function renderCostFigures(c, cur, watts) {
+    if (c) {
+      setCost("cost-reply", c.perReply, centsFine(c.perReply, cur));
+      setCost("cost-100", c.per100, centsFine(c.per100, cur));
+      setCost("cost-month", c.month * 100, money(c.month, cur));
+      sentence($("cmp-local"), `about ${money(c.month, cur)} a month at 1 hour a day`);
+      sentence($("cmp-nonstop"), `Even running nonstop all month, power would be about ${money(c.nonstop, cur)}.`);
+    } else {
+      for (const id of ["cost-reply", "cost-100", "cost-month"]) setCost(id, null, "unknown");
+      sentence($("cmp-local"), watts == null ? "unknown until measured" : "enter a price");
+      sentence($("cmp-nonstop"), "");
+    }
+  }
+
+  function costScope(watts, cost) {
+    if (watts == null) {
+      return "We couldn't read your graphics card's power use, so there's no estimate yet. It will appear after your first replies.";
+    }
+    if (cost.basis === "measured") {
+      return `Measured on your PC: about ${watts} watts extra while it writes (${cost.scope_note}).`;
+    }
+    return `Estimated from your graphics card's power rating (about ${watts} watts extra while it writes). `
+      + `${cost.scope_note.charAt(0).toUpperCase()}${cost.scope_note.slice(1)}. It becomes a measurement after your first replies.`;
+  }
+
   function renderCost() {
     if (!hw || !hw.cost) return;
     const cost = hw.cost, cur = settings.currency || cost.currency || "$";
@@ -303,36 +334,12 @@
     const rateOk = isFinite(rate) && rate >= 0 && $("rate-input").value !== "";
     const watts = wattsFor(chosen);
     const c = rateOk ? calc(watts, cost.seconds_per_reply, rate) : null;
-    const set = (id, cents, text) => {
-      const el = $(id);
-      el.textContent = text;
-      if (cents == null) delete el.dataset.cents; else el.dataset.cents = String(cents);
-    };
     sentence($("rate-currency"), `(${cur})`);
     $("cost-example").hidden = !cost.example;
-    if (c) {
-      set("cost-reply", c.perReply, centsFine(c.perReply, cur));
-      set("cost-100", c.per100, centsFine(c.per100, cur));
-      set("cost-month", c.month * 100, money(c.month, cur));
-      sentence($("cmp-local"), `about ${money(c.month, cur)} a month at 1 hour a day`);
-      sentence($("cmp-nonstop"), `Even running nonstop all month, power would be about ${money(c.nonstop, cur)}.`);
-    } else {
-      for (const id of ["cost-reply", "cost-100", "cost-month"]) set(id, null, "unknown");
-      sentence($("cmp-local"), watts == null ? "unknown until measured" : "enter a price");
-      sentence($("cmp-nonstop"), "");
-    }
+    renderCostFigures(c, cur, watts);
     sentence($("cmp-plan"), `${money(Number(settings.subscription), cur)} a month`);
     sentence($("cmp-caveat"), cost.caveat);
-    let scope;
-    if (watts == null) {
-      scope = "We couldn't read your graphics card's power use, so there's no estimate yet. It will appear after your first replies.";
-    } else if (cost.basis === "measured") {
-      scope = `Measured on your PC: about ${watts} watts extra while it writes (${cost.scope_note}).`;
-    } else {
-      scope = `Estimated from your graphics card's power rating (about ${watts} watts extra while it writes). `
-        + `${cost.scope_note.charAt(0).toUpperCase()}${cost.scope_note.slice(1)}. It becomes a measurement after your first replies.`;
-    }
-    sentence($("cost-scope"), scope);
+    sentence($("cost-scope"), costScope(watts, cost));
     hood($("cost-hood").closest("details"), $("cost-hood"), [
       ["Extra power while writing", watts == null ? null : `${watts} W`], ["Source", cost.basis], ["Covers", cost.scope],
       ["Seconds per reply", cost.seconds_per_reply], ["Price per kWh", rateOk ? rate : null],
@@ -436,38 +443,47 @@
     announce(message);
   }
 
-  function onSetupEvent(kind, data) {
-    if (kind === "step") {
-      sentence($("setup-step"), stepText(data.step || ""));
-    } else if (kind === "progress") {
-      if (!data.bytes_total || data.bytes_total <= 1) {
-        $("setup-progress").value = 100;
-        return;
-      }
-      const pct = Math.min(100, Math.floor((data.bytes_done / data.bytes_total) * 100));
-      $("setup-progress").value = pct;
-      const bits = [`${fmtBytes(data.bytes_done)} of ${fmtBytes(data.bytes_total)}`];
-      if (data.speed_bps) bits.push(`${fmtBytes(data.speed_bps)}/s`);
-      const left = fmtDuration(data.eta_s);
-      if (left && data.eta_s != null) bits.push(`${left} left`);
-      sentence($("setup-detail"), bits.join(" · "));
-    } else if (kind === "retrying" || kind === "interrupted" || kind === "identity_changed") {
-      sentence($("setup-detail"), "The connection dropped. Trying again…");
-    } else if (kind === "done") {
-      setupFinished = true;
-      finishSetup();
-    } else if (kind === "error") {
+  function showSetupProgress(data) {
+    if (!data.bytes_total || data.bytes_total <= 1) {
+      $("setup-progress").value = 100;
+      return;
+    }
+    const pct = Math.min(100, Math.floor((data.bytes_done / data.bytes_total) * 100));
+    $("setup-progress").value = pct;
+    const bits = [`${fmtBytes(data.bytes_done)} of ${fmtBytes(data.bytes_total)}`];
+    if (data.speed_bps) bits.push(`${fmtBytes(data.speed_bps)}/s`);
+    const left = fmtDuration(data.eta_s);
+    if (left && data.eta_s != null) bits.push(`${left} left`);
+    sentence($("setup-detail"), bits.join(" · "));
+  }
+
+  function showSetupPaused() {
+    setupFinished = true;
+    sentence($("setup-step"), "Paused. Your progress is saved.");
+    $("cancel-setup").hidden = true;
+    $("resume-setup").hidden = false;
+    $("resume-setup").textContent = "Pick up where we left off";
+    announce("The download is paused. Your progress is saved.");
+  }
+
+  const SETUP_EVENTS = {
+    step: (data) => sentence($("setup-step"), stepText(data.step || "")),
+    progress: showSetupProgress,
+    retrying: () => sentence($("setup-detail"), "The connection dropped. Trying again…"),
+    interrupted: () => sentence($("setup-detail"), "The connection dropped. Trying again…"),
+    identity_changed: () => sentence($("setup-detail"), "The connection dropped. Trying again…"),
+    done: () => { setupFinished = true; finishSetup(); },
+    error: (data) => {
       setupFinished = true;
       setupProblem(data.message || FALLBACK_ERROR, data.code, data.action !== "none",
         data.code === "interrupted" ? "Pick up where we left off" : "Try again");
-    } else if (kind === "cancelled") {
-      setupFinished = true;
-      sentence($("setup-step"), "Paused. Your progress is saved.");
-      $("cancel-setup").hidden = true;
-      $("resume-setup").hidden = false;
-      $("resume-setup").textContent = "Pick up where we left off";
-      announce("The download is paused. Your progress is saved.");
-    }
+    },
+    cancelled: showSetupPaused,
+  };
+
+  function onSetupEvent(kind, data) {
+    const handler = Object.hasOwn(SETUP_EVENTS, kind) ? SETUP_EVENTS[kind] : null;
+    if (handler) handler(data);
   }
 
   async function watchSetup(focus = true) {
@@ -639,96 +655,127 @@
     writing: "Writing…",
   };
 
-  async function sendMessage() {
-    if (streaming) return;
-    const input = $("composer-input");
-    const text = input.value.trim();
-    if (!text) return;
-    if (text.length > MAX_CHARS) {
-      showError({ code: "too_large", message: "That's too long for one message. Try a shorter section.", action: "none" });
-      return;
-    }
-    if (state && state.paused) {
-      $("paused-note").hidden = false;
-      announce("Paused so your graphics card is free. Wake it up when you're ready.");
-      return;
-    }
-    hideError();
-    let id;
-    try { id = await ensureChat(); } catch (_e) { showError({ message: FALLBACK_ERROR, action: "retry" }); return; }
-    lastText = text;
+  // One message-and-reply exchange: what the person sent, where the reply is landing, and how far it got.
+  function startTurn(input, text) {
     const sentFiles = attachments.slice();
-    const fileIds = sentFiles.map((f) => f.id);
     const mine = addMessage("user", text, sentFiles.length ? `Attached: ${sentFiles.map((f) => f.name).join(", ")}` : "");
     input.value = "";
     const reply = addMessage("assistant", "");
     reply.li.classList.add("writing");
     setStreaming(true);
     chatCtrl = new AbortController();
-    let accepted = false, failed = false, reply_text = "";
-    const accept = () => {
-      if (accepted) return;
-      accepted = true;
-      attachments = [];
-      renderAttachments();
-      sentence($("file-note"), "");
-    };
-    const status = $("status-line");
+    return { input, text, fileIds: sentFiles.map((f) => f.id), mine, reply, status: $("status-line"),
+             accepted: false, failed: false, replyText: "" };
+  }
+
+  function acceptTurn(turn) {
+    if (turn.accepted) return;
+    turn.accepted = true;
+    attachments = [];
+    renderAttachments();
+    sentence($("file-note"), "");
+  }
+
+  function addAside(turn, text) {
+    turn.reply.li.append(Object.assign(document.createElement("p"), { className: "aside", textContent: text }));
+  }
+
+  // Nothing was sent anywhere: put the message back so the person can retry.
+  function restoreUnsent(turn) {
+    if (!turn.accepted) {
+      turn.mine.li.remove();
+      turn.input.value = turn.text;
+    }
+    if (!turn.replyText) turn.reply.li.remove();
+  }
+
+  function addUsageFooter(turn, data) {
+    const foot = document.createElement("p");
+    foot.className = "foot";
+    const secs = data.seconds == null ? "" : `${data.seconds >= 10 ? Math.round(data.seconds) : Number(data.seconds).toFixed(1)} s`;
+    const cost = data.cost_cents == null ? "" : usedPhrase(data.cost_cents, settings.currency || "$");
+    foot.textContent = [cost, secs].filter(Boolean).join(" · ");
+    if (foot.textContent) turn.reply.li.append(foot);
+  }
+
+  const REPLY_EVENTS = {
+    status(turn, data) {
+      acceptTurn(turn);
+      turn.status.hidden = false;
+      sentence(turn.status, STATUS_COPY[data.phase] || "Working…");
+    },
+    note(turn, data) {
+      acceptTurn(turn);
+      if (data.kind === "parts") {
+        addAside(turn, `I read ${data.read} of ${data.total} sections of your file and skipped the rest.`);
+      } else if (data.kind === "summarized") {
+        addAside(turn, "This chat is getting long. I'll summarize the older part. You can start a new chat any time.");
+      }
+    },
+    token(turn, data) {
+      acceptTurn(turn);
+      if (!turn.replyText) { turn.status.hidden = true; }
+      turn.replyText += data.text;
+      turn.reply.body.textContent = turn.replyText;
+    },
+    usage: addUsageFooter,
+    done(turn, data) {
+      if (data.finish_reason === "cancelled") addAside(turn, "Stopped.");
+    },
+    error(turn, data) {
+      turn.failed = true;
+      restoreUnsent(turn);
+      showError(data, () => {});
+    },
+  };
+
+  function onReplyEvent(turn, kind, data) {
+    if (Object.hasOwn(REPLY_EVENTS, kind)) REPLY_EVENTS[kind](turn, data);
+  }
+
+  function finishTurn(turn) {
+    turn.reply.li.classList.remove("writing");
+    setStreaming(false);
+    chatCtrl = null;
+    if (!turn.failed && !turn.replyText && turn.reply.li.isConnected) turn.reply.body.textContent = "(No reply. Try asking again.)";
+    turn.input.focus();
+    refreshState();
+  }
+
+  // False (after telling the person why) when this message cannot be sent right now.
+  function canSend(text) {
+    if (text.length > MAX_CHARS) {
+      showError({ code: "too_large", message: "That's too long for one message. Try a shorter section.", action: "none" });
+      return false;
+    }
+    if (state && state.paused) {
+      $("paused-note").hidden = false;
+      announce("Paused so your graphics card is free. Wake it up when you're ready.");
+      return false;
+    }
+    return true;
+  }
+
+  async function sendMessage() {
+    if (streaming) return;
+    const input = $("composer-input");
+    const text = input.value.trim();
+    if (!text || !canSend(text)) return;
+    hideError();
+    let id;
+    try { id = await ensureChat(); } catch (_e) { showError({ message: FALLBACK_ERROR, action: "retry" }); return; }
+    lastText = text;
+    const turn = startTurn(input, text);
     try {
-      await streamMessage(id, text, fileIds, (kind, data) => {
-        if (kind === "status") {
-          accept();
-          status.hidden = false;
-          sentence(status, STATUS_COPY[data.phase] || "Working…");
-        } else if (kind === "note") {
-          accept();
-          if (data.kind === "parts") {
-            reply.li.append(Object.assign(document.createElement("p"), { className: "aside",
-              textContent: `I read ${data.read} of ${data.total} sections of your file and skipped the rest.` }));
-          } else if (data.kind === "summarized") {
-            reply.li.append(Object.assign(document.createElement("p"), { className: "aside",
-              textContent: "This chat is getting long. I'll summarize the older part. You can start a new chat any time." }));
-          }
-        } else if (kind === "token") {
-          accept();
-          if (!reply_text) { status.hidden = true; }
-          reply_text += data.text;
-          reply.body.textContent = reply_text;
-        } else if (kind === "usage") {
-          const foot = document.createElement("p");
-          foot.className = "foot";
-          const secs = data.seconds == null ? "" : `${data.seconds >= 10 ? Math.round(data.seconds) : Number(data.seconds).toFixed(1)} s`;
-          const cost = data.cost_cents == null ? "" : usedPhrase(data.cost_cents, settings.currency || "$");
-          foot.textContent = [cost, secs].filter(Boolean).join(" · ");
-          if (foot.textContent) reply.li.append(foot);
-        } else if (kind === "done") {
-          if (data.finish_reason === "cancelled") {
-            reply.li.append(Object.assign(document.createElement("p"), { className: "aside", textContent: "Stopped." }));
-          }
-        } else if (kind === "error") {
-          failed = true;
-          if (!accepted) {   // nothing was sent anywhere: put the message back so the person can retry
-            mine.li.remove();
-            input.value = text;
-          }
-          if (!reply_text) reply.li.remove();
-          showError(data, () => {});
-        }
-      }, chatCtrl.signal);
+      await streamMessage(id, text, turn.fileIds, (kind, data) => onReplyEvent(turn, kind, data), chatCtrl.signal);
     } catch (e) {
       if (!(e && e.name === "AbortError")) {
-        failed = true;
-        if (!accepted) { mine.li.remove(); input.value = text; }
-        if (!reply_text) reply.li.remove();
+        turn.failed = true;
+        restoreUnsent(turn);
         showError({ code: "backend_connection", message: "Lost the connection to your assistant. Try again.", action: "retry" });
       }
     }
-    reply.li.classList.remove("writing");
-    setStreaming(false);
-    chatCtrl = null;
-    if (!failed && !reply_text && reply.li.isConnected) reply.body.textContent = "(No reply. Try asking again.)";
-    input.focus();
-    refreshState();
+    finishTurn(turn);
   }
 
   async function stopMessage() {
@@ -1046,7 +1093,7 @@
 
   // ------------------------------------------------------------------ wiring
 
-  function wire() {
+  function wireNavigation() {
     $("check-pc").addEventListener("click", () => checkPc(false));
     $("recheck-pc").addEventListener("click", () => checkPc(true));
     $("continue-cost").addEventListener("click", openCost);
@@ -1080,8 +1127,9 @@
       applyTheme(next);
       saveSetting({ theme: next });
     });
+  }
 
-    // chat
+  function wireChat() {
     $("composer").addEventListener("submit", (e) => { e.preventDefault(); sendMessage(); });
     $("composer-input").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); }
@@ -1116,8 +1164,9 @@
       zone.classList.remove("dropping");
       if (e.dataTransfer && e.dataTransfer.files.length) await addFiles(e.dataTransfer.files);
     });
+  }
 
-    // offline test
+  function wireOfflineTest() {
     $("off-send").addEventListener("click", askOffline);
     $("off-skip").addEventListener("click", async () => {
       $("off-step1").hidden = true;
@@ -1128,8 +1177,9 @@
     });
     $("off-close").addEventListener("click", () => $("offline-dialog").close());
     $("offline-dialog").addEventListener("close", endOfflineTest);
+  }
 
-    // settings
+  function wireSettings() {
     $("settings-btn").addEventListener("click", openSettings);
     $("settings-close").addEventListener("click", () => { hideKey(); $("settings-dialog").close(); });
     $("settings-dialog").addEventListener("close", hideKey);
@@ -1167,13 +1217,22 @@
       $("dev-key").dataset.masked = "";
       sentence($("dev-note"), "Disconnected. The old key no longer works.");
     });
+  }
 
-    // uninstall
+  function wireUninstall() {
     $("remove-btn").addEventListener("click", openUninstall);
     $("rm-cancel").addEventListener("click", () => $("uninstall-dialog").close());
     $("rm-confirm").addEventListener("click", confirmUninstall);
 
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshState(); });
+  }
+
+  function wire() {
+    wireNavigation();
+    wireChat();
+    wireOfflineTest();
+    wireSettings();
+    wireUninstall();
   }
 
   // ------------------------------------------------------------------ start
@@ -1195,4 +1254,4 @@
   }
 
   boot();
-})();
+}

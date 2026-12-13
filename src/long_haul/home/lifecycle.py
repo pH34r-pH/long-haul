@@ -9,18 +9,20 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import os
 import shutil
 import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Generator, Iterable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NotRequired, Protocol, TypedDict, Unpack
 
+log = logging.getLogger("long_haul.home")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PAUSE_REASON = "paused by you"
 
@@ -238,6 +240,36 @@ class GatewayClient:
         finally:
             response._home_conn.close()  # type: ignore[attr-defined]
 
+    @staticmethod
+    def _raise_for_status(response: Any) -> None:
+        if response.status == 200:
+            return
+        try:
+            error = json.loads(response.read() or b"{}").get("error", {})
+        except ValueError:
+            error = {}
+        code = error.get("type") or "backend_connection"
+        raise EngineError(code, error.get("message", ""), GATEWAY_ERRORS.get(code, "retry"))
+
+    @staticmethod
+    def _pump_tokens(response: Any, cancel: threading.Event) -> Generator[tuple[str, dict[str, Any]], None, dict[str, Any] | None]:
+        """Yield token events; return the final usage, or ``None`` when the person cancelled."""
+        usage: dict[str, Any] = {}
+        for kind, item in parse_sse(response):
+            if cancel.is_set():
+                return None
+            if kind == "done" or not isinstance(item, dict):
+                break
+            for choice in item.get("choices") or []:
+                text = (choice.get("delta") or {}).get("content")
+                if text:
+                    yield "token", {"text": text}
+            if item.get("usage"):
+                usage = item["usage"]
+                if item.get("timings"):
+                    usage = {**usage, "timings": item["timings"]}
+        return usage
+
     def stream_chat(self, messages: list[dict[str, str]], *, max_tokens: int,
                     cancel: threading.Event) -> Iterator[tuple[str, dict[str, Any]]]:
         payload = json.dumps({"model": self.model, "messages": messages, "stream": True, "max_tokens": max_tokens,
@@ -245,28 +277,11 @@ class GatewayClient:
         started = time.monotonic()
         response = self._request("POST", "/v1/chat/completions", payload)
         try:
-            if response.status != 200:
-                try:
-                    error = json.loads(response.read() or b"{}").get("error", {})
-                except ValueError:
-                    error = {}
-                code = error.get("type") or "backend_connection"
-                raise EngineError(code, error.get("message", ""), GATEWAY_ERRORS.get(code, "retry"))
+            self._raise_for_status(response)
             yield "status", {"phase": "thinking"}
-            usage: dict[str, Any] = {}
-            for kind, item in parse_sse(response):
-                if cancel.is_set():
-                    return
-                if kind == "done" or not isinstance(item, dict):
-                    break
-                for choice in item.get("choices") or []:
-                    text = (choice.get("delta") or {}).get("content")
-                    if text:
-                        yield "token", {"text": text}
-                if item.get("usage"):
-                    usage = item["usage"]
-                    if item.get("timings"):
-                        usage = {**usage, "timings": item["timings"]}
+            usage = yield from self._pump_tokens(response, cancel)
+            if usage is None:
+                return
             yield "usage", {"prompt_tokens": usage.get("prompt_tokens"),
                             "completion_tokens": usage.get("completion_tokens"),
                             "seconds": round(time.monotonic() - started, 2)}
@@ -318,8 +333,8 @@ class GatewayEngine:
             time.sleep(5)
             try:
                 self._manager.maintain()
-            except Exception:  # noqa: BLE001 - housekeeping must keep running
-                pass
+            except Exception:  # housekeeping must keep running
+                log.debug("housekeeping pass failed", exc_info=True)
 
     def status(self) -> EngineStatus:
         if self._client is None:
@@ -371,12 +386,26 @@ class GatewayEngine:
         return ["127.0.0.1"] if self._gateway is not None else []
 
 
+class ProviderOptions(TypedDict):
+    """Placement and gateway settings for :func:`build_provider_config`."""
+
+    profile: str
+    context: int
+    port: int
+    devices: NotRequired[str | None]
+    idle_seconds: NotRequired[int]
+    startup_seconds: NotRequired[float]
+
+
 def build_provider_config(layout: HomeLayout, *, model_id: str, label: str, server: Path, model: Path,
-                          profile: str, context: int, port: int, devices: str | None = None,
-                          idle_seconds: int = 300, startup_seconds: float = 120.0) -> dict[str, Any]:
+                          **options: Unpack[ProviderOptions]) -> dict[str, Any]:
     """Provider configuration for Home's single model: loopback port, 5-minute idle unload, admission by pause flag."""
     import sys
 
+    profile, context, port = options["profile"], options["context"], options["port"]
+    devices = options.get("devices")
+    idle_seconds = options.get("idle_seconds", 300)
+    startup_seconds = options.get("startup_seconds", 120.0)
     return {
         "schema_version": 1, "instance_id": "long_haul_home", "provider_id": "long-haul-home",
         "display_name": "Long Haul Home", "port": port, "idle_seconds": idle_seconds, "default_model": model_id,
@@ -433,7 +462,7 @@ class HomeLifecycle:
         except EngineError:
             self._release_slot()
             raise
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             self._release_slot()
             raise EngineError("backend_failed", type(error).__name__, "retry") from error
 
@@ -451,7 +480,7 @@ class HomeLifecycle:
                 self.engine.unload()
             except EngineError:
                 raise
-            except Exception as error:  # noqa: BLE001
+            except Exception as error:
                 raise EngineError("stop_unconfirmed", type(error).__name__, "fix") from error
             self._release_slot()
             return {"paused": True, "vram_before_gb": before, "vram_after_gb": self._memory()}

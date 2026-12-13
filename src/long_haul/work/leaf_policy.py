@@ -192,6 +192,22 @@ class AdmissionDecision(BaseModel):
 AdmissionHook = Callable[[AdmissionRequest], Mapping[str, Any] | None]
 
 
+def _window_refusal(request: AdmissionRequest, remaining: Any, target: Any, digest: str) -> AdmissionDecision | None:
+    """A refusal when the stated remaining window is malformed, too short, or missing for live inference."""
+    if remaining is None:
+        if request.workload == "local_inference":
+            return AdmissionDecision(admitted=False, reason="admission did not state the remaining window",
+                                     hook_response_digest=digest)
+        return None
+    if isinstance(remaining, bool) or not isinstance(remaining, (int, float)) or not math.isfinite(remaining):
+        return AdmissionDecision(admitted=False, reason="malformed remaining window", hook_response_digest=digest)
+    if remaining < request.required_seconds:
+        return AdmissionDecision(admitted=False, reason="insufficient remaining inference window",
+                                 target=target, remaining_window_seconds=float(remaining),
+                                 hook_response_digest=digest)
+    return None
+
+
 def admit(request: AdmissionRequest, hook: AdmissionHook | None) -> AdmissionDecision:
     """Ask the host hook. Missing policy, exceptions, malformed answers and anything but ``admitted is True`` refuse.
 
@@ -218,16 +234,9 @@ def admit(request: AdmissionRequest, hook: AdmissionHook | None) -> AdmissionDec
                                  hook_response_digest=digest)
     if target is not None and (not isinstance(target, str) or target == "defer"):
         return AdmissionDecision(admitted=False, reason="admission deferred", hook_response_digest=digest)
-    if remaining is not None:
-        if isinstance(remaining, bool) or not isinstance(remaining, (int, float)) or not math.isfinite(remaining):
-            return AdmissionDecision(admitted=False, reason="malformed remaining window", hook_response_digest=digest)
-        if remaining < request.required_seconds:
-            return AdmissionDecision(admitted=False, reason="insufficient remaining inference window",
-                                     target=target, remaining_window_seconds=float(remaining),
-                                     hook_response_digest=digest)
-    elif request.workload == "local_inference":
-        return AdmissionDecision(admitted=False, reason="admission did not state the remaining window",
-                                 hook_response_digest=digest)
+    refusal = _window_refusal(request, remaining, target, digest)
+    if refusal is not None:
+        return refusal
     owner = response.get("slot_owner")
     if request.workload == "local_inference" and owner != request.slot_owner:
         return AdmissionDecision(admitted=False, reason="model slot contention", hook_response_digest=digest)

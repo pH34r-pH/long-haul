@@ -9,7 +9,7 @@ Rules (from the Home blueprint):
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from .catalog import Catalog, CatalogModel, Evidence, Placement
@@ -163,6 +163,17 @@ def _evidence_for(placement: Placement, devices: tuple[GpuInfo, ...]) -> Evidenc
     return max(matches, key=lambda e: e.measured_at) if matches else None
 
 
+def _watts_estimate(evidence: Evidence | None, fit: _Fit) -> tuple[tuple[float, float] | None, str | None]:
+    """Measured incremental watts when the benchmark has them, else a share of the cards' power limits."""
+    if evidence is not None and evidence.incremental_watts is not None:
+        return (evidence.incremental_watts,) * 2, "measured"
+    limits = [g.power_limit_w for g in fit.devices]
+    if limits and all(v is not None for v in limits):
+        total = float(sum(limits))  # type: ignore[arg-type]
+        return (round(total * WATTS_LOW_SHARE, 1), round(total * WATTS_HIGH_SHARE, 1)), "estimated"
+    return None, None
+
+
 def _candidate(model: CatalogModel, fit: _Fit, remaining: int, today: date,
                calibration: dict[str, Any] | None, stale_days: int) -> tuple[Candidate, list[Reason]]:
     placement = fit.placement
@@ -176,14 +187,7 @@ def _candidate(model: CatalogModel, fit: _Fit, remaining: int, today: date,
         tps, basis = (evidence.decode_tps_min, evidence.decode_tps_max), evidence.id
         if status == "stale":
             extra.append(Reason("stale_benchmark", REASON_TEXT["stale_benchmark"], f"{evidence.id}: {age} days old"))
-    watts, watts_basis = None, None
-    if evidence is not None and evidence.incremental_watts is not None:
-        watts, watts_basis = (evidence.incremental_watts,) * 2, "measured"
-    else:
-        limits = [g.power_limit_w for g in fit.devices]
-        if limits and all(v is not None for v in limits):
-            total = float(sum(limits))  # type: ignore[arg-type]
-            watts, watts_basis = (round(total * WATTS_LOW_SHARE, 1), round(total * WATTS_HIGH_SHARE, 1)), "estimated"
+    watts, watts_basis = _watts_estimate(evidence, fit)
     if calibration and calibration.get("model_id") == model.id:  # measured on this PC replaces every estimate
         status = "calibrated"
         if calibration.get("decode_tps"):
@@ -204,11 +208,23 @@ def _candidate(model: CatalogModel, fit: _Fit, remaining: int, today: date,
 
 # ---------------------------------------------------------------- the recommendation
 
+def _evaluation_record(model: CatalogModel, fit: _Fit) -> dict[str, Any]:
+    return {"model": model.id, "fits": fit.placement is not None,
+            "placement": fit.placement.profile if fit.placement else None,
+            "failures": [f.code for f in fit.failures]}
+
+
+def _headline(tier: str, model: CatalogModel) -> str:
+    if tier == "full":
+        return f"Your PC can run {model.name} — privately, on your own graphics card."
+    return (f"Your PC can run a smaller, faster assistant ({model.name}, {model.size_label}). "
+            "Good for everyday writing and summaries.")
+
+
 def recommend(hw: HardwareProfile, catalog: Catalog, *, cached_bytes: dict[str, int] | None = None,  # key: 'model/file'
-             
               today: date | None = None, calibration: dict[str, Any] | None = None,
               headroom_bytes: int = DEFAULT_HEADROOM_BYTES, stale_days: int = STALE_AFTER_DAYS) -> Recommendation:
-    today = today or date.today()
+    today = today or datetime.now().astimezone().date()
     cached = cached_bytes or {}
     ranked = sorted(catalog.models, key=lambda m: (-m.quality_rank, m.id))
     top = next((m for m in ranked if m.qualified), None)
@@ -219,18 +235,13 @@ def recommend(hw: HardwareProfile, catalog: Catalog, *, cached_bytes: dict[str, 
     for model in ranked:
         remaining = _remaining_bytes(model, cached)
         fit = _fit(model, hw, remaining, headroom_bytes)
-        hood["evaluated"].append({"model": model.id, "fits": fit.placement is not None,
-                                  "placement": fit.placement.profile if fit.placement else None,
-                                  "failures": [f.code for f in fit.failures]})
-        if fit.placement is None:
-            if model.qualified:
-                all_reasons.extend(fit.failures)
-            else:
-                unqualified.extend(fit.failures)
-            continue
-        candidate, extra = _candidate(model, fit, remaining, today, calibration, stale_days)
-        all_reasons.extend(extra)
-        eligible.append((model, candidate))
+        hood["evaluated"].append(_evaluation_record(model, fit))
+        if fit.placement is not None:
+            candidate, extra = _candidate(model, fit, remaining, today, calibration, stale_days)
+            all_reasons.extend(extra)
+            eligible.append((model, candidate))
+        else:
+            (all_reasons if model.qualified else unqualified).extend(fit.failures)
     # De-duplicate reasons by code, keep first detail.
     unique: dict[str, Reason] = {}
     for reason in all_reasons:
@@ -245,11 +256,7 @@ def recommend(hw: HardwareProfile, catalog: Catalog, *, cached_bytes: dict[str, 
     (model, primary) = eligible[0]
     alternative = eligible[1][1] if len(eligible) > 1 else None
     tier = "full" if top is not None and model.id == top.id else "light"
-    if tier == "full":
-        headline = f"Your PC can run {model.name} — privately, on your own graphics card."
-    else:
-        headline = (f"Your PC can run a smaller, faster assistant ({model.name}, {model.size_label}). "
-                    "Good for everyday writing and summaries.")
+    headline = _headline(tier, model)
     hood.update(profile=primary.placement, devices=list(primary.devices), context_tokens=primary.context_tokens)
     return Recommendation(tier=tier, headline=headline, primary=primary, alternative=alternative,
                           reasons=reasons, under_the_hood=hood)

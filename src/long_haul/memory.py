@@ -82,19 +82,47 @@ class PlacementReport(BaseModel):
                    allocations=tuple(by_resource[key] for key in resources))
 
 
+def _placement_mismatch(report: PlacementReport, profile: InferenceProfile, runtime: RuntimeIdentity | None,
+                        max_age: timedelta | None) -> str | None:
+    if (report.profile_id != profile.id or report.profile_fingerprint != profile.fingerprint
+            or [row.resource_id for row in report.allocations] != profile.participating_resources):
+        return "memory placement profile mismatch"
+    if runtime is None or runtime.runtime_id != profile.runtime_id or runtime_digest(runtime) != report.runtime_fingerprint:
+        return "memory placement runtime mismatch"
+    if max_age is not None and report.provenance == "simulated":
+        return "simulated memory placement cannot authorize live dispatch"
+    return None
+
+
+def _domain_shortfall(label: str, domain: MemoryDomain, demand: int, as_of: datetime,
+                      max_age: timedelta | None) -> str | None:
+    """Why this domain cannot hold ``demand`` bytes, or ``None`` when it can."""
+    available = domain.capacity_bytes
+    if available is None:
+        return f"{label} capacity unknown"
+    if max_age is not None:
+        if domain.provenance == "simulated" or domain.available_bytes is None or domain.observed_at is None:
+            return f"{label} live headroom unknown"
+        age = as_of.astimezone(UTC) - domain.observed_at.astimezone(UTC)
+        if not timedelta(0) <= age <= max_age:
+            return f"{label} stale or future headroom"
+        available = domain.available_bytes
+    if demand > available:
+        short = demand - available
+        unit = "byte" if short == 1 else "bytes"
+        return f"{label} requires {demand} bytes, {available} available, short {short} {unit}"
+    return None
+
+
 def check_placement(report: PlacementReport, profile: InferenceProfile, runtime: RuntimeIdentity | None,
                     vessels: Iterable[Vessel], *, as_of: datetime, max_age: timedelta | None = None) -> tuple[str, ...]:
     """Check capacity, or also require fresh headroom when an age bound is supplied."""
     if as_of.utcoffset() is None or (max_age is not None and max_age < timedelta(0)):
         raise ValueError("placement requires an aware decision time and a nonnegative headroom age")
     report = PlacementReport.model_validate(report)
-    if (report.profile_id != profile.id or report.profile_fingerprint != profile.fingerprint
-            or [row.resource_id for row in report.allocations] != profile.participating_resources):
-        return ("memory placement profile mismatch",)
-    if runtime is None or runtime.runtime_id != profile.runtime_id or runtime_digest(runtime) != report.runtime_fingerprint:
-        return ("memory placement runtime mismatch",)
-    if max_age is not None and report.provenance == "simulated":
-        return ("simulated memory placement cannot authorize live dispatch",)
+    mismatch = _placement_mismatch(report, profile, runtime, max_age)
+    if mismatch is not None:
+        return (mismatch,)
 
     inventory = tuple(vessels)
     owners = resource_owners(inventory)
@@ -110,35 +138,27 @@ def check_placement(report: PlacementReport, profile: InferenceProfile, runtime:
         required[key] += row.total_bytes
 
     for key, demand in sorted(required.items()):
-        domain = domains[key]
-        label = f"memory domain {key[0]}/{key[1]}"
-        available = domain.capacity_bytes
-        if available is None:
-            reasons.append(f"{label} capacity unknown")
-            continue
-        if max_age is not None:
-            if domain.provenance == "simulated" or domain.available_bytes is None or domain.observed_at is None:
-                reasons.append(f"{label} live headroom unknown")
-                continue
-            age = as_of.astimezone(UTC) - domain.observed_at.astimezone(UTC)
-            if not timedelta(0) <= age <= max_age:
-                reasons.append(f"{label} stale or future headroom")
-                continue
-            available = domain.available_bytes
-        if demand > available:
-            short = demand - available
-            unit = "byte" if short == 1 else "bytes"
-            reasons.append(f"{label} requires {demand} bytes, {available} available, short {short} {unit}")
+        reason = _domain_shortfall(f"memory domain {key[0]}/{key[1]}", domains[key], demand, as_of, max_age)
+        if reason is not None:
+            reasons.append(reason)
     return tuple(reasons)
+
+
+def _agreed_capacity(sources: list[Resource]) -> int | None:
+    totals = {mib * 2**20 for source in sources if (mib := source.capacity_mib()) is not None}
+    total = totals.pop() if len(totals) == 1 else None
+    return int(total) if total is not None and total.is_integer() else None
+
+
+def _agreed_free(sources: list[Resource], capacity: int | None) -> int | None:
+    free = [value for source in sources if type(value := source.metadata.get("free_bytes")) is int and value >= 0]
+    return min(free) if free and capacity is not None and max(free) <= capacity else None
 
 
 def _domain(key: str, members: list[Resource], sources: list[Resource], observed_at: datetime) -> MemoryDomain:
     """Alias readings describe one store. Disagreeing totals leave capacity unknown."""
-    totals = {mib * 2**20 for source in sources if (mib := source.capacity_mib()) is not None}
-    total = totals.pop() if len(totals) == 1 else None
-    capacity = int(total) if total is not None and total.is_integer() else None
-    free = [value for source in sources if type(value := source.metadata.get("free_bytes")) is int and value >= 0]
-    available = min(free) if free and capacity is not None and max(free) <= capacity else None
+    capacity = _agreed_capacity(sources)
+    available = _agreed_free(sources, capacity)
     simulated = any(resource.metadata.get("provenance") == "simulated" for resource in members)
     return MemoryDomain(id=key, resources=tuple(sorted(resource.id for resource in members)),
                         capacity_bytes=capacity, available_bytes=available,

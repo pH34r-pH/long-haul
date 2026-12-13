@@ -5,10 +5,23 @@ import json
 
 import pytest
 
-from long_haul.home.catalog import (CatalogError, HmacVerifier, bundled_catalog, canonical, load_signed_catalog,
-                                    sign_catalog)
-from long_haul.home.download import (CancelToken, DownloadCancelled, DownloadError, DownloadManager, HttpTransport,
-                                     TransportError, sha256_file)
+from long_haul.home.catalog import (
+    CatalogError,
+    HmacVerifier,
+    bundled_catalog,
+    canonical,
+    load_signed_catalog,
+    sign_catalog,
+)
+from long_haul.home.download import (
+    CancelToken,
+    DownloadCancelled,
+    DownloadError,
+    DownloadManager,
+    HttpTransport,
+    TransportError,
+    sha256_file,
+)
 from long_haul.home.fixtures import ScriptedTransport, fixture_catalog
 
 CATALOG = fixture_catalog()

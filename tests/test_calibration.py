@@ -149,29 +149,7 @@ def transfer(tmp_path):
     return v1, original, study, bound
 
 
-def test_calibrated_neighbor_is_opt_in_and_holdouts_do_not_select_it(transfer, tmp_path):
-    v1, original, study, store = transfer
-    legacy = plan_transfer(v1, original)
-    assert v1.policies == POLICIES and "calibrations" not in v1.model_dump()
-    assert all("microbenchmarks_used" not in row for row in legacy)
-    assert plan_transfer(TransferStudy.model_validate_json(v1.model_dump_json()), original) == legacy
-    choices = plan_transfer(study, store)
-    assert len(choices) == 5 * len(study.vessels) * len(study.groups)
-    assert all(row["measurement_required"] for row in choices)
-    a = {row["policy"]: row for row in choices if row["vessel"] == "lab-a" and row["group"] == "prefill"}
-    assert a["hardware-neighbor"]["neighbor"] == "lab-b" and a["hardware-neighbor"]["choice"] == "gpu"
-    selected = a["calibrated-neighbor"]
-    assert selected["neighbor"] == "lab-c" and selected["choice"] == "cpu"
-    assert selected["microbenchmarks_used"] == 1 and selected["target_probes_used"] == 0
-    assert len({item["view_digest"] for item in a.values()}) == 1
-    hidden = {pair.evaluation_id for group in study.groups for pair in group.pairs}
-    visible = BenchmarkStore(tmp_path / "anchors.jsonl")
-    for row in store.query():
-        if row.id not in hidden:
-            visible.append(row)
-    assert plan_transfer(study, visible) == choices
-    report, outcomes = score_transfer(study, store, choices)
-    assert len(outcomes) == len(choices) and report["eligible_for_dispatch"] is False
+def _assert_prefill_error_metrics(report, outcomes):
     assert report["groups"]["prefill"]["calibrated-neighbor"]["assigned"] == 3
     estimates = [r for r in outcomes if r["policy"] == "calibrated-neighbor" and r["group"] == "prefill"
                  and r["observed_tps"] is not None and r["estimate_tps"] is not None]
@@ -181,6 +159,36 @@ def test_calibrated_neighbor_is_opt_in_and_holdouts_do_not_select_it(transfer, t
     assert metrics["mean_absolute_error_tps"] == pytest.approx(sum(errors) / len(errors))
     assert report["groups"]["prefill"]["cold"]["error_count"] == 0
     assert report["groups"]["prefill"]["cold"]["mean_absolute_error_tps"] is None
+
+
+def _assert_lab_a_prefill_choices(study, choices):
+    assert len(choices) == 5 * len(study.vessels) * len(study.groups)
+    assert all(row["measurement_required"] for row in choices)
+    a = {row["policy"]: row for row in choices if row["vessel"] == "lab-a" and row["group"] == "prefill"}
+    assert a["hardware-neighbor"]["neighbor"] == "lab-b" and a["hardware-neighbor"]["choice"] == "gpu"
+    selected = a["calibrated-neighbor"]
+    assert selected["neighbor"] == "lab-c" and selected["choice"] == "cpu"
+    assert selected["microbenchmarks_used"] == 1 and selected["target_probes_used"] == 0
+    assert len({item["view_digest"] for item in a.values()}) == 1
+
+
+def test_calibrated_neighbor_is_opt_in_and_holdouts_do_not_select_it(transfer, tmp_path):
+    v1, original, study, store = transfer
+    legacy = plan_transfer(v1, original)
+    assert v1.policies == POLICIES and "calibrations" not in v1.model_dump()
+    assert all("microbenchmarks_used" not in row for row in legacy)
+    assert plan_transfer(TransferStudy.model_validate_json(v1.model_dump_json()), original) == legacy
+    choices = plan_transfer(study, store)
+    _assert_lab_a_prefill_choices(study, choices)
+    hidden = {pair.evaluation_id for group in study.groups for pair in group.pairs}
+    visible = BenchmarkStore(tmp_path / "anchors.jsonl")
+    for row in store.query():
+        if row.id not in hidden:
+            visible.append(row)
+    assert plan_transfer(study, visible) == choices
+    report, outcomes = score_transfer(study, store, choices)
+    assert len(outcomes) == len(choices) and report["eligible_for_dispatch"] is False
+    _assert_prefill_error_metrics(report, outcomes)
     replacement = record(study.vessels[0], Sample(channel="host_copy", bytes_per_second=(99.0,), source="fixture"))
     changed = study.model_copy(update={"calibrations": (replacement, *study.calibrations[1:])})
     with pytest.raises(ValueError, match="frozen view"):

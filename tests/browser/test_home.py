@@ -6,7 +6,6 @@ no network, no ``~/.long-haul``). Every request the page makes is recorded, and 
 """
 from __future__ import annotations
 
-import json
 import os
 import queue
 import re
@@ -20,10 +19,10 @@ from urllib.parse import urlsplit
 import pytest
 
 pytest.importorskip("playwright.sync_api", reason="Playwright for Python is not installed")
-from playwright.sync_api import Page, expect, sync_playwright  # noqa: E402
+from playwright.sync_api import Page, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
-BANNED = re.compile(r"\b(GGUF|quantization|KV|MTP|port|venv|llama|CUDA|VRAM|tokens?|gateway|admission|vessel|fleet|crew|slot|endpoint|API|GPU)\b", re.I)
+BANNED = re.compile(r"\b(GGUF|quantization|KV|MTP|port|venv|llama|CUDA|VRAM|tokens?|gateway|admission|vessel|fleet|crew|slot|endpoint|API|GPU)\b", re.IGNORECASE)
 EXTERNAL = re.compile(r"^(https?|wss?|ftp)://(?!127\.0\.0\.1[:/])")
 SECONDS = 1000
 
@@ -852,7 +851,7 @@ def test_developer_drawer_is_collapsed_masked_and_never_in_the_primary_ui(ui):
     page = h.open()
     h.onboard()
     primary = shown(page)
-    assert not re.search(r"\b(API|developer|OpenAI|T3|endpoint)\b", primary, re.I)
+    assert not re.search(r"\b(API|developer|OpenAI|T3|endpoint)\b", primary, re.IGNORECASE)
     page.click("#settings-btn")
     drawer = page.locator("#dev-drawer")
     assert drawer.evaluate("d => d.open") is False

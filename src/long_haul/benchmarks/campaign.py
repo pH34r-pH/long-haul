@@ -7,10 +7,11 @@ import os
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
+from typing import TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -183,43 +184,98 @@ def _summary(profiles: dict, cases: dict[str, MatrixWorkload]) -> list[dict]:
     return rows
 
 
+@dataclass(frozen=True)
+class CampaignLimits:
+    """Time, request and concurrency bounds for one campaign."""
+
+    timeout_seconds: float = 120
+    simulated: bool = False
+    max_requests: int = 4096
+    budget_seconds: float = 3600
+    parallelism: int = 1
+
+
+class CampaignOptions(TypedDict, total=False):
+    timeout_seconds: float
+    simulated: bool
+    max_requests: int
+    budget_seconds: float
+    parallelism: int
+
+
 def run_campaign(targets: Sequence[CampaignTarget], workloads: Sequence[MatrixWorkload],
-                 output_dir: str | Path, *, timeout_seconds: float = 120, simulated: bool = False,
-                 max_requests: int = 4096, budget_seconds: float = 3600, parallelism: int = 1) -> dict:
-    """Compare the same offered requests. A successful call never verifies placement or task completion."""
+                 output_dir: str | Path, **options: Unpack[CampaignOptions]) -> dict:
+    """Compare the same offered requests. A successful call never verifies placement or task completion.
+
+    ``options`` are the :class:`CampaignLimits` fields (``timeout_seconds``, ``simulated``,
+    ``max_requests``, ``budget_seconds`` and ``parallelism``).
+    """
     shaped = [work if work.shape else work.model_copy(update={"shape": "independent"}) for work in workloads]
-    return _run(targets, shaped, Path(output_dir), timeout_seconds, simulated, max_requests, budget_seconds,
-                parallelism=parallelism)
+    return _run(targets, shaped, Path(output_dir), CampaignLimits(**options))
 
 
-def _run(targets: Sequence[CampaignTarget], workloads: Sequence[MatrixWorkload], out: Path,
-         timeout_seconds: float, simulated: bool, max_requests: int, budget_seconds: float, *,
-         parallelism: int = 1, matrix: dict | None = None, observe: Callable[..., BenchmarkObservation] = _observation,
-         validate_execution: Callable[..., ProfileValidation] | None = None) -> dict:
-    if type(simulated) is not bool or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
-                                         for v in (budget_seconds, timeout_seconds)):
+@dataclass
+class _CampaignState:
+    """Mutable bookkeeping shared by the stages of one campaign run."""
+
+    by_id: dict[str, CampaignTarget]
+    cases: dict[str, MatrixWorkload]
+    limits: CampaignLimits
+    journal: Path
+    store: BenchmarkStore
+    deadline: float
+    observe: Callable[..., BenchmarkObservation]
+    validate_execution: Callable[..., ProfileValidation] | None
+    profiles: dict = field(default_factory=dict)
+    validations: dict = field(default_factory=dict)
+    blocked: dict = field(default_factory=dict)
+    completed: int = 0
+    failed: int = 0
+
+
+_TRANSPORT_FAILURES = (FailureClass.SYSTEM, FailureClass.RUNTIME, FailureClass.TIMEOUT, FailureClass.INTERRUPTION)
+
+
+def _validate_limits(limits: CampaignLimits) -> None:
+    if type(limits.simulated) is not bool or any(
+            type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+            for v in (limits.budget_seconds, limits.timeout_seconds)):
         raise ValueError("finite positive time budgets and a boolean simulation flag required")
-    if type(parallelism) is not int or not 1 <= parallelism <= 8:
+    if type(limits.parallelism) is not int or not 1 <= limits.parallelism <= 8:
         raise ValueError("parallelism must be an integer from 1 to 8")
+
+
+def _validate_campaign(targets: Sequence[CampaignTarget], workloads: Sequence[MatrixWorkload],
+                       limits: CampaignLimits) -> tuple[dict[str, CampaignTarget], dict[str, MatrixWorkload], int]:
+    _validate_limits(limits)
     total = len(targets) * sum(work.repetitions for work in workloads)
-    if type(max_requests) is not int or not 0 < total <= max_requests:
+    if type(limits.max_requests) is not int or not 0 < total <= limits.max_requests:
         raise ValueError("campaign must fit its nonempty request budget")
     by_id = {t.profile.id: replace(t, profile=t.profile.model_copy(deep=True)) for t in targets}
     cases = {work.name: work for work in workloads}
     if (len(by_id) != len(targets) or len(cases) != len(workloads)
             or not all(name.strip() for name in [*by_id, *cases])):
         raise ValueError("campaign needs unique nonblank profile IDs and workload names")
-    batches = _batches(list(by_id), workloads, parallelism)
+    return by_id, cases, total
+
+
+def _build_plan(by_id: dict[str, CampaignTarget], workloads: Sequence[MatrixWorkload],
+                batches: list[list[dict]], limits: CampaignLimits, matrix: dict | None) -> dict:
     plan = {
-        "schema": "long-haul-campaign-plan/v1", "simulated": simulated,
-        "timeout_seconds": timeout_seconds, "budget_seconds": budget_seconds, "max_requests": max_requests,
+        "schema": "long-haul-campaign-plan/v1", "simulated": limits.simulated,
+        "timeout_seconds": limits.timeout_seconds, "budget_seconds": limits.budget_seconds,
+        "max_requests": limits.max_requests,
         "targets": [{"profile": t.profile.model_dump(mode="json"), "explore_unknown": t.explore_unknown,
                      "hardware_fingerprint": t.hardware_fingerprint} for t in by_id.values()],
-        "workloads": [w.model_dump(mode="json") for w in workloads], "parallelism": parallelism,
+        "workloads": [w.model_dump(mode="json") for w in workloads], "parallelism": limits.parallelism,
         "execution_order": [entry for batch in batches for entry in batch],
     }
     if matrix is not None:
         plan["matrix"] = matrix
+    return plan
+
+
+def _prepare_output(out: Path, plan: dict) -> tuple[str, Path, BenchmarkStore]:
     digest = hashlib.sha256(canonical_json(plan).encode()).hexdigest()
     out.mkdir(parents=True, exist_ok=True)
     journal = out / "campaign-runs.jsonl"
@@ -227,73 +283,107 @@ def _run(targets: Sequence[CampaignTarget], workloads: Sequence[MatrixWorkload],
     if any(p.exists() for p in (journal, store.path, out / "campaign-report.json", out / "matrix-report.json")):
         raise FileExistsError("use a fresh output directory for each campaign")
     _write(out / "campaign-plan.json", {**plan, "plan_digest": digest})
+    return digest, journal, store
 
-    started = time.monotonic()
-    deadline = started + budget_seconds
-    profiles = {}
-    validations = {}
-    blocked = {}
-    for profile_id, target in by_id.items():
+
+def _preflight_target(state: _CampaignState, profile_id: str, profile: dict) -> None:
+    target = state.by_id[profile_id]
+    try:
+        check = _preflight(target)
+    except Exception as exc:  # noqa: BLE001 - keep a failed adapter preflight in the journal
+        state.blocked[profile_id] = f"{type(exc).__name__}: {exc}"
+        return
+    state.validations[profile_id] = check
+    profile["preflight"] = check.model_dump(mode="json")
+    if check.state == ValidationState.UNSUPPORTED or (
+            check.state == ValidationState.UNKNOWN and not target.explore_unknown):
+        state.blocked[profile_id] = check.rationale
+
+
+def _preflight_all(state: _CampaignState) -> None:
+    for profile_id, target in state.by_id.items():
         profile = {"profile": target.profile.model_dump(mode="json"), "preflight": None, "runs": []}
-        profiles[profile_id] = profile
-        if time.monotonic() >= deadline:
-            blocked[profile_id] = "campaign budget exhausted"
+        state.profiles[profile_id] = profile
+        if time.monotonic() >= state.deadline:
+            state.blocked[profile_id] = "campaign budget exhausted"
         else:
-            try:
-                check = _preflight(target)
-            except Exception as exc:  # noqa: BLE001 - keep a failed adapter preflight in the journal
-                blocked[profile_id] = f"{type(exc).__name__}: {exc}"
-            else:
-                validations[profile_id] = check
-                profile["preflight"] = check.model_dump(mode="json")
-                if check.state == ValidationState.UNSUPPORTED or (
-                        check.state == ValidationState.UNKNOWN and not target.explore_unknown):
-                    blocked[profile_id] = check.rationale
-        if profile_id in blocked:
-            profile["skip_reason"] = blocked[profile_id]
-        _write(journal, {"event": "preflight", **profile}, append=True)
+            _preflight_target(state, profile_id, profile)
+        if profile_id in state.blocked:
+            profile["skip_reason"] = state.blocked[profile_id]
+        _write(state.journal, {"event": "preflight", **profile}, append=True)
 
-    completed = failed = 0
+
+def _note_failure(state: _CampaignState, profile_id: str, validation: ProfileValidation,
+                  result: ExecutionResult) -> None:
+    state.failed += 1
+    if state.by_id[profile_id].profile.strategy == "managed" and result.error_class in _TRANSPORT_FAILURES:
+        # A transport failure can leave work running on this vessel.
+        # Stop admission across profiles until the owner reconciles it.
+        for key in state.by_id:
+            state.blocked.setdefault(key, "managed service requires reconciliation")
+    if validation.state == ValidationState.UNKNOWN or result.error_class in _TRANSPORT_FAILURES:
+        state.blocked[profile_id] = "prior attempt requires reconciliation"
+
+
+def _run_batch(state: _CampaignState, batch: list[dict], profile_id: str, remaining: float) -> None:
+    target = state.by_id[profile_id]
+    validation = state.validations[profile_id]
+    timeout = min(state.limits.timeout_seconds, remaining)
+    for run, result in _measure_batch(batch, state.cases, target, validation, state.journal, timeout):
+        observation = state.observe(
+            target.profile, state.cases[run["workload"]], result, width=len(batch),
+            hardware_fingerprint=target.hardware_fingerprint,
+            simulated=state.limits.simulated or validation.provenance == "simulated")
+        state.store.append(observation)
+        run.update(observation_id=observation.id, provenance=observation.provenance)
+        _write(state.journal, {"event": "finished", **run}, append=True)
+        state.profiles[profile_id]["runs"].append(run)
+        state.completed += 1
+        if result.success and state.validate_execution is not None and observation.provenance == "measured":
+            measured = state.validate_execution(
+                target.profile, result, hardware_fingerprint=target.hardware_fingerprint)
+            state.profiles[profile_id]["measured_validation"] = measured.model_dump(mode="json")
+        if not result.success:
+            _note_failure(state, profile_id, validation, result)
+
+
+def _run_batches(state: _CampaignState, batches: list[list[dict]]) -> None:
     for batch in batches:
         profile_id = batch[0]["profile_id"]
-        target = by_id[profile_id]
-        remaining = deadline - time.monotonic()
-        if profile_id in blocked or remaining <= 0:
-            reason = blocked.get(profile_id, "campaign budget exhausted")
+        remaining = state.deadline - time.monotonic()
+        if profile_id in state.blocked or remaining <= 0:
+            reason = state.blocked.get(profile_id, "campaign budget exhausted")
             for entry in batch:
-                _write(journal, {"event": "skipped", **entry, "reason": reason}, append=True)
+                _write(state.journal, {"event": "skipped", **entry, "reason": reason}, append=True)
             continue
-        validation = validations[profile_id]
-        for run, result in _measure_batch(batch, cases, target, validation, journal, min(timeout_seconds, remaining)):
-            observation = observe(target.profile, cases[run["workload"]], result, width=len(batch),
-                                  hardware_fingerprint=target.hardware_fingerprint,
-                                  simulated=simulated or validation.provenance == "simulated")
-            store.append(observation)
-            run.update(observation_id=observation.id, provenance=observation.provenance)
-            _write(journal, {"event": "finished", **run}, append=True)
-            profiles[profile_id]["runs"].append(run)
-            completed += 1
-            if result.success and validate_execution is not None and observation.provenance == "measured":
-                measured = validate_execution(target.profile, result, hardware_fingerprint=target.hardware_fingerprint)
-                profiles[profile_id]["measured_validation"] = measured.model_dump(mode="json")
-            if not result.success:
-                failed += 1
-                if target.profile.strategy == "managed" and result.error_class in (
-                        FailureClass.SYSTEM, FailureClass.RUNTIME, FailureClass.TIMEOUT, FailureClass.INTERRUPTION):
-                    # A transport failure can leave work running on this vessel.
-                    # Stop admission across profiles until the owner reconciles it.
-                    for key in by_id:
-                        blocked.setdefault(key, "managed service requires reconciliation")
-                if validation.state == ValidationState.UNKNOWN or result.error_class in (
-                        FailureClass.SYSTEM, FailureClass.RUNTIME, FailureClass.TIMEOUT, FailureClass.INTERRUPTION):
-                    blocked[profile_id] = "prior attempt requires reconciliation"
+        _run_batch(state, batch, profile_id, remaining)
 
-    report = {
-        "schema": "long-haul-campaign/v1", "plan_digest": digest, "benchmark_store": str(store.path),
-        "status": "completed" if completed == total and not failed else "partial",
-        "planned": total, "completed": completed, "failed": failed, "skipped": total - completed,
-        "profiles": list(profiles.values()), "summary": _summary(profiles, cases),
+
+def _final_report(state: _CampaignState, digest: str, total: int, started: float) -> dict:
+    return {
+        "schema": "long-haul-campaign/v1", "plan_digest": digest, "benchmark_store": str(state.store.path),
+        "status": "completed" if state.completed == total and not state.failed else "partial",
+        "planned": total, "completed": state.completed, "failed": state.failed,
+        "skipped": total - state.completed,
+        "profiles": list(state.profiles.values()), "summary": _summary(state.profiles, state.cases),
         "elapsed_seconds": time.monotonic() - started,
     }
+
+
+def _run(targets: Sequence[CampaignTarget], workloads: Sequence[MatrixWorkload], out: Path,
+         limits: CampaignLimits, *, matrix: dict | None = None,
+         observe: Callable[..., BenchmarkObservation] = _observation,
+         validate_execution: Callable[..., ProfileValidation] | None = None) -> dict:
+    by_id, cases, total = _validate_campaign(targets, workloads, limits)
+    batches = _batches(list(by_id), workloads, limits.parallelism)
+    plan = _build_plan(by_id, workloads, batches, limits, matrix)
+    digest, journal, store = _prepare_output(out, plan)
+
+    started = time.monotonic()
+    state = _CampaignState(by_id, cases, limits, journal, store, started + limits.budget_seconds,
+                           observe, validate_execution)
+    _preflight_all(state)
+    _run_batches(state, batches)
+    report = _final_report(state, digest, total, started)
     _write(out / "campaign-report.json", report)
     return report

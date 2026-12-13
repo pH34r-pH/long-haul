@@ -1,6 +1,7 @@
 """Tests for ``long_haul.experiments.bottlenecks`` six Astra 6.3 detection rules and ranking."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,33 +27,35 @@ def _d(label: str) -> str:
     return sha256_bytes(label.encode("utf-8"))
 
 
-def _synthetic_attempt(
-    run_id: str,
-    *,
-    family: str = "format",
-    profile: str = "resident-mtp2",
-    public: str = "PASS",
-    independent: str = "PASS",
-    tags: list[str] | None = None,
-    stop_mode: str = "off",
-    triggered: bool = False,
-    post_req: int | None = None,
-    post_wall_ms: int | None = None,
-    post_tok: int | None = None,
-    wall_ms: int = 10_000,
-    context_exhausted: bool | None = False,
-    allocation_failure: bool | None = False,
-    min_free_vram_mib: int | None = 2000,
-    min_free_ram_mib: int | None = 4096,
-    frontier_usd_saved: float | None = None,
-) -> Event:
+@dataclass(frozen=True)
+class _AttemptSpec:
+    family: str = "format"
+    profile: str = "resident-mtp2"
+    public: str = "PASS"
+    independent: str = "PASS"
+    tags: list[str] | None = None
+    stop_mode: str = "off"
+    triggered: bool = False
+    post_req: int | None = None
+    post_wall_ms: int | None = None
+    post_tok: int | None = None
+    wall_ms: int = 10_000
+    context_exhausted: bool | None = False
+    allocation_failure: bool | None = False
+    min_free_vram_mib: int | None = 2000
+    min_free_ram_mib: int | None = 4096
+    frontier_usd_saved: float | None = None
+
+
+def _synthetic_attempt(run_id: str, **overrides: Any) -> Event:
+    spec = _AttemptSpec(**overrides)
     cf: dict[str, Any] = (
         {"baseline_digest": None, "frontier_tokens_saved": None, "frontier_usd_saved": None}
-        if frontier_usd_saved is None
+        if spec.frontier_usd_saved is None
         else {
             "baseline_digest": _d("baseline"),
-            "frontier_tokens_saved": int(frontier_usd_saved * 100_000),
-            "frontier_usd_saved": frontier_usd_saved,
+            "frontier_tokens_saved": int(spec.frontier_usd_saved * 100_000),
+            "frontier_usd_saved": spec.frontier_usd_saved,
         }
     )
     payload = {
@@ -62,38 +65,38 @@ def _synthetic_attempt(
         "attempt_id": f"{run_id}-1",
         "contract_fingerprint": _d(f"contract-{run_id}"),
         "candidate_fingerprint": _d(f"cand-{run_id}"),
-        "task": {"family": family, "files": 1, "context_mode": "deterministic", "core_tokens": 1000, "evidence_tokens": 200},
+        "task": {"family": spec.family, "files": 1, "context_mode": "deterministic", "core_tokens": 1000, "evidence_tokens": 200},
         "execution": {
             "model_digest": _d("model-a"),
             "runtime_digest": _d("runtime-a"),
-            "profile": profile,
+            "profile": spec.profile,
             "vessel_snapshot": _d("vessel-a"),
             "protocol_digest": _d("proto-a"),
         },
         "verification": {
             "pass": 1,
-            "public": public,
-            "independent": independent,
-            "failure_tags": sorted(tags or []),
-            "stop_mode": stop_mode,
-            "triggered": triggered,
-            "post_trigger_requests": post_req,
-            "post_trigger_wall_ms": post_wall_ms,
-            "post_trigger_generation_tokens": post_tok,
-            "escalated": independent != "PASS",
+            "public": spec.public,
+            "independent": spec.independent,
+            "failure_tags": sorted(spec.tags or []),
+            "stop_mode": spec.stop_mode,
+            "triggered": spec.triggered,
+            "post_trigger_requests": spec.post_req,
+            "post_trigger_wall_ms": spec.post_wall_ms,
+            "post_trigger_generation_tokens": spec.post_tok,
+            "escalated": spec.independent != "PASS",
         },
         "usage": {
             "scope": "attempt",
-            "wall_ms": wall_ms,
+            "wall_ms": spec.wall_ms,
             "evaluated_prompt_tokens": 1200,
             "cached_prompt_tokens": 400,
             "generation_tokens": 300,
             "peak_vram_mib_by_device": [6000, 6100],
             "incremental_energy_wh": None,
-            "min_free_vram_mib": min_free_vram_mib,
-            "min_free_ram_mib": min_free_ram_mib,
-            "allocation_failure": allocation_failure,
-            "context_exhausted": context_exhausted,
+            "min_free_vram_mib": spec.min_free_vram_mib,
+            "min_free_ram_mib": spec.min_free_ram_mib,
+            "allocation_failure": spec.allocation_failure,
+            "context_exhausted": spec.context_exhausted,
             "usage_complete": True,
         },
         "counterfactual": cf,
@@ -108,7 +111,7 @@ def _synthetic_attempt(
     )
 
 
-def test_all_six_rules_trigger_on_exact_cohorts_and_respect_thresholds():
+def _boundary_cohort_events() -> list[Event]:
     events: list[Event] = []
 
     # Cohort 1 (family="fmt-boundary"): 10 assignments, 3 public-green/independent-red boundary cases
@@ -138,6 +141,11 @@ def test_all_six_rules_trigger_on_exact_cohorts_and_respect_thresholds():
                 wall_ms=5_000,
             )
         )
+    return events
+
+
+def _stop_loop_cohort_events() -> list[Event]:
+    events: list[Event] = []
 
     # Cohort 2 (family="stop-loop"): 4 shadow assignments, 3 triggers with material continuation
     for i in range(4):
@@ -154,6 +162,11 @@ def test_all_six_rules_trigger_on_exact_cohorts_and_respect_thresholds():
                 wall_ms=30_000,
             )
         )
+    return events
+
+
+def _static_error_cohort_events() -> list[Event]:
+    events: list[Event] = []
 
     # Cohort 3 (family="static-err"): 5 assignments, 3 syntax/hallucinated-symbol failures
     for i in range(5):
@@ -168,6 +181,11 @@ def test_all_six_rules_trigger_on_exact_cohorts_and_respect_thresholds():
                 wall_ms=12_000,
             )
         )
+    return events
+
+
+def _context_cohort_events() -> list[Event]:
+    events: list[Event] = []
 
     # Cohort 4a (family="ctx-below"): 20 assignments, 1 context exhausted (5% < 10%) -> MUST NOT trigger
     for i in range(20):
@@ -194,6 +212,11 @@ def test_all_six_rules_trigger_on_exact_cohorts_and_respect_thresholds():
                 wall_ms=40_000,
             )
         )
+    return events
+
+
+def _memory_and_yield_cohort_events() -> list[Event]:
+    events: list[Event] = []
 
     # Cohort 5 (family="mem-press", profile="tight-vram"): 3 runs with low free VRAM (<=1280 MiB)
     for i in range(3):
@@ -220,6 +243,17 @@ def test_all_six_rules_trigger_on_exact_cohorts_and_respect_thresholds():
                 wall_ms=50_000,
             )
         )
+    return events
+
+
+def test_all_six_rules_trigger_on_exact_cohorts_and_respect_thresholds():
+    events: list[Event] = [
+        *_boundary_cohort_events(),
+        *_stop_loop_cohort_events(),
+        *_static_error_cohort_events(),
+        *_context_cohort_events(),
+        *_memory_and_yield_cohort_events(),
+    ]
 
     dataset = assemble_dataset(events)
     report = detect_bottlenecks_from_dataset(dataset)

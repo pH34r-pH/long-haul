@@ -85,7 +85,7 @@ def test_blueprint_attempt_summary_round_trips_exactly():
     signal = parse_signal(payload)
     assert isinstance(signal, AttemptSummary)
     assert signal_payload(signal) == payload
-    assert list(signal_payload(signal)["verification"])[0] == "pass"
+    assert next(iter(signal_payload(signal)["verification"])) == "pass"
 
 
 @pytest.mark.parametrize("mutate", [

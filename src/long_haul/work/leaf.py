@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict, Unpack
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -313,17 +313,22 @@ def _packet_text(context: TaskContext) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ runner
+class _RunnerOptions(TypedDict, total=False):
+    emitter: LeafSignalEmitter | None
+    clock: Callable[[], float]
+
+
 class LeafRunner:
     def __init__(self, git: LocalGit, *, registry: ProfileRegistry, admission_hook: AdmissionHook | None,
                  generator: FixtureGenerator | GatewayGenerator, check_runner: CheckRunner,
-                 emitter: LeafSignalEmitter | None = None, clock: Callable[[], float] = time.monotonic):
+                 **options: Unpack[_RunnerOptions]):
         self.git = git
         self.registry = registry
         self.admission_hook = admission_hook
         self.generator = generator
         self.check_runner = check_runner
-        self.emitter = emitter
-        self.clock = clock
+        self.emitter = options.get("emitter")
+        self.clock = options.get("clock", time.monotonic)
 
     # -- state ------------------------------------------------------------------------------------------
     def _to(self, phase: LeafPhase) -> None:
@@ -340,8 +345,7 @@ class LeafRunner:
             raise _HandBack(TerminalFacts(budget_exhausted=True), ["timeout"], f"wall budget expired before {what}")
 
     # -- run --------------------------------------------------------------------------------------------
-    def run(self, request: LeafRequest, out: Path) -> LeafReceipt:
-        out = out.resolve()
+    def _begin(self, request: LeafRequest, out: Path) -> None:
         if out.exists() and any(out.iterdir()):
             raise ValueError("leaf output directory must be new or empty")
         out.mkdir(parents=True, exist_ok=True)
@@ -358,35 +362,43 @@ class LeafRunner:
         _json(out / "task.json", request.task.model_dump(mode="json"))
         _json(out / "plan-public.json", {"public_plan_fingerprint": request.plan.public_fingerprint(),
                                          "checks": request.plan.worker_projection()})
+
+    def _attempt_until_public_pass(self, request: LeafRequest, entries: dict, context: TaskContext, out: Path) -> _Attempt:
+        """Generate, validate and publicly check attempts (with bounded repair) until one passes."""
+        initial = context
+        mode = request.mode
+        while True:
+            attempt = _Attempt(index=len(self.attempts) + 1, started=self.clock())
+            self.attempts.append(attempt)
+            self._generate(request, attempt, context, mode, out)
+            self._to(P.VALIDATE_EDIT)
+            self._validate_edit(request, attempt, entries, out)
+            self._to(P.PUBLIC_CHECKS)
+            self._public(request, attempt, out)
+            if attempt.public.state in {"PASS", "SKIPPED"}:
+                return attempt
+            if attempt.public.state == "UNKNOWN":
+                raise _HandBack(TerminalFacts(verifier_unavailable=True), attempt.public.failure_tags,
+                                "public checks could not decide")
+            feedback = attempt.public.repair_feedback()
+            if not may_repair(attempt=attempt.index, budget=self.budget, public_state=attempt.public.state,
+                              has_public_diagnostics=bool(feedback.strip()), seconds_left=self._remaining()):
+                raise _HandBack(TerminalFacts(budget_exhausted=True), attempt.public.failure_tags,
+                                "public checks failed and no repair remains")
+            self._to(P.REPAIR)
+            attempt.ended = self.clock()
+            context = self._repair_context(request, initial, attempt, feedback)
+            self._emit_attempt(request, attempt, escalated=False)
+            mode = "auto"
+
+    def run(self, request: LeafRequest, out: Path) -> LeafReceipt:
+        out = out.resolve()
+        self._begin(request, out)
         try:
             self._admit(request)
             entries = self._freeze_base(request)
             context = self._pack(request, entries)
-            initial = context
-            mode = request.mode
-            while True:
-                attempt = _Attempt(index=len(self.attempts) + 1, started=self.clock())
-                self.attempts.append(attempt)
-                self._generate(request, attempt, context, mode, out)
-                self._to(P.VALIDATE_EDIT)
-                self._validate_edit(request, attempt, entries, out)
-                self._to(P.PUBLIC_CHECKS)
-                self._public(request, attempt, out)
-                if attempt.public.state in {"PASS", "SKIPPED"}:
-                    break
-                if attempt.public.state == "UNKNOWN":
-                    raise _HandBack(TerminalFacts(verifier_unavailable=True), attempt.public.failure_tags,
-                                    "public checks could not decide")
-                feedback = attempt.public.repair_feedback()
-                if not may_repair(attempt=attempt.index, budget=self.budget, public_state=attempt.public.state,
-                                  has_public_diagnostics=bool(feedback.strip()), seconds_left=self._remaining()):
-                    raise _HandBack(TerminalFacts(budget_exhausted=True), attempt.public.failure_tags,
-                                    "public checks failed and no repair remains")
-                self._to(P.REPAIR)
-                attempt.ended = self.clock()
-                context = self._repair_context(request, initial, attempt, feedback)
-                self._emit_attempt(request, attempt, escalated=False)
-                mode = "auto"
+            attempt = self._attempt_until_public_pass(request, entries, context, out)
             self._to(P.FREEZE_CANDIDATE)
             self._freeze_candidate(request, attempt, out)
             self._to(P.INDEPENDENT_GRADING)
@@ -561,52 +573,66 @@ class LeafRunner:
                                       "private_diagnostics": self.grade.private_diagnostics})
 
     # -- terminal ---------------------------------------------------------------------------------------
-    def _finish(self, request: LeafRequest, out: Path, reason: EscalationReason | None, tags: Sequence[str],
-                detail: str, *, facts: TerminalFacts | None = None) -> LeafReceipt:
-        contract = request.task.contract
-        last = self.attempts[-1] if self.attempts else None
+    def _final_disposition(self, reason: EscalationReason | None, facts: TerminalFacts | None,
+                           last: _Attempt | None) -> str:
         if self.grade is not None and reason is None:
             disposition = WorkDisposition.ACCEPTED.value
         elif self.grade is not None:
             disposition = self.grade.disposition.value
-        elif facts is not None and (facts.budget_exhausted or facts.edit_ambiguous) and last and last.public \
-                and last.public.state == "FAIL":
+        elif facts is not None and (facts.budget_exhausted or facts.edit_ambiguous) and last and last.public                 and last.public.state == "FAIL":
             disposition = WorkDisposition.REJECTED.value
         else:
             disposition = WorkDisposition.INCOMPLETE.value
         if reason is not None and disposition == WorkDisposition.ACCEPTED.value:
             disposition = WorkDisposition.INCOMPLETE.value
-        failure_tags = merge_tags(tags, [] if last is None else last.tags)
-        public = last.public if last is not None else None
-        patch = last.patch if last is not None else None
+        return disposition
+
+    def _receipt_usage(self) -> ReceiptUsage:
         generation = [a.tokens("generated_tokens") for a in self.attempts]
         evaluated = [a.tokens("input_tokens") for a in self.attempts]
-        usage = ReceiptUsage(
+        return ReceiptUsage(
             wall_ms=int(max(0.0, self.clock() - self.started) * 1000), attempts=len(self.attempts),
             evaluated_prompt_tokens=None if not evaluated or None in evaluated else sum(evaluated),
             generation_tokens=None if not generation or None in generation else sum(generation))
+
+    def _profile_fields(self) -> dict[str, Any]:
+        return {"profile_id": None if self.profile is None else self.profile.profile_id,
+                "profile_fingerprint": None if self.profile is None else self.profile.fingerprint(),
+                "admission": self.admission, "budget": None if self.budget is None else self.budget.as_dict()}
+
+    def _candidate_fields(self, last: _Attempt | None) -> dict[str, Any]:
+        patch = last.patch if last is not None else None
+        public = last.public if last is not None else None
+        return {
+            "candidate_commit": None if last is None else last.commit,
+            "candidate_identity": self.identity,
+            "candidate_binding": None if self.identity is None else self.identity.binding,
+            "patch": None if patch is None else patch[:PATCH_LIMIT].decode("utf-8", errors="replace"),
+            "patch_sha256": None if patch is None else content_digest(patch),
+            "patch_truncated": bool(patch is not None and len(patch) > PATCH_LIMIT),
+            "failed_public_rules": [] if public is None else public.failed_rules,
+            "public_diagnostics": {} if public is None else {o.check_id: o.diagnostic for o in public.observations
+                                                             if o.state.value == "FAIL"},
+            "failed_predicates": [] if self.grade is None else self.grade.failed_predicates,
+            "sealed_evidence_digest": None if self.grade is None else self.grade.evidence_digest(),
+        }
+
+    def _finish(self, request: LeafRequest, out: Path, reason: EscalationReason | None, tags: Sequence[str],
+                detail: str, *, facts: TerminalFacts | None = None) -> LeafReceipt:
+        contract = request.task.contract
+        last = self.attempts[-1] if self.attempts else None
         receipt = LeafReceipt(
             run_id=request.run_id, caller=request.caller,
-            terminal="accepted" if reason is None else "handed_back", disposition=disposition,
+            terminal="accepted" if reason is None else "handed_back",
+            disposition=self._final_disposition(reason, facts, last),
             escalation_reason=None if reason is None else reason.value, detail=detail[:2000],
-            phases=list(self.phases), profile_id=None if self.profile is None else self.profile.profile_id,
-            profile_fingerprint=None if self.profile is None else self.profile.fingerprint(),
-            admission=self.admission, budget=None if self.budget is None else self.budget.as_dict(),
+            phases=list(self.phases), **self._profile_fields(),
             contract_fingerprint=work_contract_fingerprint(contract),
             public_plan_fingerprint=request.plan.public_fingerprint(),
             sealed_plan_fingerprint=request.plan.sealed_fingerprint(),
-            base_commit=self.base, candidate_commit=None if last is None else last.commit,
-            candidate_identity=self.identity, candidate_binding=None if self.identity is None else self.identity.binding,
-            patch=None if patch is None else patch[:PATCH_LIMIT].decode("utf-8", errors="replace"),
-            patch_sha256=None if patch is None else content_digest(patch),
-            patch_truncated=bool(patch is not None and len(patch) > PATCH_LIMIT),
-            failed_public_rules=[] if public is None else public.failed_rules,
-            public_diagnostics={} if public is None else {o.check_id: o.diagnostic for o in public.observations
-                                                          if o.state.value == "FAIL"},
-            failed_predicates=[] if self.grade is None else self.grade.failed_predicates,
-            failure_tags=failure_tags,
-            sealed_evidence_digest=None if self.grade is None else self.grade.evidence_digest(),
-            usage=usage,
+            base_commit=self.base, **self._candidate_fields(last),
+            failure_tags=merge_tags(tags, [] if last is None else last.tags),
+            usage=self._receipt_usage(),
         ).sealed()
         _json(out / "receipt.json", receipt.model_dump(mode="json"))
         if last is not None and not last.emitted:
@@ -690,11 +716,21 @@ class LeafRunner:
         self.emitter.emit(signal)
 
 
+class _ResolutionFacts(TypedDict):
+    """What the frontier caller actually spent, the baseline it is compared against, and its evidence."""
+
+    frontier_tokens: int | None
+    frontier_usd: float | None
+    baseline: FrontierBaseline | None
+    evidence: bytes
+
+
 def record_resolution(emitter: LeafSignalEmitter, *, run_id: str, caller: str,
                       eventual_outcome: Literal["frontier_accepted", "frontier_rejected", "abandoned"],
-                      frontier_tokens: int | None, frontier_usd: float | None,
-                      baseline: FrontierBaseline | None, evidence: bytes) -> None:
+                      **facts: Unpack[_ResolutionFacts]) -> None:
     """Record the frontier caller's eventual outcome for a handed-back leaf (fallback provenance)."""
+    frontier_tokens, frontier_usd = facts["frontier_tokens"], facts["frontier_usd"]
+    baseline, evidence = facts["baseline"], facts["evidence"]
     emitter.emit(EscalationResolution.model_validate({
         "signal_version": 1, "kind": "escalation_resolution", "run_id": run_id, "caller": caller,
         "eventual_outcome": eventual_outcome, "frontier_tokens": frontier_tokens, "frontier_usd": frontier_usd,
@@ -716,6 +752,63 @@ class ReceiptVerification:
         return {"ok": self.ok, "receipt_digest": self.receipt_digest, "checks": self.checks, "errors": self.errors}
 
 
+def _gate(result: ReceiptVerification, ok: bool, name: str, error: str) -> None:
+    (result.checks if ok else result.errors).append(name if ok else error)
+
+
+def _verify_identity(result: ReceiptVerification, receipt: LeafReceipt, task: LocalTask,
+                     plan: VerificationPlan | None, expected_base: str | None) -> None:
+    identity = receipt.candidate_identity
+    if receipt.terminal == "accepted":
+        _gate(result, identity is not None and receipt.sealed_evidence_digest is not None
+              and not receipt.failed_predicates,
+              "acceptance-evidence", "accepted receipt lacks a frozen candidate and sealed evidence")
+    if identity is None:
+        return
+    _gate(result, identity.binding == receipt.candidate_binding and identity.candidate_commit == receipt.candidate_commit
+          and identity.base_commit == receipt.base_commit
+          and identity.contract_fingerprint == receipt.contract_fingerprint
+          and (identity.public_plan_fingerprint, identity.sealed_plan_fingerprint)
+          == (receipt.public_plan_fingerprint, receipt.sealed_plan_fingerprint),
+          "identity-binding", "candidate identity does not match receipt bindings")
+    if plan is not None:
+        try:
+            check_identity(identity, contract=task.contract, plan=plan, base=expected_base)
+            result.checks.append("identity-current")
+        except CandidateRejected as exc:
+            result.errors.append(str(exc))
+
+
+def _verify_candidate(result: ReceiptVerification, receipt: LeafReceipt, git: LocalGit) -> None:
+    identity = receipt.candidate_identity
+    try:
+        parents = git.run("rev-list", "--parents", "-n", "1", receipt.candidate_commit).decode().split()
+        _gate(result, parents[1:] == [receipt.base_commit], "candidate-parent",
+              "stale candidate: parent is not the base")
+        patch = git.run("diff", "--binary", "--no-ext-diff", "--no-textconv", receipt.base_commit,
+                        receipt.candidate_commit)
+        _gate(result, content_digest(patch) == receipt.patch_sha256, "patch-digest",
+              "patch differs from the candidate")
+        if identity is not None:
+            _gate(result, commit_digest(git, receipt.candidate_commit) == identity.tree_sha256, "candidate-tree",
+                  "mutated candidate: tree digest differs")
+    except ValueError as exc:
+        result.errors.append(f"candidate unavailable: {exc}")
+
+
+def _verify_event_history(result: ReceiptVerification, receipt: LeafReceipt, store: EventStore, anchor: Any) -> None:
+    identity = receipt.candidate_identity
+    try:
+        signals = replay_signals(store, anchor=anchor)
+        outcomes = [s for s in signals if isinstance(s, LeafOutcome) and s.run_id == receipt.run_id]
+        _gate(result, len(outcomes) == 1 and outcomes[0].final.receipt_digest == receipt.receipt_digest
+              and outcomes[0].final.disposition == receipt.disposition
+              and outcomes[0].candidate_fingerprint == (None if identity is None else identity.tree_sha256),
+              "event-history", "receipt is not the recorded leaf outcome")
+    except (ReplayError, ValueError) as exc:
+        result.errors.append(f"event history rejected: {exc}")
+
+
 def verify_run(run_dir: Path, *, git: LocalGit | None = None, plan: VerificationPlan | None = None,
                expected_base: str | None = None, store: EventStore | None = None,
                anchor: Any = None) -> ReceiptVerification:
@@ -729,59 +822,23 @@ def verify_run(run_dir: Path, *, git: LocalGit | None = None, plan: Verification
         return result
     result.receipt_digest = receipt.receipt_digest
 
-    def gate(ok: bool, name: str, error: str) -> None:
-        (result.checks if ok else result.errors).append(name if ok else error)
-
-    gate(receipt.body_digest() == receipt.receipt_digest, "receipt-digest", "mutated receipt: digest mismatch")
-    gate(work_contract_fingerprint(task.contract) == receipt.contract_fingerprint, "contract-binding",
-         "stale receipt: contract fingerprint differs from the run's task")
+    _gate(result, receipt.body_digest() == receipt.receipt_digest, "receipt-digest",
+          "mutated receipt: digest mismatch")
+    _gate(result, work_contract_fingerprint(task.contract) == receipt.contract_fingerprint, "contract-binding",
+          "stale receipt: contract fingerprint differs from the run's task")
     if expected_base is not None:
-        gate(receipt.base_commit == expected_base, "base-current", "stale receipt: base revision moved")
+        _gate(result, receipt.base_commit == expected_base, "base-current", "stale receipt: base revision moved")
     if plan is not None:
-        gate((plan.public_fingerprint(), plan.sealed_fingerprint()) ==
-             (receipt.public_plan_fingerprint, receipt.sealed_plan_fingerprint), "plan-binding",
-             "stale receipt: check plan changed")
+        _gate(result, (plan.public_fingerprint(), plan.sealed_fingerprint()) ==
+              (receipt.public_plan_fingerprint, receipt.sealed_plan_fingerprint), "plan-binding",
+              "stale receipt: check plan changed")
     accepted = receipt.terminal == "accepted"
-    gate(accepted == (receipt.disposition == "ACCEPTED") and accepted == (receipt.escalation_reason is None),
-         "terminal-consistency", "inconsistent terminal, disposition and escalation")
-    identity = receipt.candidate_identity
-    if accepted:
-        gate(identity is not None and receipt.sealed_evidence_digest is not None and not receipt.failed_predicates,
-             "acceptance-evidence", "accepted receipt lacks a frozen candidate and sealed evidence")
-    if identity is not None:
-        gate(identity.binding == receipt.candidate_binding and identity.candidate_commit == receipt.candidate_commit
-             and identity.base_commit == receipt.base_commit
-             and identity.contract_fingerprint == receipt.contract_fingerprint
-             and (identity.public_plan_fingerprint, identity.sealed_plan_fingerprint)
-             == (receipt.public_plan_fingerprint, receipt.sealed_plan_fingerprint),
-             "identity-binding", "candidate identity does not match receipt bindings")
-        if plan is not None:
-            try:
-                check_identity(identity, contract=task.contract, plan=plan, base=expected_base)
-                result.checks.append("identity-current")
-            except CandidateRejected as exc:
-                result.errors.append(str(exc))
+    _gate(result, accepted == (receipt.disposition == "ACCEPTED") and accepted == (receipt.escalation_reason is None),
+          "terminal-consistency", "inconsistent terminal, disposition and escalation")
+    _verify_identity(result, receipt, task, plan, expected_base)
     if git is not None and receipt.candidate_commit is not None:
-        try:
-            parents = git.run("rev-list", "--parents", "-n", "1", receipt.candidate_commit).decode().split()
-            gate(parents[1:] == [receipt.base_commit], "candidate-parent", "stale candidate: parent is not the base")
-            patch = git.run("diff", "--binary", "--no-ext-diff", "--no-textconv", receipt.base_commit,
-                            receipt.candidate_commit)
-            gate(content_digest(patch) == receipt.patch_sha256, "patch-digest", "patch differs from the candidate")
-            if identity is not None:
-                gate(commit_digest(git, receipt.candidate_commit) == identity.tree_sha256, "candidate-tree",
-                     "mutated candidate: tree digest differs")
-        except ValueError as exc:
-            result.errors.append(f"candidate unavailable: {exc}")
+        _verify_candidate(result, receipt, git)
     if store is not None:
-        try:
-            signals = replay_signals(store, anchor=anchor)
-            outcomes = [s for s in signals if isinstance(s, LeafOutcome) and s.run_id == receipt.run_id]
-            gate(len(outcomes) == 1 and outcomes[0].final.receipt_digest == receipt.receipt_digest
-                 and outcomes[0].final.disposition == receipt.disposition
-                 and outcomes[0].candidate_fingerprint == (None if identity is None else identity.tree_sha256),
-                 "event-history", "receipt is not the recorded leaf outcome")
-        except (ReplayError, ValueError) as exc:
-            result.errors.append(f"event history rejected: {exc}")
+        _verify_event_history(result, receipt, store, anchor)
     result.ok = not result.errors
     return result

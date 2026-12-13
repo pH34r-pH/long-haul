@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -546,6 +546,49 @@ def _to_attempt_record(rec: Observation | _LiveAttempt) -> AttemptRecord:
     )
 
 
+def _empty_log_dataset(store: EventStore, anchor: ChainCheckpoint | None) -> ReplayedDataset:
+    if anchor is not None and anchor.seq > 0:
+        raise ReplayError(ReplayDiagnostic(str(store.path), 0, 0, "log missing while anchor requires records"))
+    cutoff = {
+        "log_id": anchor.log_id if anchor else None,
+        "seq": 0,
+        "head_hash": anchor.head_hash if anchor else None,
+        "integrity_status": "verified_against_anchor" if anchor else "empty",
+    }
+    return ReplayedDataset(cutoff=cutoff, runs=(), replays=())
+
+
+def _check_replay_integrity(store: EventStore, result: Any, anchor: ChainCheckpoint | None) -> None:
+    if result.quarantined:
+        q = result.quarantined[0]
+        raise ReplayError(ReplayDiagnostic(str(store.path), q.line, q.offset, q.reason))
+    if anchor is not None and result.integrity_status != "verified_against_anchor":
+        raise ReplayError(
+            ReplayDiagnostic(str(store.path), 0, 0, f"expected anchored replay, got {result.integrity_status}")
+        )
+    if result.events and result.integrity_status not in {"verified_against_anchor", "locally_consistent_unanchored"}:
+        raise ReplayError(
+            ReplayDiagnostic(str(store.path), 0, 0, f"hash-chained log required, got {result.integrity_status}")
+        )
+
+
+def _replay_cutoff(result: Any, anchor: ChainCheckpoint | None) -> dict[str, Any]:
+    if anchor is not None:
+        return {
+            "log_id": anchor.log_id,
+            "seq": anchor.seq,
+            "head_hash": anchor.head_hash,
+            "integrity_status": "verified_against_anchor",
+        }
+    cp = result.checkpoint
+    return {
+        "log_id": cp.log_id if cp else None,
+        "seq": cp.seq if cp else 0,
+        "head_hash": cp.head_hash if cp else None,
+        "integrity_status": result.integrity_status,
+    }
+
+
 def replay_dataset(
     store: EventStore,
     *,
@@ -555,50 +598,108 @@ def replay_dataset(
     effective_anchor = anchor
     if effective_anchor is None and store.anchor_sink is not None:
         effective_anchor = store.anchor_sink.latest()
-
     if not store.path.exists():
-        if effective_anchor is not None and effective_anchor.seq > 0:
-            raise ReplayError(ReplayDiagnostic(str(store.path), 0, 0, "log missing while anchor requires records"))
-        cutoff = {
-            "log_id": effective_anchor.log_id if effective_anchor else None,
-            "seq": 0,
-            "head_hash": effective_anchor.head_hash if effective_anchor else None,
-            "integrity_status": "verified_against_anchor" if effective_anchor else "empty",
-        }
-        return ReplayedDataset(cutoff=cutoff, runs=(), replays=())
+        return _empty_log_dataset(store, effective_anchor)
 
     result = store.read_replay(strict=True, anchor=effective_anchor)
-    if result.quarantined:
-        q = result.quarantined[0]
-        raise ReplayError(ReplayDiagnostic(str(store.path), q.line, q.offset, q.reason))
-    if effective_anchor is not None and result.integrity_status != "verified_against_anchor":
-        raise ReplayError(
-            ReplayDiagnostic(str(store.path), 0, 0, f"expected anchored replay, got {result.integrity_status}")
-        )
-    if result.events and result.integrity_status not in {"verified_against_anchor", "locally_consistent_unanchored"}:
-        raise ReplayError(
-            ReplayDiagnostic(str(store.path), 0, 0, f"hash-chained log required, got {result.integrity_status}")
-        )
-
+    _check_replay_integrity(store, result, effective_anchor)
     events = result.events
     if effective_anchor is not None:
         events = [e for e in events if (e.seq or 0) <= effective_anchor.seq]
-        cutoff = {
-            "log_id": effective_anchor.log_id,
-            "seq": effective_anchor.seq,
-            "head_hash": effective_anchor.head_hash,
-            "integrity_status": "verified_against_anchor",
-        }
-    else:
-        cp = result.checkpoint
-        cutoff = {
-            "log_id": cp.log_id if cp else None,
-            "seq": cp.seq if cp else 0,
-            "head_hash": cp.head_hash if cp else None,
-            "integrity_status": result.integrity_status,
-        }
-
+    cutoff = _replay_cutoff(result, effective_anchor)
     return assemble_dataset(events, cutoff=cutoff, store_path=str(store.path))
+
+
+def _replay_error(store_path: str, event: Event, message: str) -> ReplayError:
+    return ReplayError(ReplayDiagnostic(store_path, event.seq or 0, 0, message, event.id))
+
+
+def _ingest_replay(
+    att: AttemptRecord,
+    runs: dict[str, RunRecord],
+    replays: list[AttemptRecord],
+    seen_replays: set[str],
+    fail: Callable[[str], ReplayError],
+) -> None:
+    assert att.historical is not None and att.historical.replay_of_run_id is not None
+    if att.attempt_id in seen_replays:
+        raise fail(f"duplicate replay {att.attempt_id}")
+    if att.historical.replay_of_run_id not in runs:
+        raise fail(f"replay of unknown assignment {att.historical.replay_of_run_id}")
+    seen_replays.add(att.attempt_id)
+    replays.append(att)
+
+
+def _check_attempt_continuity(
+    run: RunRecord, att: AttemptRecord, key: CohortKey, fail: Callable[[str], ReplayError]
+) -> None:
+    if run.outcome is not None:
+        raise fail(f"attempt after leaf_outcome for {att.run_id}")
+    if att.pass_num in run.attempts:
+        raise fail(f"duplicate attempt {att.attempt_id}")
+    if run.contract_fingerprint != att.contract_fingerprint:
+        raise fail(f"contract changed within {att.run_id}")
+    if run.key != key:
+        raise fail(f"cohort identity changed within {att.run_id}")
+
+
+def _ingest_attempt(att: AttemptRecord, runs: dict[str, RunRecord], fail: Callable[[str], ReplayError]) -> None:
+    key = CohortKey.from_parts(att.execution, att.task, att.historical)
+    run = runs.get(att.run_id)
+    if run is None:
+        if att.pass_num == 2:
+            raise fail(f"repair without first pass for {att.run_id}")
+        run = RunRecord(run_id=att.run_id, key=key, contract_fingerprint=att.contract_fingerprint)
+        runs[att.run_id] = run
+    else:
+        _check_attempt_continuity(run, att, key, fail)
+    run.attempts[att.pass_num] = att
+
+
+def _unknown_cohort_key() -> CohortKey:
+    return CohortKey(
+        stage="live",
+        arm="default",
+        model=UNKNOWN_LABEL,
+        runtime=UNKNOWN_LABEL,
+        vessel=UNKNOWN_LABEL,
+        profile=UNKNOWN_LABEL,
+        protocol=UNKNOWN_LABEL,
+        task_family=UNKNOWN_LABEL,
+    )
+
+
+def _ingest_outcome(
+    parsed: _LeafOutcome, runs: dict[str, RunRecord], fail: Callable[[str], ReplayError]
+) -> None:
+    run = runs.get(parsed.run_id)
+    if run is None:
+        if parsed.usage.attempts != 0 or not parsed.escalation.escalated:
+            raise fail(f"leaf_outcome for {parsed.run_id} lacks recorded attempts")
+        run = RunRecord(
+            run_id=parsed.run_id, key=_unknown_cohort_key(), contract_fingerprint=parsed.contract_fingerprint
+        )
+        runs[parsed.run_id] = run
+    if run.outcome is not None:
+        raise fail(f"duplicate leaf_outcome {parsed.run_id}")
+    if run.contract_fingerprint != parsed.contract_fingerprint:
+        raise fail(f"contract mismatch on {parsed.run_id}")
+    if len(run.attempts) != parsed.usage.attempts:
+        raise fail(f"attempt count mismatch on {parsed.run_id}")
+    run.outcome = parsed
+
+
+def _ingest_resolution(
+    parsed: _EscalationResolution, runs: dict[str, RunRecord], fail: Callable[[str], ReplayError]
+) -> None:
+    run = runs.get(parsed.run_id)
+    if run is None or run.outcome is None or not run.outcome.escalation.escalated:
+        raise fail(f"resolution requires an escalated leaf_outcome for {parsed.run_id}")
+    if run.resolution is not None:
+        raise fail(f"duplicate resolution {parsed.run_id}")
+    if run.outcome.escalation.caller != parsed.caller:
+        raise fail(f"caller mismatch on {parsed.run_id}")
+    run.resolution = parsed
 
 
 def assemble_dataset(
@@ -615,135 +716,25 @@ def assemble_dataset(
     for event in events:
         if event.event_type != "observation" or event.source != SOURCE:
             continue
+
+        def fail(message: str, event: Event = event) -> ReplayError:
+            return _replay_error(store_path, event, message)
+
         try:
             parsed = _parse_record(event.payload)
         except (ValidationError, ValueError) as exc:
-            raise ReplayError(
-                ReplayDiagnostic(store_path, event.seq or 0, 0, f"invalid coding-leaf-v1 observation: {exc}", event.id)
-            ) from exc
+            raise fail(f"invalid coding-leaf-v1 observation: {exc}") from exc
 
         if isinstance(parsed, (Observation, _LiveAttempt)):
             att = _to_attempt_record(parsed)
             if att.is_replay:
-                assert att.historical is not None and att.historical.replay_of_run_id is not None
-                if att.attempt_id in seen_replays:
-                    raise ReplayError(
-                        ReplayDiagnostic(store_path, event.seq or 0, 0, f"duplicate replay {att.attempt_id}", event.id)
-                    )
-                if att.historical.replay_of_run_id not in runs:
-                    raise ReplayError(
-                        ReplayDiagnostic(
-                            store_path,
-                            event.seq or 0,
-                            0,
-                            f"replay of unknown assignment {att.historical.replay_of_run_id}",
-                            event.id,
-                        )
-                    )
-                seen_replays.add(att.attempt_id)
-                replays.append(att)
-                continue
-
-            key = CohortKey.from_parts(att.execution, att.task, att.historical)
-            run = runs.get(att.run_id)
-            if run is None:
-                if att.pass_num == 2:
-                    raise ReplayError(
-                        ReplayDiagnostic(
-                            store_path, event.seq or 0, 0, f"repair without first pass for {att.run_id}", event.id
-                        )
-                    )
-                run = RunRecord(run_id=att.run_id, key=key, contract_fingerprint=att.contract_fingerprint)
-                runs[att.run_id] = run
+                _ingest_replay(att, runs, replays, seen_replays, fail)
             else:
-                if run.outcome is not None:
-                    raise ReplayError(
-                        ReplayDiagnostic(
-                            store_path, event.seq or 0, 0, f"attempt after leaf_outcome for {att.run_id}", event.id
-                        )
-                    )
-                if att.pass_num in run.attempts:
-                    raise ReplayError(
-                        ReplayDiagnostic(
-                            store_path, event.seq or 0, 0, f"duplicate attempt {att.attempt_id}", event.id
-                        )
-                    )
-                if run.contract_fingerprint != att.contract_fingerprint:
-                    raise ReplayError(
-                        ReplayDiagnostic(
-                            store_path, event.seq or 0, 0, f"contract changed within {att.run_id}", event.id
-                        )
-                    )
-                if run.key != key:
-                    raise ReplayError(
-                        ReplayDiagnostic(
-                            store_path, event.seq or 0, 0, f"cohort identity changed within {att.run_id}", event.id
-                        )
-                    )
-            run.attempts[att.pass_num] = att
-
+                _ingest_attempt(att, runs, fail)
         elif isinstance(parsed, _LeafOutcome):
-            run = runs.get(parsed.run_id)
-            if run is None:
-                if parsed.usage.attempts != 0 or not parsed.escalation.escalated:
-                    raise ReplayError(
-                        ReplayDiagnostic(
-                            store_path,
-                            event.seq or 0,
-                            0,
-                            f"leaf_outcome for {parsed.run_id} lacks recorded attempts",
-                            event.id,
-                        )
-                    )
-                unknown_key = CohortKey(
-                    stage="live",
-                    arm="default",
-                    model=UNKNOWN_LABEL,
-                    runtime=UNKNOWN_LABEL,
-                    vessel=UNKNOWN_LABEL,
-                    profile=UNKNOWN_LABEL,
-                    protocol=UNKNOWN_LABEL,
-                    task_family=UNKNOWN_LABEL,
-                )
-                run = RunRecord(run_id=parsed.run_id, key=unknown_key, contract_fingerprint=parsed.contract_fingerprint)
-                runs[parsed.run_id] = run
-            if run.outcome is not None:
-                raise ReplayError(
-                    ReplayDiagnostic(store_path, event.seq or 0, 0, f"duplicate leaf_outcome {parsed.run_id}", event.id)
-                )
-            if run.contract_fingerprint != parsed.contract_fingerprint:
-                raise ReplayError(
-                    ReplayDiagnostic(store_path, event.seq or 0, 0, f"contract mismatch on {parsed.run_id}", event.id)
-                )
-            if len(run.attempts) != parsed.usage.attempts:
-                raise ReplayError(
-                    ReplayDiagnostic(
-                        store_path, event.seq or 0, 0, f"attempt count mismatch on {parsed.run_id}", event.id
-                    )
-                )
-            run.outcome = parsed
-
+            _ingest_outcome(parsed, runs, fail)
         elif isinstance(parsed, _EscalationResolution):
-            run = runs.get(parsed.run_id)
-            if run is None or run.outcome is None or not run.outcome.escalation.escalated:
-                raise ReplayError(
-                    ReplayDiagnostic(
-                        store_path,
-                        event.seq or 0,
-                        0,
-                        f"resolution requires an escalated leaf_outcome for {parsed.run_id}",
-                        event.id,
-                    )
-                )
-            if run.resolution is not None:
-                raise ReplayError(
-                    ReplayDiagnostic(store_path, event.seq or 0, 0, f"duplicate resolution {parsed.run_id}", event.id)
-                )
-            if run.outcome.escalation.caller != parsed.caller:
-                raise ReplayError(
-                    ReplayDiagnostic(store_path, event.seq or 0, 0, f"caller mismatch on {parsed.run_id}", event.id)
-                )
-            run.resolution = parsed
+            _ingest_resolution(parsed, runs, fail)
 
     ordered_runs = tuple(runs[rid] for rid in sorted(runs))
     ordered_replays = tuple(sorted(replays, key=lambda r: r.attempt_id))
@@ -767,228 +758,252 @@ def _sum_optional_ints(values: Sequence[int | None]) -> int | None:
     return sum(known) if known else None
 
 
-def summarize_runs(runs: Sequence[RunRecord]) -> dict[str, Any]:
-    """Compute complete attempt, outcome, stop-rule, failure, usage, and counterfactual accounting."""
-    ordered = sorted(runs, key=lambda r: r.run_id)
-    all_attempts = [att for run in ordered for _, att in sorted(run.attempts.items())]
+def _first_pass_section(ordered: Sequence[RunRecord]) -> dict[str, Any]:
     n_runs = len(ordered)
-
-    # First-pass accounting
-    first_submitted = sum(
+    submitted = sum(
         1
         for r in ordered
         if r.first_public not in {"SKIPPED", "NOT_RUN"} or (r.first_attempt is not None and r.first_attempt.candidate_fingerprint is not None)
     )
-    first_pub_pass = sum(1 for r in ordered if r.first_public == "PASS")
-    first_ind_pass = sum(1 for r in ordered if r.first_independent == "PASS")
-    first_both_pass = sum(
+    public_pass = sum(1 for r in ordered if r.first_public == "PASS")
+    independent_pass = sum(1 for r in ordered if r.first_independent == "PASS")
+    accepted = sum(
         1 for r in ordered if r.first_independent == "PASS" and r.first_public in {"PASS", "SKIPPED"}
     )
+    return {
+        "assignments": n_runs,
+        "submitted": submitted,
+        "public_pass": public_pass,
+        "independent_pass": independent_pass,
+        "accepted": accepted,
+        "independent_pass_rate": _rate(independent_pass, n_runs),
+    }
 
-    # Repair accounting
+
+def _repair_verification(r: RunRecord) -> Any:
+    """The verification of the repair pass: its attempt when recorded, else the outcome's summary."""
+    return r.repair_attempt.verification if r.repair_attempt is not None else r.outcome.repair  # type: ignore[union-attr]
+
+
+def _repair_section(ordered: Sequence[RunRecord]) -> dict[str, Any]:
     repaired_runs = [r for r in ordered if r.repair_attempt is not None or (r.outcome is not None and r.outcome.repair is not None)]
-    repair_pub_pass = sum(
-        1
-        for r in repaired_runs
-        if (r.repair_attempt.verification.public if r.repair_attempt is not None else r.outcome.repair.public) == "PASS"  # type: ignore[union-attr]
-    )
-    repair_ind_pass = sum(
-        1
-        for r in repaired_runs
-        if (r.repair_attempt.verification.independent if r.repair_attempt is not None else r.outcome.repair.independent) == "PASS"  # type: ignore[union-attr]
-    )
-    rescued = sum(1 for r in repaired_runs if r.first_independent != "PASS" and r.accepted)
-    regressed = sum(1 for r in repaired_runs if r.first_independent == "PASS" and not r.accepted)
+    return {
+        "attempts": len(repaired_runs),
+        "public_pass": sum(1 for r in repaired_runs if _repair_verification(r).public == "PASS"),
+        "independent_pass": sum(1 for r in repaired_runs if _repair_verification(r).independent == "PASS"),
+        "rescued": sum(1 for r in repaired_runs if r.first_independent != "PASS" and r.accepted),
+        "regressed": sum(1 for r in repaired_runs if r.first_independent == "PASS" and not r.accepted),
+    }
 
-    # Final accounting
+
+def _final_section(ordered: Sequence[RunRecord], handed_back: int) -> dict[str, Any]:
     accepted_runs = sum(1 for r in ordered if r.accepted)
     dispositions = Counter(r.disposition for r in ordered)
-    final_pub_pass = sum(1 for r in ordered if r.final_public == "PASS")
-    final_ind_pass = sum(1 for r in ordered if r.final_independent == "PASS")
-    no_submission_runs = sum(
-        1 for r in ordered if r.final_public in {"SKIPPED", "NOT_RUN"} and r.final_independent == "NOT_RUN"
-    )
+    return {
+        "public_pass": sum(1 for r in ordered if r.final_public == "PASS"),
+        "independent_pass": sum(1 for r in ordered if r.final_independent == "PASS"),
+        "accepted": accepted_runs,
+        "handed_back": handed_back,
+        "acceptance_rate": _rate(accepted_runs, len(ordered)),
+        "dispositions": {
+            "ACCEPTED": dispositions.get("ACCEPTED", 0),
+            "REJECTED": dispositions.get("REJECTED", 0),
+            "INCOMPLETE": dispositions.get("INCOMPLETE", 0),
+        },
+    }
 
-    # Public-green, independent-red accounting
+
+def _public_green_independent_red_section(
+    ordered: Sequence[RunRecord], all_attempts: Sequence[AttemptRecord]
+) -> dict[str, Any]:
     pg_ir_attempts = [a for a in all_attempts if a.verification.public == "PASS" and a.verification.independent == "FAIL"]
     pg_ir_terminal_runs = [r for r in ordered if r.final_public == "PASS" and r.final_independent == "FAIL"]
     pg_ir_first_runs = [r for r in ordered if r.first_public == "PASS" and r.first_independent == "FAIL"]
     pg_ir_tags = Counter(t for r in pg_ir_terminal_runs for t in r.terminal_failure_tags)
+    return {
+        "attempts": len(pg_ir_attempts),
+        "first_pass_runs": len(pg_ir_first_runs),
+        "terminal_runs": len(pg_ir_terminal_runs),
+        "rate": _rate(len(pg_ir_terminal_runs), len(ordered)),
+        "run_ids": [r.run_id for r in pg_ir_terminal_runs],
+        "by_failure_tag": dict(sorted(pg_ir_tags.items())),
+    }
 
-    # Stop-rule waste & triggers across assigned attempts
+
+def _post_trigger_totals(attempts: Sequence[AttemptRecord]) -> dict[str, Any]:
+    return {
+        "triggered_attempts": len(attempts),
+        "post_trigger_requests": _sum_optional_ints([a.verification.post_trigger_requests for a in attempts]),
+        "post_trigger_wall_ms": _sum_optional_ints([a.verification.post_trigger_wall_ms for a in attempts]),
+        "post_trigger_generation_tokens": _sum_optional_ints(
+            [a.verification.post_trigger_generation_tokens for a in attempts]
+        ),
+    }
+
+
+def _stop_rule_section(ordered: Sequence[RunRecord], all_attempts: Sequence[AttemptRecord]) -> dict[str, Any]:
     shadow_triggered = [a for a in all_attempts if a.verification.stop_mode == "shadow" and a.verification.triggered]
     enabled_triggered = [a for a in all_attempts if a.verification.stop_mode == "enabled" and a.verification.triggered]
     any_triggered = [a for a in all_attempts if a.verification.triggered]
     stop_modes = Counter(
         (r.terminal_attempt.verification.stop_mode if r.terminal_attempt is not None else "off") for r in ordered
     )
-    dup_green = _sum_optional_ints([a.verification.duplicate_green_checks for a in all_attempts])
+    return {
+        "modes": {
+            "off": stop_modes.get("off", 0),
+            "shadow": stop_modes.get("shadow", 0),
+            "enabled": stop_modes.get("enabled", 0),
+        },
+        "triggered_attempts": len(any_triggered),
+        "triggered_independent_pass": sum(1 for a in any_triggered if a.verification.independent == "PASS"),
+        "duplicate_green_checks": _sum_optional_ints([a.verification.duplicate_green_checks for a in all_attempts]),
+        "shadow_waste": _post_trigger_totals(shadow_triggered),
+        "enabled_settlement": _post_trigger_totals(enabled_triggered),
+    }
 
-    # Escalation accounting
-    escalated_runs = [r for r in ordered if r.escalated]
+
+def _escalation_section(ordered: Sequence[RunRecord], escalated_runs: Sequence[RunRecord]) -> dict[str, Any]:
     esc_reasons = Counter(r.escalation_reason for r in escalated_runs if r.escalation_reason is not None)
     esc_resolutions = Counter(r.resolution.eventual_outcome for r in ordered if r.resolution is not None)
+    return {
+        "escalated_runs": len(escalated_runs),
+        "escalation_rate": _rate(len(escalated_runs), len(ordered)),
+        "reasons": dict(sorted(esc_reasons.items())),
+        "resolutions": dict(sorted(esc_resolutions.items())),
+    }
 
-    # Failure tags (validate against FAILURE_TAGS taxonomy)
+
+def _failure_tags_section(ordered: Sequence[RunRecord], all_attempts: Sequence[AttemptRecord]) -> dict[str, Any]:
+    # Validate against the FAILURE_TAGS taxonomy.
     attempt_tags = Counter(tag for a in all_attempts for tag in a.verification.failure_tags if tag in FAILURE_TAGS)
     terminal_tags = Counter(tag for r in ordered for tag in r.terminal_failure_tags if tag in FAILURE_TAGS)
+    return {
+        "by_attempt": dict(sorted(attempt_tags.items())),
+        "by_terminal_run": dict(sorted(terminal_tags.items())),
+    }
 
-    # Usage & resource accounting
-    wall_values = [r.wall_ms for r in ordered if r.wall_ms is not None]
-    total_wall_ms = sum(wall_values) if wall_values else 0
-    eval_tok = _sum_optional_ints([r.evaluated_prompt_tokens for r in ordered])
-    cache_tok = _sum_optional_ints([r.cached_prompt_tokens for r in ordered])
-    gen_tok = _sum_optional_ints([r.generation_tokens for r in ordered])
-    energy_vals = [r.incremental_energy_wh for r in ordered if r.incremental_energy_wh is not None]
-    free_vram_vals = [r.min_free_vram_mib for r in ordered if r.min_free_vram_mib is not None]
-    free_ram_vals = [r.min_free_ram_mib for r in ordered if r.min_free_ram_mib is not None]
-    ctx_known = [r for r in ordered if r.context_exhausted is not None]
-    ctx_exhausted = sum(1 for r in ctx_known if r.context_exhausted)
-    alloc_known = [r for r in ordered if r.allocation_failure is not None]
-    alloc_failed = sum(1 for r in alloc_known if r.allocation_failure)
+
+def _peak_vram_by_device(ordered: Sequence[RunRecord]) -> list[int]:
     peak_vectors = [r.peak_vram_mib_by_device for r in ordered if r.peak_vram_mib_by_device]
-    peak_by_device = (
-        [max(v[i] for v in peak_vectors if i < len(v)) for i in range(max(len(v) for v in peak_vectors))]
-        if peak_vectors
-        else []
-    )
+    if not peak_vectors:
+        return []
+    return [max(v[i] for v in peak_vectors if i < len(v)) for i in range(max(len(v) for v in peak_vectors))]
 
-    wall_per_accepted = round(total_wall_ms / accepted_runs, 3) if accepted_runs > 0 else None
-    eval_plus_gen = (
-        (eval_tok or 0) + (gen_tok or 0)
-        if (eval_tok is not None or gen_tok is not None)
-        else None
-    )
-    tokens_per_accepted = (
-        round(eval_plus_gen / accepted_runs, 3)
-        if (accepted_runs > 0 and eval_plus_gen is not None)
-        else None
-    )
 
-    # Counterfactual frontier savings (preserve negative savings; null when baseline absent)
-    cfs = [r.counterfactual for r in ordered]
-    with_baseline = [c for c in cfs if c.baseline_digest is not None]
-    tok_saved_vals = [c.frontier_tokens_saved for c in with_baseline if c.frontier_tokens_saved is not None]
-    usd_saved_vals = [c.frontier_usd_saved for c in with_baseline if c.frontier_usd_saved is not None]
-    known_cf_runs = sum(
-        1 for c in with_baseline if c.frontier_tokens_saved is not None or c.frontier_usd_saved is not None
-    )
-    neg_cf_runs = sum(
-        1
-        for c in with_baseline
-        if (c.frontier_tokens_saved is not None and c.frontier_tokens_saved < 0)
-        or (c.frontier_usd_saved is not None and c.frontier_usd_saved < 0)
-    )
+def _per_accepted(total: float | None, accepted_runs: int) -> float | None:
+    return round(total / accepted_runs, 3) if accepted_runs > 0 and total is not None else None
 
-    model_ids = sorted({r.model_id for r in ordered if r.model_id is not None})
-    fixtures = sorted({r.fixture for r in ordered if r.fixture is not None})
 
+def _token_usage(ordered: Sequence[RunRecord]) -> dict[str, Any]:
+    eval_tok = _sum_optional_ints([r.evaluated_prompt_tokens for r in ordered])
+    gen_tok = _sum_optional_ints([r.generation_tokens for r in ordered])
+    return {
+        "evaluated_prompt_tokens": eval_tok,
+        "cached_prompt_tokens": _sum_optional_ints([r.cached_prompt_tokens for r in ordered]),
+        "generation_tokens": gen_tok,
+    }
+
+
+def _known_values(ordered: Sequence[RunRecord], attr: str) -> list[Any]:
+    return [value for value in (getattr(r, attr) for r in ordered) if value is not None]
+
+
+def _min_or_none(values: Sequence[Any]) -> Any:
+    return min(values) if values else None
+
+
+def _resource_floor_usage(ordered: Sequence[RunRecord]) -> dict[str, Any]:
+    energy_vals = _known_values(ordered, "incremental_energy_wh")
+    ctx_known = _known_values(ordered, "context_exhausted")
+    alloc_known = _known_values(ordered, "allocation_failure")
+    return {
+        "incremental_energy_wh": round(sum(energy_vals), 6) if energy_vals else None,
+        "peak_vram_mib_by_device": _peak_vram_by_device(ordered),
+        "min_free_vram_mib": _min_or_none(_known_values(ordered, "min_free_vram_mib")),
+        "min_free_ram_mib": _min_or_none(_known_values(ordered, "min_free_ram_mib")),
+        "context_known_runs": len(ctx_known),
+        "context_exhausted_runs": ctx_known.count(True),
+        "allocation_known_runs": len(alloc_known),
+        "allocation_failure_runs": alloc_known.count(True),
+    }
+
+
+def _usage_section(ordered: Sequence[RunRecord]) -> dict[str, Any]:
+    accepted_runs = sum(1 for r in ordered if r.accepted)
+    total_wall_ms = sum(r.wall_ms for r in ordered if r.wall_ms is not None)
+    tokens = _token_usage(ordered)
+    eval_tok, gen_tok = tokens["evaluated_prompt_tokens"], tokens["generation_tokens"]
+    eval_plus_gen = (eval_tok or 0) + (gen_tok or 0) if (eval_tok is not None or gen_tok is not None) else None
+    floors = _resource_floor_usage(ordered)
+    return {
+        "complete_runs": sum(1 for r in ordered if r.usage_complete),
+        "incomplete_runs": sum(1 for r in ordered if not r.usage_complete),
+        "wall_ms": total_wall_ms,
+        **tokens,
+        **floors,
+        "wall_ms_per_accepted": _per_accepted(total_wall_ms, accepted_runs),
+        "evaluated_plus_generation_tokens_per_accepted": _per_accepted(eval_plus_gen, accepted_runs),
+    }
+
+
+def _is_negative(value: float | None) -> bool:
+    return value is not None and value < 0
+
+
+def _has_known_savings(c: Counterfactual) -> bool:
+    return c.frontier_tokens_saved is not None or c.frontier_usd_saved is not None
+
+
+def _has_negative_savings(c: Counterfactual) -> bool:
+    return _is_negative(c.frontier_tokens_saved) or _is_negative(c.frontier_usd_saved)
+
+
+def _saved_values(counterfactuals: Sequence[Counterfactual], attr: str) -> list[Any]:
+    return [value for value in (getattr(c, attr) for c in counterfactuals) if value is not None]
+
+
+def _counterfactual_section(ordered: Sequence[RunRecord]) -> dict[str, Any]:
+    """Frontier savings: preserve negative savings; null when the baseline is absent."""
+    with_baseline = [c for c in (r.counterfactual for r in ordered) if c.baseline_digest is not None]
+    tok_saved_vals = _saved_values(with_baseline, "frontier_tokens_saved")
+    usd_saved_vals = _saved_values(with_baseline, "frontier_usd_saved")
+    known_cf_runs = sum(1 for c in with_baseline if _has_known_savings(c))
+    return {
+        "known_runs": known_cf_runs,
+        "unknown_runs": len(ordered) - known_cf_runs,
+        "negative_savings_runs": sum(1 for c in with_baseline if _has_negative_savings(c)),
+        "baseline_digests": sorted({c.baseline_digest for c in with_baseline}),
+        "frontier_tokens_saved": sum(tok_saved_vals) if tok_saved_vals else None,
+        "frontier_usd_saved": round(sum(usd_saved_vals), 6) if usd_saved_vals else None,
+    }
+
+
+def summarize_runs(runs: Sequence[RunRecord]) -> dict[str, Any]:
+    """Compute complete attempt, outcome, stop-rule, failure, usage, and counterfactual accounting."""
+    ordered = sorted(runs, key=lambda r: r.run_id)
+    all_attempts = [att for run in ordered for _, att in sorted(run.attempts.items())]
+    escalated_runs = [r for r in ordered if r.escalated]
+    no_submission_runs = sum(
+        1 for r in ordered if r.final_public in {"SKIPPED", "NOT_RUN"} and r.final_independent == "NOT_RUN"
+    )
     return {
         "assignments": {
-            "runs": n_runs,
+            "runs": len(ordered),
             "attempts": len(all_attempts),
             "no_submission_runs": no_submission_runs,
             "run_ids": [r.run_id for r in ordered],
-            "model_ids": model_ids,
-            "fixtures": fixtures,
+            "model_ids": sorted({r.model_id for r in ordered if r.model_id is not None}),
+            "fixtures": sorted({r.fixture for r in ordered if r.fixture is not None}),
         },
-        "first_pass": {
-            "assignments": n_runs,
-            "submitted": first_submitted,
-            "public_pass": first_pub_pass,
-            "independent_pass": first_ind_pass,
-            "accepted": first_both_pass,
-            "independent_pass_rate": _rate(first_ind_pass, n_runs),
-        },
-        "repair": {
-            "attempts": len(repaired_runs),
-            "public_pass": repair_pub_pass,
-            "independent_pass": repair_ind_pass,
-            "rescued": rescued,
-            "regressed": regressed,
-        },
-        "final": {
-            "public_pass": final_pub_pass,
-            "independent_pass": final_ind_pass,
-            "accepted": accepted_runs,
-            "handed_back": len(escalated_runs),
-            "acceptance_rate": _rate(accepted_runs, n_runs),
-            "dispositions": {
-                "ACCEPTED": dispositions.get("ACCEPTED", 0),
-                "REJECTED": dispositions.get("REJECTED", 0),
-                "INCOMPLETE": dispositions.get("INCOMPLETE", 0),
-            },
-        },
-        "public_green_independent_red": {
-            "attempts": len(pg_ir_attempts),
-            "first_pass_runs": len(pg_ir_first_runs),
-            "terminal_runs": len(pg_ir_terminal_runs),
-            "rate": _rate(len(pg_ir_terminal_runs), n_runs),
-            "run_ids": [r.run_id for r in pg_ir_terminal_runs],
-            "by_failure_tag": dict(sorted(pg_ir_tags.items())),
-        },
-        "stop_rule": {
-            "modes": {
-                "off": stop_modes.get("off", 0),
-                "shadow": stop_modes.get("shadow", 0),
-                "enabled": stop_modes.get("enabled", 0),
-            },
-            "triggered_attempts": len(any_triggered),
-            "triggered_independent_pass": sum(1 for a in any_triggered if a.verification.independent == "PASS"),
-            "duplicate_green_checks": dup_green,
-            "shadow_waste": {
-                "triggered_attempts": len(shadow_triggered),
-                "post_trigger_requests": _sum_optional_ints([a.verification.post_trigger_requests for a in shadow_triggered]),
-                "post_trigger_wall_ms": _sum_optional_ints([a.verification.post_trigger_wall_ms for a in shadow_triggered]),
-                "post_trigger_generation_tokens": _sum_optional_ints(
-                    [a.verification.post_trigger_generation_tokens for a in shadow_triggered]
-                ),
-            },
-            "enabled_settlement": {
-                "triggered_attempts": len(enabled_triggered),
-                "post_trigger_requests": _sum_optional_ints([a.verification.post_trigger_requests for a in enabled_triggered]),
-                "post_trigger_wall_ms": _sum_optional_ints([a.verification.post_trigger_wall_ms for a in enabled_triggered]),
-                "post_trigger_generation_tokens": _sum_optional_ints(
-                    [a.verification.post_trigger_generation_tokens for a in enabled_triggered]
-                ),
-            },
-        },
-        "escalation": {
-            "escalated_runs": len(escalated_runs),
-            "escalation_rate": _rate(len(escalated_runs), n_runs),
-            "reasons": dict(sorted(esc_reasons.items())),
-            "resolutions": dict(sorted(esc_resolutions.items())),
-        },
-        "failure_tags": {
-            "by_attempt": dict(sorted(attempt_tags.items())),
-            "by_terminal_run": dict(sorted(terminal_tags.items())),
-        },
-        "usage": {
-            "complete_runs": sum(1 for r in ordered if r.usage_complete),
-            "incomplete_runs": sum(1 for r in ordered if not r.usage_complete),
-            "wall_ms": total_wall_ms,
-            "evaluated_prompt_tokens": eval_tok,
-            "cached_prompt_tokens": cache_tok,
-            "generation_tokens": gen_tok,
-            "incremental_energy_wh": round(sum(energy_vals), 6) if energy_vals else None,
-            "peak_vram_mib_by_device": peak_by_device,
-            "min_free_vram_mib": min(free_vram_vals) if free_vram_vals else None,
-            "min_free_ram_mib": min(free_ram_vals) if free_ram_vals else None,
-            "context_known_runs": len(ctx_known),
-            "context_exhausted_runs": ctx_exhausted,
-            "allocation_known_runs": len(alloc_known),
-            "allocation_failure_runs": alloc_failed,
-            "wall_ms_per_accepted": wall_per_accepted,
-            "evaluated_plus_generation_tokens_per_accepted": tokens_per_accepted,
-        },
-        "counterfactual": {
-            "known_runs": known_cf_runs,
-            "unknown_runs": n_runs - known_cf_runs,
-            "negative_savings_runs": neg_cf_runs,
-            "baseline_digests": sorted({c.baseline_digest for c in with_baseline if c.baseline_digest is not None}),
-            "frontier_tokens_saved": sum(tok_saved_vals) if tok_saved_vals else None,
-            "frontier_usd_saved": round(sum(usd_saved_vals), 6) if usd_saved_vals else None,
-        },
+        "first_pass": _first_pass_section(ordered),
+        "repair": _repair_section(ordered),
+        "final": _final_section(ordered, len(escalated_runs)),
+        "public_green_independent_red": _public_green_independent_red_section(ordered, all_attempts),
+        "stop_rule": _stop_rule_section(ordered, all_attempts),
+        "escalation": _escalation_section(ordered, escalated_runs),
+        "failure_tags": _failure_tags_section(ordered, all_attempts),
+        "usage": _usage_section(ordered),
+        "counterfactual": _counterfactual_section(ordered),
     }
 
 
@@ -1018,10 +1033,9 @@ def summarize_replays(replays: Sequence[AttemptRecord]) -> dict[str, Any]:
     }
 
 
-def build_cohort_metrics(dataset: ReplayedDataset) -> dict[str, Any]:
-    """Build the full deterministic cohort metrics report from a validated :class:`ReplayedDataset`."""
+def _cohort_entries(runs: Sequence[RunRecord]) -> list[dict[str, Any]]:
     by_key: dict[CohortKey, list[RunRecord]] = defaultdict(list)
-    for run in dataset.runs:
+    for run in runs:
         by_key[run.key].append(run)
 
     cohorts: list[dict[str, Any]] = []
@@ -1040,9 +1054,12 @@ def build_cohort_metrics(dataset: ReplayedDataset) -> dict[str, Any]:
                 "sources": [refs[k].model_dump(mode="json") for k in sorted(refs)],
             }
         )
+    return cohorts
 
+
+def _technical_strata(runs: Sequence[RunRecord]) -> list[dict[str, Any]]:
     by_tech: dict[tuple[str, str, str, str, str, str], list[RunRecord]] = defaultdict(list)
-    for run in dataset.runs:
+    for run in runs:
         k = run.key
         by_tech[(k.model, k.runtime, k.vessel, k.profile, k.protocol, k.task_family)].append(run)
 
@@ -1065,12 +1082,14 @@ def build_cohort_metrics(dataset: ReplayedDataset) -> dict[str, Any]:
                 "metrics": summarize_runs(by_tech[tech_key]),
             }
         )
+    return technical_strata
 
+
+def _replay_cohorts(replays: Sequence[AttemptRecord]) -> list[dict[str, Any]]:
     replays_by_key: dict[CohortKey, list[AttemptRecord]] = defaultdict(list)
-    for rep in dataset.replays:
+    for rep in replays:
         replays_by_key[CohortKey.from_parts(rep.execution, rep.task, rep.historical)].append(rep)
-
-    replay_cohorts = [
+    return [
         {
             "cohort_id": key.cohort_id,
             "stratum": key.as_dict(),
@@ -1079,17 +1098,20 @@ def build_cohort_metrics(dataset: ReplayedDataset) -> dict[str, Any]:
         for key in sorted(replays_by_key)
     ]
 
+
+def build_cohort_metrics(dataset: ReplayedDataset) -> dict[str, Any]:
+    """Build the full deterministic cohort metrics report from a validated :class:`ReplayedDataset`."""
     report: dict[str, Any] = {
         "schema": METRICS_SCHEMA,
         "metrics_version": METRICS_VERSION,
         "source": SOURCE,
         "cutoff": dataset.cutoff,
         "overall": summarize_runs(dataset.runs),
-        "cohorts": cohorts,
-        "technical_strata": technical_strata,
+        "cohorts": _cohort_entries(dataset.runs),
+        "technical_strata": _technical_strata(dataset.runs),
         "replays": {
             "overall": summarize_replays(dataset.replays),
-            "cohorts": replay_cohorts,
+            "cohorts": _replay_cohorts(dataset.replays),
         },
     }
     report["report_digest"] = canonical_digest(report)

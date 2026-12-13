@@ -24,10 +24,9 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from email.parser import BytesParser
 from email.policy import HTTP
-from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -42,10 +41,25 @@ from .api_access import ApiProxy, ScopedKeys
 from .calibration import load_calibration, run_calibration, save_calibration
 from .catalog import Catalog, CatalogModel
 from .discovery import HardwareProfile
-from .download import CancelToken, DownloadCancelled, DownloadError, DownloadManager, Transport
+from .download import (
+    CancelToken,
+    DownloadCancelled,
+    DownloadError,
+    DownloadManager,
+    Transport,
+)
 from .energy import PowerSampler
-from .lifecycle import (EgressLedger, Engine, EngineError, EngineStatus, HomeLayout, HomeLifecycle, TrustMonitor,
-                        execute_uninstall, uninstall_plan)
+from .lifecycle import (
+    EgressLedger,
+    Engine,
+    EngineError,
+    EngineStatus,
+    HomeLayout,
+    HomeLifecycle,
+    TrustMonitor,
+    execute_uninstall,
+    uninstall_plan,
+)
 
 log = logging.getLogger("long_haul.home")
 SERVICE = "long-haul-home"
@@ -89,24 +103,48 @@ DEFAULT_SETTINGS: dict[str, Any] = {"kwh_rate": energy.DEFAULT_RATE, "currency":
                                     "subscription": energy.DEFAULT_SUBSCRIPTION, "model_id": None}
 
 
+def _multipart_fields(content_type: str, raw: bytes) -> dict[str, Any]:
+    """Form fields of a multipart upload; the file part becomes ``filename`` and ``data``."""
+    message = BytesParser(policy=HTTP).parsebytes(
+        b"MIME-Version: 1.0\r\nContent-Type: " + content_type.encode("latin-1", "replace") + b"\r\n\r\n" + raw)
+    fields: dict[str, Any] = {}
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if name == "file":
+            fields["filename"] = part.get_filename() or "file"
+            fields["data"] = part.get_payload(decode=True) or b""
+        elif name:
+            fields[name] = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+    return fields
+
+
+def _rejected_file_reply(name: str, info: dict[str, Any], chat_id: str) -> dict[str, Any]:
+    return {"id": None, "name": name, "type": info["type"], "pages": info["pages"],
+            "words": info["words"], "fits": info["fits"], "scanned": info["scanned"],
+            "unreadable": info["unreadable"], "message": info["message"], "accepted": False,
+            "chat_id": chat_id}
+
+
 def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+_NUMERIC_SETTING_RANGES = {"kwh_rate": (0, 10), "subscription": (0, 1000)}
+_SETTING_CHECKS: dict[str, Callable[[Any], bool]] = {
+    "currency": lambda v: isinstance(v, str) and 1 <= len(v) <= 3,
+    "theme": lambda v: v in ("system", "light", "dark"),
+    "idle_minutes": lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 120,
+    "start_at_signin": lambda v: isinstance(v, bool),
+    "save_chats": lambda v: isinstance(v, bool),
+}
 
 
 def _validate_settings(patch: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in patch.items():
-        if key == "kwh_rate" and _is_number(value) and 0 <= value <= 10:
+        if key in _NUMERIC_SETTING_RANGES and _is_number(value) and _NUMERIC_SETTING_RANGES[key][0] <= value <= _NUMERIC_SETTING_RANGES[key][1]:
             out[key] = float(value)
-        elif key == "subscription" and _is_number(value) and 0 <= value <= 1000:
-            out[key] = float(value)
-        elif key == "currency" and isinstance(value, str) and 1 <= len(value) <= 3:
-            out[key] = value
-        elif key == "theme" and value in ("system", "light", "dark"):
-            out[key] = value
-        elif key == "idle_minutes" and isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 120:
-            out[key] = value
-        elif key in ("start_at_signin", "save_chats") and isinstance(value, bool):
+        elif key in _SETTING_CHECKS and _SETTING_CHECKS[key](value):
             out[key] = value
         else:
             raise ValueError(f"invalid setting: {key}")
@@ -177,9 +215,9 @@ def extract_pdf(data: bytes) -> dict[str, Any]:
     pages = len(re.findall(rb"/Type\s*/Page(?![A-Za-z])", data))
     has_images = bool(re.search(rb"/Subtype\s*/Image", data))
     chunks: list[str] = []
-    for stream in re.findall(rb"stream\r?\n(.*?)\r?\nendstream", data, re.S):
+    for stream in re.findall(rb"stream\r?\n(.*?)\r?\nendstream", data, re.DOTALL):
         content = _inflate(stream)
-        for block in re.findall(rb"BT(.*?)ET", content, re.S):
+        for block in re.findall(rb"BT(.*?)ET", content, re.DOTALL):
             line = []
             for match in _TEXT_OP.finditer(block):
                 if match.group(1):
@@ -495,7 +533,7 @@ class HomeApp:
 
     def recommendation(self) -> rec.Recommendation:
         return rec.recommend(self.hardware(), self.s.catalog, cached_bytes=self._cached(),
-                             calibration=self.calibration(), today=date.today())
+                             calibration=self.calibration(), today=datetime.now().astimezone().date())
 
     # -- power / cost
     def _power(self) -> dict[str, Any]:
@@ -665,6 +703,39 @@ class HomeApp:
             note = {"kind": "parts", "read": read, "total": total}
         return "\n\n".join(parts) + "\n\n" + text, note
 
+    def _prepare_messages(self, chat: dict[str, Any], text: str,
+                          file_ids: list[str]) -> tuple[list[dict[str, str]], dict[str, Any] | None, bool]:
+        self.lifecycle.ready_to_chat()
+        content, note = self._compose(text, file_ids)
+        history = [{"role": m["role"], "content": m["content"]} for m in chat["messages"]
+                   if m["role"] in ("user", "assistant") and m["content"]]
+        messages, summarized = build_messages(history, content, self.context_tokens())
+        return messages, note, summarized
+
+    def _start_power_poll(self) -> tuple[list[float], list[float], threading.Event]:
+        """Sample the card while a reply streams; returns the idle reading, the live samples and a stop flag."""
+        sampler = self.s.sampler
+        idle = sampler.gpu_watts() if sampler else []
+        active_samples: list[float] = []
+        stop = threading.Event()
+
+        def poll() -> None:
+            while sampler and not stop.wait(0.2):
+                active_samples.extend(sampler.gpu_watts())
+
+        threading.Thread(target=poll, name="home-power", daemon=True).start()
+        return idle, active_samples, stop
+
+    def _usage_event(self, usage: dict[str, Any], active_samples: list[float], idle: list[float],
+                     started: float) -> dict[str, Any]:
+        seconds = float(usage.get("seconds") or round(time.monotonic() - started, 2))
+        watts = self.record_reply_power(active_samples, idle, seconds)
+        rate = self.settings.get()["kwh_rate"]
+        return {"prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
+                "seconds": seconds, "watts_avg": watts,
+                "wh": energy.kwh(watts, seconds / 3600) * 1000 if watts is not None else None,
+                "cost_cents": energy.cost_cents(watts, seconds, rate) if watts is not None else None}
+
     def chat_events(self, chat: dict[str, Any], text: str, file_ids: list[str],
                     cancel: threading.Event) -> Iterator[tuple[str, dict[str, Any]]]:
         """SSE-ready events for one message. Failures become an `error` event, never a half-open page."""
@@ -675,11 +746,7 @@ class HomeApp:
         reply: list[str] = []
         try:
             try:
-                self.lifecycle.ready_to_chat()
-                content, note = self._compose(text, file_ids)
-                history = [{"role": m["role"], "content": m["content"]} for m in chat["messages"]
-                           if m["role"] in ("user", "assistant") and m["content"]]
-                messages, summarized = build_messages(history, content, self.context_tokens())
+                messages, note, summarized = self._prepare_messages(chat, text, file_ids)
             except EngineError as error:
                 yield "error", self._error(error.code)
                 return
@@ -691,15 +758,7 @@ class HomeApp:
                 yield "note", {"kind": "summarized"}
             self.chats.add_message(chat, "user", text, files=file_ids)
             sampler = self.s.sampler
-            idle = sampler.gpu_watts() if sampler else []
-            active_samples: list[float] = []
-            stop = threading.Event()
-
-            def poll() -> None:
-                while sampler and not stop.wait(0.2):
-                    active_samples.extend(sampler.gpu_watts())
-
-            threading.Thread(target=poll, name="home-power", daemon=True).start()
+            idle, active_samples, stop = self._start_power_poll()
             usage: dict[str, Any] = {}
             started = time.monotonic()
             try:
@@ -717,13 +776,7 @@ class HomeApp:
                 return
             finally:
                 stop.set()
-            seconds = float(usage.get("seconds") or round(time.monotonic() - started, 2))
-            watts = self.record_reply_power(active_samples, idle, seconds)
-            rate = self.settings.get()["kwh_rate"]
-            yield "usage", {"prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
-                            "seconds": seconds, "watts_avg": watts,
-                            "wh": energy.kwh(watts, seconds / 3600) * 1000 if watts is not None else None,
-                            "cost_cents": energy.cost_cents(watts, seconds, rate) if watts is not None else None}
+            yield "usage", self._usage_event(usage, active_samples, idle, started)
             finish = "cancelled" if cancel.is_set() else "stop"
             message = self.chats.add_message(chat, "assistant", "".join(reply), finish_reason=finish)
             yield "done", {"message_id": message["id"], "finish_reason": finish}
@@ -781,8 +834,8 @@ class HomeApp:
             cancel.set()
         try:
             self.lifecycle.quit()
-        except Exception:  # noqa: BLE001 - closing must always finish
-            pass
+        except Exception:  # closing must always finish
+            log.debug("lifecycle.quit failed during close", exc_info=True)
 
 
 # ---------------------------------------------------------------- HTTP
@@ -863,7 +916,7 @@ class HomeServer(ThreadingHTTPServer):
     def log_access(self, method: str, template: str, status: int) -> None:
         self._access_log.info("%s %s %s", method, template, status)  # templates, never real ids or content
 
-    def handle_error(self, request: Any, client_address: Any) -> None:  # noqa: ARG002
+    def handle_error(self, request: Any, client_address: Any) -> None:
         import sys
 
         self._access_log.info("handler error %s", getattr(sys.exc_info()[0], "__name__", "?"))
@@ -1154,17 +1207,7 @@ class Handler(BaseHTTPRequestHandler):
             raise _Reject(411, "length_required") from error
         if length > MAX_FILE_BYTES + 1024 * 1024:
             raise _Reject(413, "too_large", "That file is over 50 MB.")
-        raw = self.rfile.read(length)
-        message = BytesParser(policy=HTTP).parsebytes(
-            b"MIME-Version: 1.0\r\nContent-Type: " + ctype.encode("latin-1", "replace") + b"\r\n\r\n" + raw)
-        fields: dict[str, Any] = {}
-        for part in message.iter_parts():
-            name = part.get_param("name", header="content-disposition")
-            if name == "file":
-                fields["filename"] = part.get_filename() or "file"
-                fields["data"] = part.get_payload(decode=True) or b""
-            elif name:
-                fields[name] = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+        fields = _multipart_fields(ctype, self.rfile.read(length))
         if "data" not in fields:
             raise _Reject(400, "no_file")
         if len(fields["data"]) > MAX_FILE_BYTES:
@@ -1179,10 +1222,7 @@ class Handler(BaseHTTPRequestHandler):
             record = self.app.chats.add_file(chat, name, fields["data"], info)
             self._json(200, {**record, "accepted": True, "chat_id": chat["id"]})
         else:
-            self._json(200, {"id": None, "name": name, "type": info["type"], "pages": info["pages"],
-                             "words": info["words"], "fits": info["fits"], "scanned": info["scanned"],
-                             "unreadable": info["unreadable"], "message": info["message"], "accepted": False,
-                             "chat_id": chat["id"]})
+            self._json(200, _rejected_file_reply(name, info, chat["id"]))
 
     def files_delete(self, file_id: str, query: dict) -> None:
         if not self.app.chats.delete_file(file_id):

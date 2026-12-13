@@ -6,13 +6,16 @@ free bytes on the volume that will hold the model. Fixture mode never touches th
 """
 from __future__ import annotations
 
+import logging
 import os
 import platform
 import shutil
 import subprocess
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Protocol
+
+log = logging.getLogger("long_haul.home")
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _GIB = 1024 ** 3
@@ -149,8 +152,8 @@ class SystemProbe:
                 cpu = next((r for r in vessel.resources if r.kind == ResourceKind.CPU), None)
                 if cpu and cpu.model:
                     return cpu.model
-            except Exception:  # noqa: BLE001 - discovery is best effort; unknown stays unknown
-                pass
+            except Exception:  # discovery is best effort; unknown stays unknown
+                log.debug("CPU model discovery failed", exc_info=True)
         return platform.processor() or None
 
     def probe(self, target_dir: Path) -> HardwareProfile:

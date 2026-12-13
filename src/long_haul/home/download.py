@@ -23,7 +23,7 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict, Unpack
 
 from .catalog import ArtifactFile, CatalogModel
 
@@ -73,7 +73,7 @@ class HttpTransport:
         self._check(url)
         request = urllib.request.Request(url, method="HEAD")
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310 - https enforced
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return RemoteIdentity(int(response.headers.get("Content-Length", "-1")), response.headers.get("ETag"))
         except (urllib.error.URLError, OSError, ValueError) as error:
             raise TransportError(str(error)) from error
@@ -85,7 +85,7 @@ class HttpTransport:
             headers["If-Range"] = etag
         request = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 if offset and response.status != 206:
                     raise TransportError("server ignored the resume request")
                 while chunk := response.read(CHUNK):
@@ -122,18 +122,28 @@ def _atomic_write(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+class DownloadOptions(TypedDict, total=False):
+    """Optional ``DownloadManager`` tuning; every key has a default."""
+
+    free_bytes: Callable[[], int] | None
+    headroom: int
+    max_retries: int
+    clock: Callable[[], float]
+    progress_interval: float
+
+
 class DownloadManager:
-    def __init__(self, models_dir: Path, staging_dir: Path, transport: Transport, *,
-                 free_bytes: Callable[[], int] | None = None, headroom: int = HEADROOM_BYTES,
-                 max_retries: int = 2, clock: Callable[[], float] = time.monotonic,
-                 progress_interval: float = 0.25):
+    def __init__(self, models_dir: Path, staging_dir: Path, transport: Transport,
+                 **options: Unpack[DownloadOptions]):
         self.models_dir, self.staging_dir = Path(models_dir), Path(staging_dir)
         self.transport = transport
-        self._free = free_bytes
-        self.headroom = headroom
-        self.max_retries = max_retries
-        self.clock = clock
-        self.progress_interval = progress_interval
+        self._free = options.pop("free_bytes", None)
+        self.headroom = options.pop("headroom", HEADROOM_BYTES)
+        self.max_retries = options.pop("max_retries", 2)
+        self.clock = options.pop("clock", time.monotonic)
+        self.progress_interval = options.pop("progress_interval", 0.25)
+        if options:
+            raise TypeError(f"unexpected DownloadManager options: {sorted(options)}")
 
     # ------------------------------------------------------------ inventory
 
@@ -266,23 +276,30 @@ class DownloadManager:
         self._verify_and_activate(model, file, part, meta, progress)
         progress.finish_file(file.size_bytes)
 
+    @staticmethod
+    def _resume_offset(file: ArtifactFile, part: Path, meta: Path, identity: Any, progress: _Progress) -> int:
+        """Bytes of a partial download that may be kept; a changed server identity discards them."""
+        offset = part.stat().st_size if part.is_file() else 0
+        if not offset:
+            return 0
+        try:
+            old = json.loads(meta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = None
+        if old is None or old.get("url") != file.url or old.get("size") != file.size_bytes \
+                or (identity.etag and old.get("etag") != identity.etag) or offset > file.size_bytes:
+            progress.event(type="identity_changed", file=file.name)
+            part.unlink(missing_ok=True)
+            return 0
+        return offset
+
     def _attempt(self, model: CatalogModel, file: ArtifactFile, part: Path, meta: Path, cancel: CancelToken,
                  progress: _Progress) -> None:
         identity = self.transport.identity(file.url)  # type: ignore[arg-type]
         if identity.size != file.size_bytes:
             raise DownloadError("size_mismatch", f"{file.name} on the server is {identity.size} bytes; "
                                                  f"the release says {file.size_bytes}")
-        offset = part.stat().st_size if part.is_file() else 0
-        if offset:
-            try:
-                old = json.loads(meta.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                old = None
-            if old is None or old.get("url") != file.url or old.get("size") != file.size_bytes \
-                    or (identity.etag and old.get("etag") != identity.etag) or offset > file.size_bytes:
-                progress.event(type="identity_changed", file=file.name)
-                part.unlink(missing_ok=True)
-                offset = 0
+        offset = self._resume_offset(file, part, meta, identity, progress)
         _atomic_write(meta, {"url": file.url, "size": file.size_bytes, "etag": identity.etag})
         progress.begin_file(offset)
         if offset == file.size_bytes:
