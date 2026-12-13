@@ -195,6 +195,10 @@ def _assert_grader_tampering_fails(tmp_path: Path, dir_1: Path, zip_1: Path, ret
         verify_draft(zip_1, recipe_path=grader_tampered / "experiment.json", expected_sha256=retained_sha256)
 
 
+@pytest.mark.skipif(
+    not PHASE_E_ROOT.is_dir() or not DEFAULT_COMPILER_ROOT.is_dir(),
+    reason="frozen host Phase E receipts or experiment-compiler checkout not present",
+)
 def test_end_to_end_real_receipts_to_verified_ec_draft_and_tamper_failures(tmp_path: Path):
     """Full CPU/offline validation gate:
     1. Ingest real E1/E2/E2.1 receipts into a temp anchored EventStore.
@@ -296,6 +300,10 @@ def _run_engine_cli(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
     return capsys.readouterr().out
 
 
+@pytest.mark.skipif(
+    not PHASE_E_ROOT.is_dir() or not DEFAULT_COMPILER_ROOT.is_dir(),
+    reason="frozen host Phase E receipts or experiment-compiler checkout not present",
+)
 def test_engine_cli_all_five_subcommands(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     store_path = tmp_path / "cli" / "events.jsonl"
     anchor_path = tmp_path / "cli" / "anchor.json"

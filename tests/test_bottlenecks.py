@@ -299,6 +299,7 @@ def test_ranking_prioritizes_wasted_time_then_avoidable_frontier_usd():
     assert second["avoidable_frontier_usd"] is None
 
 
+@pytest.mark.skipif(not PHASE_E_ROOT.is_dir(), reason="frozen host Phase E receipts not present")
 def test_real_phase_e_and_anchorage_bottleneck_detection(tmp_path: Path):
     store = EventStore(tmp_path / "real.jsonl", anchor_sink=FileAnchorSink(tmp_path / "anchor.json"))
     import_history(store, PHASE_E_ROOT, ANCHORAGE_ROOT)

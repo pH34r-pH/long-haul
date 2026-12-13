@@ -31,6 +31,7 @@ def _digest(label: str) -> str:
     return sha256_bytes(label.encode("utf-8"))
 
 
+@pytest.mark.skipif(not PHASE_E_ROOT.is_dir(), reason="frozen host Phase E receipts not present")
 def test_real_history_metrics_rebuild_byte_identical_and_exclude_replays(tmp_path: Path):
     anchor_file = tmp_path / "anchor.json"
     store = EventStore(tmp_path / "events.jsonl", anchor_sink=FileAnchorSink(anchor_file))
@@ -286,6 +287,7 @@ def test_counterfactual_negative_savings_escalation_and_tamper_detection(tmp_pat
         reduce_leaf_metrics(EventStore(store.path, anchor_sink=FileAnchorSink(anchor_file)))
 
 
+@pytest.mark.skipif(not PHASE_E_ROOT.is_dir(), reason="frozen host Phase E receipts not present")
 def test_historical_and_live_signals_coexist_in_both_orders(tmp_path: Path):
     def _live_attempt(run_id: str) -> object:
         return parse_signal(
