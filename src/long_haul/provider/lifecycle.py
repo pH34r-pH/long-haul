@@ -376,7 +376,9 @@ def unload(*, layout: Layout) -> bool:
     answer = _request(config.port, "POST", "/admin/unload", layout.gateway_key.read_text(encoding="ascii").strip(),
                       timeout=30)
     if answer is None:
-        raise ProviderError("the provider is off")
+        raise ProviderError("gateway did not answer. Check provider status before assuming the model stopped.")
+    if answer[0] != 200:
+        raise ProviderError("model stop unconfirmed. Check provider status and retry unload.")
     return bool(isinstance(answer[1], dict) and answer[1].get("unloaded"))
 
 

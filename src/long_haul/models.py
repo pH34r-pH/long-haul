@@ -6,9 +6,16 @@ import json
 import math
 from collections.abc import Iterable
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_serializer,
+    model_validator,
+)
 
 from .ephemeral import ResourceLease, VesselLifecycle
 
@@ -79,15 +86,58 @@ class Link(BaseModel):
     read_gbps: float | None = Field(default=None, ge=0); write_gbps: float | None = Field(default=None, ge=0)
     throughput_mbps: float | None = Field(default=None, ge=0); path: str | None = None; measured: bool = False; notes: str | None = None
 
+
+ByteCount = Annotated[int, Field(strict=True, ge=0)]
+
+
+class MemoryDomain(BaseModel):
+    """One physical memory store on a vessel and the resources that share it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
+    id: str = Field(pattern=r"\S")
+    resources: tuple[str, ...] = Field(min_length=1)
+    capacity_bytes: ByteCount | None
+    available_bytes: ByteCount | None = None
+    observed_at: AwareDatetime | None = None
+    provenance: Literal["probe", "measured", "simulated"] = "probe"
+
+    @model_validator(mode="after")
+    def consistent_budget(self) -> MemoryDomain:
+        if len(set(self.resources)) != len(self.resources) or any(not key.strip() for key in self.resources):
+            raise ValueError("memory domain requires distinct named resources")
+        if self.available_bytes is not None:
+            if self.observed_at is None:
+                raise ValueError("memory headroom requires an observation time")
+            if self.capacity_bytes is not None and self.available_bytes > self.capacity_bytes:
+                raise ValueError("memory headroom exceeds capacity")
+        return self
+
+
 class Vessel(BaseModel):
     id: str; name: str; class_name: Literal["station", "ship", "light_craft"]; tailscale_name: str | None = None
     resources: list[Resource] = Field(default_factory=list); links: list[Link] = Field(default_factory=list)
     lifecycle: VesselLifecycle = VesselLifecycle.PERSISTENT
     lease: ResourceLease | None = None
+    memory_domains: tuple[MemoryDomain, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _legacy_shape(self, handler):
+        record = handler(self)
+        if not self.memory_domains:
+            record.pop("memory_domains", None)
+        return record
+
     @model_validator(mode="after")
     def resource_references_exist(self) -> Vessel:
         ids = {r.id for r in self.resources}
         if len(ids) != len(self.resources): raise ValueError("resource ids must be unique within a vessel")
+        if len({domain.id for domain in self.memory_domains}) != len(self.memory_domains):
+            raise ValueError("memory domain IDs must be unique within a vessel")
+        assigned: set[str] = set()
+        for domain in self.memory_domains:
+            if not ids.issuperset(domain.resources) or not assigned.isdisjoint(domain.resources):
+                raise ValueError("memory domains require disjoint sets of vessel resources")
+            assigned.update(domain.resources)
         for link in self.links:
             if link.source not in ids or link.target not in ids: raise ValueError("links must reference vessel resources")
         if self.lifecycle is not VesselLifecycle.PERSISTENT and self.lease is None:

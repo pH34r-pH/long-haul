@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import UTC, datetime
 from typing import Any
 
+from ..memory import discover_memory_domains
 from ..models import Capacity, Link, Resource, ResourceKind, Vessel
 from .accelerators import npu_resources, probe_status
+from .parsers import device_metadata
 
 
 def _records(value: object) -> list[dict[str, Any]]:
@@ -98,7 +101,8 @@ class GenericWindowsDiscovery:
                 id=f"{self.resource_prefix}-V{index}",
                 kind=ResourceKind.GPU,
                 model=str(adapter.get("Name") or "").strip() or None,
-                metadata={"provenance": "observed", "driver_version": adapter.get("DriverVersion")},
+                metadata={"provenance": "observed", "driver_version": adapter.get("DriverVersion"),
+                          "device_id": adapter["PNPDeviceID"], "probe_revision": "windows-video-v1"},
             )
             for index, adapter in enumerate(physical)
         ]
@@ -132,13 +136,16 @@ class GenericWindowsDiscovery:
     def _memory(self) -> Resource | None:
         dimms = _records(
             self._powershell_json(
+                "$free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory; "
                 "Get-CimInstance Win32_PhysicalMemory | "
-                "Select-Object DeviceLocator,BankLabel,Capacity,ConfiguredClockSpeed"
+                "Select-Object DeviceLocator,BankLabel,Capacity,ConfiguredClockSpeed,@{n='FreeKiB';e={$free}}"
             )
         )
         if not dimms:
             return None
         total_bytes = sum(int(item.get("Capacity") or 0) for item in dimms)
+        free = dimms[0].get("FreeKiB")
+        sample = {"free_bytes": free * 1024} if type(free) is int and 0 <= free * 1024 <= total_bytes else {}
         modules = [
             {
                 "device_locator": item.get("DeviceLocator"),
@@ -153,7 +160,7 @@ class GenericWindowsDiscovery:
             kind=ResourceKind.MEMORY,
             model="system RAM",
             capacities=[Capacity(kind="memory", amount=total_bytes, unit="bytes")],
-            metadata={"provenance": "observed", "modules": modules},
+            metadata={"provenance": "observed", "modules": modules, **sample},
         )
 
     def _storage(self, memory_id: str | None) -> tuple[list[Resource], list[Link]]:
@@ -197,7 +204,7 @@ class GenericWindowsDiscovery:
     def _gpus(self, cpu_id: str) -> tuple[list[Resource], list[Link]]:
         smi = self._run(
             "nvidia-smi",
-            "--query-gpu=index,name,memory.total,pci.bus_id,driver_version",
+            "--query-gpu=index,name,memory.total,pci.bus_id,driver_version,uuid,memory.free",
             "--format=csv,noheader,nounits",
         )
         resources: list[Resource] = []
@@ -225,6 +232,7 @@ class GenericWindowsDiscovery:
                         "nvidia_index": index,
                         "pci_bus_id": fields[3],
                         "driver_version": fields[4],
+                        **device_metadata(fields[5:]),
                     },
                 )
             )
@@ -244,6 +252,7 @@ class GenericWindowsDiscovery:
         return resources, links
 
     def discover(self) -> Vessel:
+        observed_at = datetime.now(UTC)
         cpu = self._cpu()
         memory = self._memory()
         storage, storage_links = self._storage(memory.id if memory else None)
@@ -268,4 +277,5 @@ class GenericWindowsDiscovery:
             class_name=self.class_name,
             resources=resources,
             links=[*storage_links, *gpu_links],
+            memory_domains=discover_memory_domains(resources, observed_at=observed_at),
         )

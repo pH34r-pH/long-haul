@@ -10,7 +10,15 @@ import json
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
 MODEL_ID = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 SECTION_NAME = r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
@@ -19,6 +27,27 @@ PLACEHOLDERS = ("{port}", "{context}", "{api_key}")
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+MetadataField = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")]
+
+
+class ReadinessCheck(_Strict):
+    """Host expectations for a backend's JSON metadata, checked after health succeeds."""
+
+    path: str = Field("/props", pattern=r"^/[A-Za-z0-9/_.-]*$")
+    context_field: MetadataField | None = None
+    expected: dict[MetadataField, StrictStr | StrictInt | StrictBool | tuple[StrictStr, ...]] = {}
+    sha256: dict[MetadataField, Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = {}
+
+    @model_validator(mode="after")
+    def _distinct_fields(self):
+        fields = [*self.expected, *self.sha256]
+        if self.context_field:
+            fields.append(self.context_field)
+        if not fields or len(set(fields)) != len(fields):
+            raise ValueError("readiness requires one or more distinct metadata fields")
+        return self
 
 
 class LlamaServerBackend(_Strict):
@@ -42,6 +71,7 @@ class LlamaServerBackend(_Strict):
         (), description="folders searched first for the server's libraries, such as a CUDA toolkit's bin folder "
                         "when cudart and cuBLAS are not next to llama-server")
     extra_args: tuple[str, ...] = ()
+    readiness: ReadinessCheck | None = None
 
     @property
     def cuda_devices_required(self) -> int:
@@ -65,6 +95,7 @@ class CommandBackend(_Strict):
     working_directory: Path | None = None
     health_path: str = Field("/health", pattern=r"^/[A-Za-z0-9/_.-]*$")
     api_key_environment: str | None = Field(None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    readiness: ReadinessCheck | None = None
 
 
 Backend = Annotated[LlamaServerBackend | CommandBackend, Field(discriminator="kind")]

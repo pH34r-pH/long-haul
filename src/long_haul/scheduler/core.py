@@ -7,11 +7,13 @@ import json
 import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal, TypedDict, Unpack
 
 from ..benchmarks import BenchmarkObservation
 from ..benchmarks.store import Workload, evidence_is_fresh
+from ..hardware import hardware_fingerprint, identifiable, needs_binding
+from ..memory import PlacementReport, check_placement
 from ..models import (
     ExecutionMode,
     ExecutionPlan,
@@ -66,6 +68,7 @@ class CandidateResult:
 
     decision_time: datetime | None = field(default=None, compare=False)
     profile_identity: str | None = field(default=None, repr=False)
+    hardware_fingerprint: str | None = None
 
     @property
     def preemption_preference(self) -> int:
@@ -106,10 +109,13 @@ class Scheduler:
     def __init__(
         self, vessels: Iterable[Vessel], links: Iterable[Link] = (), benchmarks: Iterable[BenchmarkObservation] = (),
         validations: Iterable[ProfileValidation] = (), current_runtimes: Iterable[RuntimeIdentity] = (),
-        *, policy: SelectionPolicy | None = None, **timing: Unpack[_DecisionTiming],
+        *, policy: SelectionPolicy | None = None, placements: Iterable[PlacementReport] | None = None,
+        headroom_max_age: timedelta | None = None, **timing: Unpack[_DecisionTiming],
     ):
         """Use now for a fixed replay instant or clock for live decisions."""
         self.policy = policy or SelectionPolicy()
+        self.placements = None if placements is None else tuple(placements)
+        self.headroom_max_age = headroom_max_age
         self.vessels = list(vessels); self.links = list(links); self.benchmarks = list(benchmarks)
         self._set_clock(**timing)
         self._index_inventory()
@@ -140,9 +146,31 @@ class Scheduler:
         return self._as_of if self._as_of is not None else self._checked_time(self._clock())
 
     def _index_inventory(self) -> None:
+        self._fingerprints: dict[tuple[str, ...], str] = {}
         self._owners = resource_owners(self.vessels)
         self.vessels_by_id = {v.id: v for v in self.vessels}
         self.resources = {r.id: r for v in self.vessels for r in v.resources}
+
+    def _hardware(self, profile: InferenceProfile) -> str | None:
+        ids = tuple(profile.participating_resources)
+        if not ids or set(ids) - self.resources.keys():
+            return None
+        if ids not in self._fingerprints:
+            self._fingerprints[ids] = hardware_fingerprint(self.vessels, ids, self.links)
+        return self._fingerprints[ids]
+
+    def _requires_binding(self, profile: InferenceProfile) -> bool:
+        return not self._historical_replay and any(
+            needs_binding(self.resources[r]) or self.vessels_by_id[self._owners[r]].memory_domains
+            for r in profile.participating_resources if r in self.resources
+        )
+
+    def _hardware_matches(self, profile: InferenceProfile, key: str | None) -> bool:
+        if key is None:
+            # Legacy anonymous fixtures and offline replay have no physical identity.
+            return not self._requires_binding(profile)
+        return self._hardware(profile) == key and (self._historical_replay or all(
+            identifiable(self.resources[r]) for r in profile.participating_resources))
 
     def _derived_vessels(self, profile: InferenceProfile) -> tuple[list[str], list[str]]:
         resources = profile.participating_resources
@@ -207,7 +235,9 @@ class Scheduler:
         runtime = self.current_runtimes.get(profile.runtime_id)
         if runtime is None or not (runtime.version or runtime.build_id):
             return None
-        matches = [v for v in self.validations if v.runtime == runtime and v.matches(profile, as_of=now)]
+        matches = [v for v in self.validations if v.runtime == runtime and v.matches(profile, as_of=now)
+                   and not (v.provenance == "simulated" and (v.hardware_fingerprint or self._requires_binding(profile)))
+                   and self._hardware_matches(profile, v.hardware_fingerprint)]
         # Contradictory or repeated validations need an explicit reconciliation
         # policy. Collection order cannot silently decide certification.
         unique = {json.dumps(v.model_dump(mode="json"), sort_keys=True, allow_nan=False): v for v in matches}
@@ -243,11 +273,11 @@ class Scheduler:
     # may describe observed throughput within an uncontrolled-cache cohort.
     _historical_replay = False
 
-    @classmethod
-    def _compatible_observation(cls, benchmark: BenchmarkObservation, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile, runtime: RuntimeIdentity) -> bool:
+    def _compatible_observation(self, benchmark: BenchmarkObservation, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile, runtime: RuntimeIdentity) -> bool:
         return (benchmark.profile.identity == profile.identity and benchmark.plan_mode is plan.mode
                 and benchmark.resources == plan.resources
-                and benchmark.matches_workload(mission.workload, historical_replay=cls._historical_replay)
+                and self._hardware_matches(profile, benchmark.hardware_fingerprint)
+                and benchmark.matches_workload(mission.workload, historical_replay=self._historical_replay)
                 and benchmark.runtime == runtime and benchmark.error is None
                 and benchmark.provenance == "measured" and benchmark.placement_evidence is None)
 
@@ -276,6 +306,8 @@ class Scheduler:
                 reason = "unmeasured-provenance"
             elif observation.placement_evidence == "unverified":
                 reason = "placement-unverified"
+            elif not self._hardware_matches(profile, observation.hardware_fingerprint):
+                reason = "hardware-identity-mismatch"
             elif not self._compatible_observation(observation, mission, plan, profile, runtime):
                 reason = "identity-or-workload-mismatch"
             elif not evidence_is_fresh(observation.timestamp, mission.evidence_not_before, now=now):
@@ -330,6 +362,7 @@ class Scheduler:
             evidence_assessment=assessment,
             decision_time=now,
             profile_identity=profile.identity,
+            hardware_fingerprint=self._hardware(profile),
         )
 
     def _placement_reasons(self, mission: MissionRequirements, plan: ExecutionPlan, profile: InferenceProfile,
@@ -345,6 +378,13 @@ class Scheduler:
         memory_issue = self._memory_issue(mission, plan, profile)
         if memory_issue is not None:
             reasons.append(memory_issue)
+        if self.placements is not None or self.headroom_max_age is not None:
+            matching = [report for report in self.placements or () if report.profile_id == profile.id]
+            if len(matching) != 1:
+                reasons.append("missing or ambiguous physical memory placement")
+            else:
+                reasons.extend(check_placement(matching[0], profile, self.current_runtimes.get(profile.runtime_id),
+                                               self.vessels, as_of=now, max_age=self.headroom_max_age))
         missing_edges = self._missing_synchronous_links(mission, plan, profile, actual_vessels)
         if missing_edges:
             edge_text = ", ".join(f"{u}<->{v}" for u, v in missing_edges)

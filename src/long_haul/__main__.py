@@ -60,11 +60,13 @@ def _parser() -> argparse.ArgumentParser:
     native.add_argument("--raw", required=True)
     native.add_argument("--output", required=True)
 
+    from .experiments.campaign_cli import add_commands as add_campaign_commands
     from .experiments.testbed import add_commands as add_testbed_commands
     from .local_cli import add_commands
     from .provider.cli import add_commands as add_provider_commands
 
     add_commands(sub)
+    add_campaign_commands(sub)
     add_testbed_commands(sub)
     add_provider_commands(sub)
     return parser
@@ -80,21 +82,26 @@ def _testbed(args) -> None:
     run(args)
 
 
-def _discover(args) -> None:
-    name = args.name or args.vessel_id
+def _inventory(args):
+    name = getattr(args, "name", None) or args.vessel_id
+    class_name = getattr(args, "class_name", "station")
     if os.name == "nt":
         from .discovery.windows import GenericWindowsDiscovery
 
-        vessel = GenericWindowsDiscovery(
+        return GenericWindowsDiscovery(
             args.vessel_id,
             name,
-            args.class_name,
+            class_name,
             resource_prefix=args.resource_prefix,
         ).discover()
     else:
         from .discovery.linux import GenericLinuxDiscovery
 
-        vessel = GenericLinuxDiscovery(args.vessel_id, name, args.class_name).discover()
+        return GenericLinuxDiscovery(args.vessel_id, name, class_name).discover()
+
+
+def _discover(args) -> None:
+    vessel = _inventory(args)
     rendered = vessel.model_dump_json(indent=2)
     if args.output:
         Path(args.output).write_text(rendered + "\n")
@@ -160,6 +167,17 @@ def _replay_trajectory(args) -> None:
 def main() -> None:
     parser = _parser()
     args = parser.parse_args()
+    if args.command in {"campaign", "calibrate", "estimate-transfers", "review-campaign"}:
+        from .experiments.campaign_cli import run as run_experiment
+
+        try:
+            result = run_experiment(args, _inventory)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+            parser.error(str(error))
+        print(json.dumps(result, indent=2, allow_nan=False))
+        if result.get("failures") or result.get("status") == "partial":
+            raise SystemExit(1)
+        return
     if args.command == "local":
         from .local_cli import run
 

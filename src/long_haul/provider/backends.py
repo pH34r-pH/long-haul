@@ -1,17 +1,20 @@
 """Model server processes behind the gateway: launch commands, readiness, and the shared GPU slot."""
 from __future__ import annotations
 
+import hashlib
 import http.client
 import os
 import socket
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..adapters.llama_cpp import _device_environment, _probe_environment
+from ..adapters.llama_server import _read_json
 from ..adapters.local_llama import SingleCudaOptions, _server_config
-from .config import LlamaServerBackend, ModelEntry
+from .config import LlamaServerBackend, ModelEntry, ReadinessCheck
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -178,12 +181,14 @@ class BackendProcess:
     started: float = field(default_factory=time.monotonic)
     started_wall: float = field(default_factory=time.time)
     ready_seconds: float | None = None
+    generation: int = 0
+    checked_fields: tuple[str, ...] = ()
 
     def alive(self) -> bool:
         return self.process.poll() is None
 
 
-def start(model_id: str, launch: Launch, port: int, api_key: str, log_path: Path, job=None) -> BackendProcess:
+def start(model_id: str, launch: Launch, port: int, api_key: str, log_path: Path) -> BackendProcess:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     if log_path.exists() and log_path.stat().st_size > 32 * 1024 * 1024:
         log_path.replace(log_path.with_suffix(log_path.suffix + ".1"))
@@ -193,39 +198,87 @@ def start(model_id: str, launch: Launch, port: int, api_key: str, log_path: Path
         process = subprocess.Popen(launch.argv, env=launch.environment, cwd=launch.working_directory,
                                    stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                    creationflags=_NO_WINDOW, start_new_session=os.name != "nt")
-    if job is not None:
-        kernel, handle = job
-        if not kernel.AssignProcessToJobObject(handle, int(process._handle)):
-            process.kill()
-            process.wait(timeout=10)
-            raise BackendFailed(f"could not place {model_id} in the provider's process job")
     return BackendProcess(model_id, process, port, api_key, log_path, launch.health_path)
 
 
-def _health(port: int, path: str, api_key: str) -> int | None:
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+def attach_job(backend: BackendProcess, job) -> None:
+    """The manager already owns this process and must retire it if assignment fails."""
+    if job is not None:
+        kernel, handle = job
+        if not kernel.AssignProcessToJobObject(handle, int(backend.process._handle)):
+            raise BackendFailed(f"could not place {backend.model_id} in the provider's process job")
+
+
+def _health(port: int, path: str, api_key: str, timeout: float) -> int | None:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request("GET", path, headers={"Authorization": f"Bearer {api_key}"})
-        response = connection.getresponse()
-        response.read()
-        return response.status
+        with connection.getresponse() as response:
+            return response.status
     except (OSError, http.client.HTTPException):
         return None
     finally:
         connection.close()
 
 
-def wait_ready(backend: BackendProcess, timeout: float) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+def _metadata(backend: BackendProcess, path: str, deadline: float) -> dict:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise BackendFailed("readiness check timed out")
+    connection = http.client.HTTPConnection("127.0.0.1", backend.port, timeout=remaining)
+    try:
+        connection.request("GET", path, headers={"Authorization": f"Bearer {backend.api_key}"})
+        sock = connection.sock
+        with connection.getresponse() as response:
+            return _read_json(response, sock, deadline, 1024 * 1024)
+    except (OSError, ValueError, RecursionError, http.client.HTTPException) as error:
+        raise BackendFailed("backend readiness metadata unavailable or invalid") from error
+    finally:
+        connection.close()
+
+
+def _verify_metadata(metadata: dict, check: ReadinessCheck, context: int) -> tuple[str, ...]:
+    """Compare only configured fields. Do not expose the response or expected values."""
+    expected = {**check.expected, **check.sha256}
+    if check.context_field:
+        expected[check.context_field] = context
+    for path, wanted in expected.items():
+        value = metadata
+        for key in path.split("."):
+            if isinstance(value, dict) and key in value:
+                value = value[key]
+            elif isinstance(value, list) and key.isdigit() and int(key) < len(value):
+                value = value[int(key)]
+            else:
+                raise BackendFailed(f"missing backend readiness field {path}")
+        if path in check.sha256 and isinstance(value, str):
+            value = hashlib.sha256(value.encode("utf-8")).hexdigest()
+        if isinstance(wanted, tuple):
+            wanted = list(wanted)
+        if type(value) is not type(wanted) or value != wanted:
+            raise BackendFailed(f"backend readiness mismatch for {path}")
+    return tuple(expected)
+
+
+def wait_ready(backend: BackendProcess, entry: ModelEntry, cancelled: threading.Event) -> None:
+    deadline = time.monotonic() + entry.startup_seconds
+    while (remaining := deadline - time.monotonic()) > 0:
+        if cancelled.is_set():
+            raise BackendFailed("model startup cancelled")
         if not backend.alive():
             raise BackendFailed(f"{backend.model_id} exited with code {backend.process.returncode}; "
                                 f"see {backend.log_path}")
-        if _health(backend.port, backend.health_path, backend.api_key) == 200:
+        if _health(backend.port, backend.health_path, backend.api_key, min(remaining, 2)) == 200:
+            check = entry.backend.readiness
+            if check and not cancelled.is_set():
+                metadata = _metadata(backend, check.path, min(deadline, time.monotonic() + 5))
+                backend.checked_fields = _verify_metadata(metadata, check, entry.context)
+            if time.monotonic() >= deadline:
+                break
             backend.ready_seconds = round(time.monotonic() - backend.started, 3)
             return
-        time.sleep(0.5)
-    raise BackendFailed(f"{backend.model_id} was not ready after {timeout:.0f} s; see {backend.log_path}")
+        cancelled.wait(max(0, min(0.5, deadline - time.monotonic())))
+    raise BackendFailed(f"{backend.model_id} was not ready after {entry.startup_seconds:.0f} s. See {backend.log_path}")
 
 
 def stop(backend: BackendProcess, timeout: float = 15) -> None:

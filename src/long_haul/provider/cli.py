@@ -30,7 +30,7 @@ def add_commands(parent) -> None:
                          help="retire the earlier single-model 'Long Haul Fleet model' task and T3 entry")
     common(actions.add_parser("on", help="start the provider and show it in T3"))
     common(actions.add_parser("off", help="stop the provider and its model and hide it in T3; it stays installed"))
-    common(actions.add_parser("unload", help="stop the running model now to free GPU memory; the provider stays on"))
+    common(actions.add_parser("unload", help="cancel startup, stop the model or retry cleanup while the provider stays on"))
     status = common(actions.add_parser("status", help="show whether the provider is on and what it is running"))
     status.add_argument("--json", action="store_true")
     uninstall = common(actions.add_parser("uninstall", help="turn off and remove everything install added"))
@@ -63,6 +63,8 @@ def _describe(report: dict) -> str:
     backend = gateway.get("backend") if isinstance(gateway, dict) else None
     if backend:
         lines.append(f"Loaded: {backend['model']} ({backend['state']}" + (f", pid {backend['pid']}" if backend.get("pid") else "") + ")")
+        if backend["state"] == "stop_unconfirmed":
+            lines.append("The gateway still holds the model slot. Retry with long-haul provider unload.")
     elif gateway:
         lines.append("Loaded: no model (one starts on the first request)")
     lines.append("Models:")

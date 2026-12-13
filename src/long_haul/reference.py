@@ -13,6 +13,7 @@ from .adapters.llama_cpp import LlamaCppAdapter
 from .benchmarks import BenchmarkObservation, BenchmarkStore, Workload
 from .decisions.runtime_dispatch import DecisionRuntimeDispatcher
 from .events import Event, EventStore, materialize
+from .hardware import hardware_fingerprint
 from .models import ExecutionMode, InferenceProfile, ModelArtifact, ResourceKind
 from .runtime import ExecutionRequest, ValidationDepth, ValidationState
 from .scheduler import MissionRequirements, Scheduler
@@ -89,7 +90,9 @@ class _ReferenceRun:
             participating_resources=[cpu.id],
             options={"model_path": self.options.model},
         )
-        self.validation = self.adapter.validate(self.profile)
+        self.validation = self.adapter.validate(self.profile).model_copy(update={
+            "hardware_fingerprint": hardware_fingerprint([self.vessel], self.profile.participating_resources)
+        })
         self.report.artifact["validation"] = self.validation.model_dump(mode="json")
         if not self.validation.matches(self.profile, as_of=datetime.now(UTC)):
             self.report.record(3, LayerState.FAIL_RUNTIME, "validation unavailable for this profile and time")
@@ -142,6 +145,7 @@ class _ReferenceRun:
     def benchmark(self) -> BenchmarkStore | None:
         result = self.direct_result
         observation = BenchmarkObservation(
+            hardware_fingerprint=self.validation.hardware_fingerprint,
             runtime=result.runtime,
             profile=self.profile,
             plan_mode=ExecutionMode.LOCAL,

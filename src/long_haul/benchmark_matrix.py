@@ -1,19 +1,23 @@
 """Manifest-driven bounded benchmark matrix for a single physical vessel."""
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from .adapters.llama_cpp import LlamaCppAdapter, _accelerated, _gpu_layers
-from .benchmarks import BenchmarkObservation, BenchmarkStore, Workload
-from .models import ExecutionMode, InferenceProfile, ModelArtifact
+from .adapters.llama_cpp import (
+    LlamaCppAdapter,
+    _accelerated,
+    _gpu_layers,
+    _tuning_arguments,
+)
+from .benchmarks import BenchmarkObservation, campaign
+from .benchmarks.campaign import CampaignTarget, MatrixWorkload
+from .hardware import HardwareFingerprint
+from .models import InferenceProfile, ModelArtifact
 from .runtime import (
-    ExecutionRequest,
+    ExecutionResult,
     ProfileValidation,
     ValidationDepth,
     ValidationState,
@@ -27,14 +31,7 @@ class MatrixProfile(BaseModel):
     resources: list[str] = Field(min_length=1)
     options: dict[str, object] = Field(default_factory=dict)
     explore_unknown: bool = False
-
-
-class MatrixWorkload(BaseModel):
-    name: str
-    prompt: str
-    max_tokens: int = Field(default=32, ge=1, le=4096)
-    temperature: float = Field(default=0, ge=0)
-    repetitions: int = Field(default=1, ge=1, le=100)
+    hardware_fingerprint: HardwareFingerprint | None = None
 
 
 class MatrixManifest(BaseModel):
@@ -61,96 +58,36 @@ def _profile(specification: MatrixProfile, artifact: ModelArtifact, model: str) 
     )
 
 
+def _requires_qualification(profile: InferenceProfile) -> bool:
+    return _accelerated(profile) or _gpu_layers(profile) > 0 or bool(_tuning_arguments(profile))
+
+
 def _observation(
     profile: InferenceProfile,
     workload: MatrixWorkload,
-    result,
+    result: ExecutionResult,
+    *,
+    hardware_fingerprint: HardwareFingerprint | None = None,
+    simulated: bool = False,
+    width: int = 1,
 ) -> BenchmarkObservation:
-    error = None
-    if not result.success:
-        label = result.error_class.value if result.error_class else "FAIL"
-        error = f"{label}: {result.error_detail or 'execution failed'}"
-    unverified_placement = _accelerated(profile) or _gpu_layers(profile) > 0
-    return BenchmarkObservation(
-        schema_version=3 if unverified_placement else 2,
-        placement_evidence="unverified" if unverified_placement else None,
-        runtime=result.runtime,
-        profile=profile,
-        plan_mode=ExecutionMode.LOCAL,
-        resources=profile.participating_resources,
-        workload=Workload.from_timing(workload.name, result.timings),
-        provenance="measured",
-        load_seconds=result.timings.load_seconds,
-        ttft_seconds=result.timings.ttft_seconds,
-        prefill_tps=result.timings.prefill_tps,
-        decode_tps=result.timings.decode_tps,
-        error=error,
+    return campaign._observation(
+        profile, workload, result, hardware_fingerprint=hardware_fingerprint, simulated=simulated, width=width,
+        unverified=_requires_qualification(profile),
     )
 
 
-def _measured_validation(profile: InferenceProfile, result) -> ProfileValidation:
-    unverified_placement = _accelerated(profile) or _gpu_layers(profile) > 0
+def _measured_validation(profile: InferenceProfile, result: ExecutionResult, *,
+                         hardware_fingerprint: HardwareFingerprint | None = None) -> ProfileValidation:
+    unverified_placement = _requires_qualification(profile)
     return ProfileValidation.for_profile(
-        profile, runtime=result.runtime,
+        profile, runtime=result.runtime, hardware_fingerprint=hardware_fingerprint,
         state=ValidationState.UNKNOWN if unverified_placement else ValidationState.SUPPORTED,
         depth=ValidationDepth.EXECUTION,
-        rationale=("process completed; accelerator placement requires independent measured evidence" if unverified_placement else
+        rationale=("process completed; placement or tuning requires independent measured evidence" if unverified_placement else
                    "profile completed measured benchmark execution"),
         provenance="measured",
     )
-
-
-def _run_profile(
-    adapter: LlamaCppAdapter,
-    store: BenchmarkStore,
-    manifest: MatrixManifest,
-    specification: MatrixProfile,
-    model: str,
-    timeout_seconds: float,
-) -> dict[str, object]:
-    profile = _profile(specification, manifest.artifact, model)
-    validation = adapter.validate(profile)
-    record: dict[str, object] = {
-        "profile": profile.model_dump(mode="json"),
-        "preflight": validation.model_dump(mode="json"),
-        "runs": [],
-    }
-    runnable = validation.state is ValidationState.SUPPORTED or (
-        validation.state is ValidationState.UNKNOWN and specification.explore_unknown
-    )
-    if not runnable or not validation.matches(profile, as_of=datetime.now(UTC)):
-        return record
-
-    measured: ProfileValidation | None = None
-    for workload in manifest.workloads:
-        for repetition in range(workload.repetitions):
-            request = ExecutionRequest(
-                request_id=str(uuid4()),
-                profile=profile,
-                prompt=workload.prompt,
-                max_tokens=workload.max_tokens,
-                temperature=workload.temperature,
-                timeout_seconds=timeout_seconds,
-                allow_unknown_runtime=specification.explore_unknown,
-            )
-            result = adapter.execute(request)
-            observation = store.append(_observation(profile, workload, result))
-            record["runs"].append(
-                {
-                    "workload": workload.name,
-                    "repetition": repetition + 1,
-                    "observation_id": observation.id,
-                    "result": result.model_dump(mode="json"),
-                }
-            )
-            if result.success:
-                measured = _measured_validation(profile, result)
-            elif validation.state is ValidationState.UNKNOWN:
-                break
-
-    if measured is not None:
-        record["measured_validation"] = measured.model_dump(mode="json")
-    return record
 
 
 def run(
@@ -159,23 +96,18 @@ def run(
     manifest_path: str,
     output_dir: str,
     timeout_seconds: float = 900,
+    *, budget_seconds: float = 3600,
 ) -> dict[str, object]:
     manifest = load_manifest(manifest_path)
     out = Path(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    store = BenchmarkStore(out / "benchmarks.jsonl")
     adapter = LlamaCppAdapter(binary)
-    profiles = [
-        _run_profile(adapter, store, manifest, spec, model, timeout_seconds)
-        for spec in manifest.profiles
-    ]
-    report: dict[str, object] = {
-        "schema": "long-haul-benchmark-matrix/v1",
-        "binary": str(Path(binary)),
-        "model": str(Path(model)),
-        "manifest": manifest.model_dump(mode="json"),
-        "profiles": profiles,
-        "benchmark_store": str(out / "benchmarks.jsonl"),
-    }
-    (out / "matrix-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    targets = [CampaignTarget(adapter, _profile(spec, manifest.artifact, model),
+                              spec.explore_unknown, spec.hardware_fingerprint) for spec in manifest.profiles]
+    inputs = {"binary": str(Path(binary)), "model": str(Path(model)), "manifest": manifest.model_dump(mode="json")}
+    report = campaign._run(
+        targets, manifest.workloads, out, timeout_seconds, simulated=False, max_requests=4096,
+        budget_seconds=budget_seconds, matrix=inputs, observe=_observation, validate_execution=_measured_validation,
+    )
+    report = {**report, **inputs, "schema": "long-haul-benchmark-matrix/v1"}
+    campaign._write(out / "matrix-report.json", report)
     return report

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ssl
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from ..decisions.runtime_dispatch import DecisionRuntimeDispatcher, plan_fingerprint
@@ -19,6 +19,7 @@ class PlanAdmission:
     mission: MissionRequirements
     profile: InferenceProfile
     refresh_inventory: Callable[[], tuple[Iterable[Vessel], Iterable[Link]]] | None = None
+    selected_hardware: str | None = None
 
 
 def _current_scheduler(admission: PlanAdmission, adapter: RuntimeAdapter) -> Scheduler:
@@ -26,6 +27,7 @@ def _current_scheduler(admission: PlanAdmission, adapter: RuntimeAdapter) -> Sch
     vessels, links = (admission.refresh_inventory() if admission.refresh_inventory is not None
                       else (previous.vessels, previous.links))
     return Scheduler(vessels, links=links, benchmarks=previous.benchmarks,
+                     placements=previous.placements, headroom_max_age=previous.headroom_max_age,
                      validations=previous.validations, current_runtimes=[adapter.identity()],
                      now=datetime.now(UTC), policy=previous.policy)
 
@@ -37,8 +39,17 @@ def _check_admission(admission: PlanAdmission, adapter: RuntimeAdapter, plan: Ex
             or request.profile.runtime_id != adapter.runtime_id
             or canonical_json(request.profile.model_dump(mode="json")) != canonical_json(profile.model_dump(mode="json"))):
         raise ValueError("selected plan does not match runtime request")
-    if not _current_scheduler(admission, adapter).evaluate(admission.mission, plan, profile).eligible:
-        raise ValueError("selected plan no longer passes scheduler admission")
+    current = _current_scheduler(admission, adapter)
+    if current.placements is not None and current.headroom_max_age is None:
+        raise ValueError("dispatch of a physical placement requires a live headroom age limit")
+    if (current.placements is not None and request.context_tokens is not None
+            and request.context_tokens != profile.options.get("context_size")):
+        raise ValueError("request context differs from physical placement")
+    checked = current.evaluate(admission.mission, plan, profile)
+    if not checked.eligible:
+        raise ValueError("selected plan no longer passes scheduler admission: " + "; ".join(checked.reasons))
+    if admission.selected_hardware is not None and checked.hardware_fingerprint != admission.selected_hardware:
+        raise ValueError("selected plan no longer passes scheduler admission: hardware changed")
 
 
 def dispatch_selected(candidate: CandidateResult, adapter: RuntimeAdapter, request: ExecutionRequest, *,
@@ -52,6 +63,7 @@ def dispatch_selected(candidate: CandidateResult, adapter: RuntimeAdapter, reque
     snapshot = ExecutionRequest.model_validate(request.model_dump(mode="json"))
     if candidate.profile_identity is not None and candidate.profile_identity != snapshot.profile.identity:
         raise ValueError("selected profile does not match runtime request")
+    admission = replace(admission, selected_hardware=candidate.hardware_fingerprint)
     _check_admission(admission, adapter, plan, snapshot)
     if not plan.crew:
         if governed is not None or connection is not None:
