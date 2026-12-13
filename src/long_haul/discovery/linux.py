@@ -4,8 +4,10 @@ from __future__ import annotations
 import platform
 import subprocess
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
+from ..memory import discover_memory_domains
 from ..models import Resource, ResourceKind, Vessel
 from .accelerators import linux_npus, npu_resources, probe_status
 from .parsers import parse_lsblk, parse_lscpu, parse_meminfo, parse_nvidia_smi_csv
@@ -33,7 +35,8 @@ class GenericLinuxDiscovery:
         metadata = {**observed, **({"board": board} if board else {}), "npu_probe": npu_probe}
         return Resource(id=f"{self.vessel_id}-CPU", kind=ResourceKind.CPU, model=str(model), architecture=platform.machine() or None, metadata=metadata)
     def _gpus(self) -> list[Resource]:
-        smi = self._run("nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits")
+        smi = self._run("nvidia-smi", "--query-gpu=name,memory.total,driver_version,uuid,memory.free,pci.bus_id",
+                        "--format=csv,noheader,nounits")
         gpus = parse_nvidia_smi_csv(smi, f"{self.vessel_id}-GPU") if smi else []
         # A Jetson's GPU has no memory of its own; its clock ceiling is listed under devfreq.
         clocks = [self._read(str(p.relative_to(self.root))) for p in sorted(self.root.glob("sys/class/devfreq/*.gpu/max_freq"))]
@@ -45,6 +48,7 @@ class GenericLinuxDiscovery:
     def capabilities(self) -> list[Capability]:
         return [Capability("proc_meminfo", True), Capability("nvidia_smi", self._run("nvidia-smi", "--help") is not None), Capability("tailscale", self._run("tailscale", "version") is not None)]
     def discover(self) -> Vessel:
+        observed_at = datetime.now(UTC)
         npus = linux_npus(self.root)
         resources=[self._cpu(probe_status(npus))]
         meminfo=self._run("cat","/proc/meminfo")
@@ -53,4 +57,5 @@ class GenericLinuxDiscovery:
         resources.extend(npu_resources(npus or [], f"{self.vessel_id}-NPU-"))
         disks=self._run("lsblk","-J","-b","-d","-o","NAME,MODEL,SIZE,TYPE,TRAN")
         resources.extend(parse_lsblk(disks or "", f"{self.vessel_id}-STO-"))
-        return Vessel(id=self.vessel_id,name=self.name,class_name=self.class_name,resources=resources)
+        return Vessel(id=self.vessel_id,name=self.name,class_name=self.class_name,resources=resources,
+                      memory_domains=discover_memory_domains(resources, observed_at=observed_at))

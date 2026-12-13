@@ -57,6 +57,7 @@ def select_with_exploration(scheduler: Scheduler, mission: MissionRequirements,
     candidates = [{"plan": c.plan.model_dump(mode="json"),
                    "profile": profiles_by_id[c.plan.inference_profile_id].model_dump(mode="json"),
                    "eligible": c.eligible, "reasons": c.reasons,
+                   "hardware_fingerprint": c.hardware_fingerprint,
                    "evidence_assessment": c.evidence_assessment,
                    "evidence": c.evidence.model_dump(mode="json") if c.evidence else None}
                   for c in ranked]

@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, ValidationInfo, model_serializer, model_validator
 
+from ..hardware import HardwareFingerprint
 from ..models import ExecutionMode, InferenceProfile
 from ..runtime import RuntimeIdentity, Timing
 
@@ -18,6 +19,16 @@ class Workload(BaseModel):
     prompt_tokens: int | None = Field(default=None, strict=True, ge=0)
     output_tokens: int | None = Field(default=None, strict=True, ge=0)
     cold: bool | None = Field(default=None, strict=True)
+    shape: str | None = Field(default=None, min_length=1)
+    request_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_serializer(mode="wrap")
+    def _preserve_history(self, handler):
+        data = handler(self)
+        for key in ("shape", "request_digest"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
     @classmethod
     def from_timing(cls, name: str, timing: Timing) -> Workload:
@@ -39,6 +50,7 @@ class BenchmarkObservation(BaseModel):
     schema_version: Literal[1, 2, 3] = 2
     placement_evidence: Literal["unverified"] | None = None
     runtime: RuntimeIdentity | None = None  # unbound historical records remain readable
+    hardware_fingerprint: HardwareFingerprint | None = None
     combined_tps: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
@@ -71,12 +83,19 @@ class BenchmarkObservation(BaseModel):
     @model_serializer(mode="wrap")
     def serialize_observation(self, handler):
         record = handler(self)
+        if self.hardware_fingerprint is None:
+            record.pop("hardware_fingerprint", None)
         # Preserve the serialized evidence digest for fully specified v1 history.
         if self.schema_version == 1 and self.combined_tps is None:
             record.pop("combined_tps", None)
         if self.schema_version < 3:
             record.pop("placement_evidence", None)
         return record
+
+class _EvidenceBinding(TypedDict, total=False):
+    now: datetime | None
+    hardware_fingerprint: str | None
+
 
 class BenchmarkStore:
     """Append-only JSONL history.  Records are UTF-8 with LF terminators whatever the platform or locale.
@@ -113,10 +132,12 @@ class BenchmarkStore:
                 and (mode is None or x.plan_mode == mode)
                 and (resources is None or resources <= set(x.resources))]
 
-    def query_compatible(self, profile: InferenceProfile, runtime: RuntimeIdentity, workload: Workload, not_before: datetime, mode: ExecutionMode | None = None, *, now: datetime | None = None) -> list[BenchmarkObservation]:
+    def query_compatible(self, profile: InferenceProfile, runtime: RuntimeIdentity, workload: Workload, not_before: datetime, mode: ExecutionMode | None = None, **binding: Unpack[_EvidenceBinding]) -> list[BenchmarkObservation]:
         """Retrieve bound successful measurements; repetition policy is a consumer gate."""
-        decision_time = now or datetime.now(UTC)
+        decision_time = binding.get("now") or datetime.now(UTC)
+        hardware_fingerprint = binding.get("hardware_fingerprint")
         return [x for x in self.query(mode=mode) if
+                x.hardware_fingerprint == hardware_fingerprint and
                 x.profile.identity == profile.identity and x.runtime == runtime and x.matches_workload(workload)
                 and x.resources == profile.participating_resources
                 and x.provenance == "measured" and x.error is None and x.placement_evidence is None

@@ -4,10 +4,11 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Literal, Protocol, TypedDict, Unpack
+from typing import Annotated, Literal, Protocol, TypedDict, Unpack
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
+from .hardware import HardwareFingerprint
 from .models import InferenceProfile, canonical_json
 
 
@@ -55,6 +56,7 @@ class RuntimeIdentity(BaseModel):
 
 
 class _MeasurementDetails(TypedDict, total=False):
+    hardware_fingerprint: HardwareFingerprint | None
     depth: ValidationDepth
     provenance: Literal["measured", "probe", "simulated"]
 
@@ -65,6 +67,7 @@ class ProfileValidation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     runtime: RuntimeIdentity
     profile_id: str
+    hardware_fingerprint: HardwareFingerprint | None = None
     profile_fingerprint: str | None = Field(default=None, pattern=r"^profile-v2:[0-9a-f]{64}$", strict=True)
     artifact_key: str
     resources: list[str]
@@ -99,6 +102,8 @@ class ProfileValidation(BaseModel):
     @model_serializer(mode="wrap")
     def _retain_legacy_shape(self, handler):
         record = handler(self)
+        if self.hardware_fingerprint is None:
+            record.pop("hardware_fingerprint", None)
         if self.profile_fingerprint is None and "profile_fingerprint" not in self.model_fields_set:
             record.pop("profile_fingerprint", None)
         return record
@@ -125,6 +130,10 @@ class ProfileValidation(BaseModel):
 
     @property
     def fingerprint(self) -> str:
+        if self.hardware_fingerprint is not None:
+            encoded = canonical_json([self.runtime.model_dump(), self.profile_fingerprint, self.hardware_fingerprint,
+                                      self.profile_id, self.artifact_key, self.resources, self.strategy, self.options])
+            return "validation-v3:" + hashlib.sha256(encoded.encode()).hexdigest()
         if self.profile_fingerprint is not None:
             encoded = canonical_json([self.runtime.model_dump(), self.profile_fingerprint])
             return "validation-v2:" + hashlib.sha256(encoded.encode()).hexdigest()
@@ -174,6 +183,14 @@ class ExecutionResult(BaseModel):
     error_class: FailureClass | None = None
     error_detail: str | None = None
     raw_exit_code: int | None = None
+    diagnostics: dict[str, Annotated[float, Field(ge=0, allow_inf_nan=False)]] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _preserve_history(self, handler):
+        data = handler(self)
+        if not self.diagnostics:
+            data.pop("diagnostics", None)
+        return data
 
 
 class RuntimeAdapter(Protocol):

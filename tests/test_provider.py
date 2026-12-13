@@ -1,6 +1,7 @@
 """Long Haul local provider: configuration, Pi agent, T3 entry, lifecycle switch and gateway."""
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import re
@@ -21,6 +22,7 @@ from long_haul.provider.config import (
     AdmissionHook,
     HarnessProfile,
     ProviderConfig,
+    ReadinessCheck,
     load,
     missing_files,
 )
@@ -704,8 +706,26 @@ def test_gateway_shares_the_workstation_slot_with_native_runs(gateway, tmp_path)
     assert not native.try_acquire()  # the provider now holds it
 
 
+@pytest.fixture
+def backend_processes(monkeypatch):
+    """Use real manager ownership and locking, replacing only process and HTTP operations."""
+    processes = []
+
+    def start(model_id, launch, port, api_key, log_path):
+        process = SimpleNamespace(pid=100 + len(processes), returncode=None)
+        process.poll = lambda: process.returncode
+        processes.append(process)
+        return backends.BackendProcess(model_id, process, port, api_key, log_path, launch.health_path)
+
+    monkeypatch.setattr(backends, "start", start)
+    monkeypatch.setattr(backends, "attach_job", lambda *_: None)
+    monkeypatch.setattr(backends, "_health", lambda *_: 200)
+    monkeypatch.setattr(backends, "stop", lambda backend: setattr(backend.process, "returncode", 0))
+    return processes
+
+
 @pytest.mark.parametrize("stop_fails", [False, True])
-def test_operator_unload_serializes_replacement_with_slot_release(tmp_path, monkeypatch, stop_fails):
+def test_operator_unload_serializes_replacement_with_slot_release(tmp_path, monkeypatch, stop_fails, backend_processes):
     layout = Layout(tmp_path)
     slot = SlotLock(tmp_path / "slot.lock")
     manager = Manager(_gateway_config(8812), layout, telemetry=Telemetry(layout.logs / "requests.jsonl"),
@@ -718,9 +738,9 @@ def test_operator_unload_serializes_replacement_with_slot_release(tmp_path, monk
             assert resume.wait(5)
             if stop_fails:
                 raise OSError("stop unconfirmed")
+        backend.process.returncode = 0
 
     monkeypatch.setattr(backends, "stop", stop)
-    monkeypatch.setattr(manager, "_launch", lambda entry: SimpleNamespace(model_id=entry.id, started=time.monotonic()))
     contender = SlotLock(slot.path)
     try:
         manager.acquire("alpha")
@@ -740,6 +760,10 @@ def test_operator_unload_serializes_replacement_with_slot_release(tmp_path, monk
                 with pytest.raises(ProviderUnavailable, match="slot"):
                     manager.acquire("beta")
                 assert not contender.try_acquire()
+                assert manager.status()["backend"]["state"] == "stop_unconfirmed"
+                stop_fails = False
+                assert manager.unload("retry")
+                assert contender.try_acquire()
                 return
             assert unloading.result(timeout=3)
         assert manager.acquire("beta").model_id == "beta"
@@ -749,6 +773,134 @@ def test_operator_unload_serializes_replacement_with_slot_release(tmp_path, monk
         manager.close()
         slot.release()
         contender.release()
+
+
+@pytest.mark.parametrize("failure", ["job", "health", "metadata"])
+def test_startup_failure_retains_process_and_slot_until_exit(gateway, backend_processes, monkeypatch, tmp_path, failure):
+    server, _ = gateway()
+    manager = server.manager
+    contender = SlotLock(tmp_path / "slot.lock")
+
+    def fail(*_):
+        raise backends.BackendFailed("startup failed")
+
+    if failure == "job":
+        monkeypatch.setattr(backends, "attach_job", fail)
+    elif failure == "health":
+        monkeypatch.setattr(backends, "wait_ready", fail)
+    else:
+        _configure_readiness(manager, {"context_field": "n_ctx"})
+        monkeypatch.setattr(backends, "_metadata", lambda *_: {"n_ctx": 128})
+    stop = backends.stop
+    monkeypatch.setattr(backends, "stop", lambda _: None)  # returned without confirming exit
+    with pytest.raises(ProviderUnavailable, match="stop unconfirmed"):
+        manager.acquire("alpha")
+    assert manager.status()["backend"] == {
+        "model": "alpha", "state": "stop_unconfirmed", "generation": 1, "pid": 100}
+    assert manager.status()["slot_held"] and not contender.try_acquire()
+    with pytest.raises(ProviderUnavailable, match="slot"):
+        manager.acquire("beta")
+    assert len(backend_processes) == 1
+    assert _call(server.config.port, "POST", "/admin/unload")[0] == 503
+    assert not contender.try_acquire()
+    monkeypatch.setattr(backends, "stop", stop)
+    assert manager.unload("retry")
+    assert backend_processes[0].returncode == 0 and manager.status()["backend"] is None
+    assert contender.try_acquire()
+    contender.release()
+
+
+def test_unload_during_start_rejects_late_readiness_and_releases_before_reloading(
+        gateway, backend_processes, monkeypatch, tmp_path):
+    server, layout = gateway()
+    manager = server.manager
+    entered, cancelled, resume = threading.Event(), threading.Event(), threading.Event()
+
+    def wait_ready(backend, entry, cancellation):
+        if backend.generation == 1:
+            entered.set()
+            assert cancellation.wait(5)
+            cancelled.set()
+            assert resume.wait(5)  # simulate a successful response arriving after unload
+
+    monkeypatch.setattr(backends, "wait_ready", wait_ready)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        loading = pool.submit(manager.acquire, "alpha")
+        assert entered.wait(3)
+        assert manager.status()["backend"]["state"] == "starting"
+        unloading = pool.submit(manager.unload, "operator")
+        try:
+            assert cancelled.wait(3)
+            assert manager.status()["backend"]["state"] == "cancelling"
+            assert not unloading.done() and not SlotLock(tmp_path / "slot.lock").try_acquire()
+            later = pool.submit(manager.acquire, "alpha")
+            assert len(backend_processes) == 1
+        finally:
+            resume.set()
+        with pytest.raises(ProviderUnavailable, match="startup cancelled"):
+            loading.result(timeout=3)
+        assert unloading.result(timeout=3)
+        assert later.result(timeout=3).generation == 2
+    assert backend_processes[0].returncode == 0
+    assert [r["generation"] for r in _records(layout) if r["event"] == "backend_ready"] == [2]
+    manager.release()
+    assert manager.unload("test complete")
+
+
+def test_unload_can_cancel_before_the_process_exists(gateway, backend_processes, monkeypatch):
+    server, _ = gateway()
+    manager = server.manager
+    entered = threading.Event()
+
+    def admission(**_):
+        entered.set()
+        assert manager._starting.cancelled.wait(3)
+        return Decision(True, "late permission")
+
+    monkeypatch.setattr(manager.admission, "get", admission)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        loading = pool.submit(manager.acquire, "alpha")
+        assert entered.wait(3)
+        assert manager.unload("cancel during admission")
+        with pytest.raises(ProviderUnavailable, match="startup cancelled"):
+            loading.result(timeout=3)
+    assert not backend_processes and not manager.status()["slot_held"]
+
+
+def _configure_readiness(manager, readiness):
+    raw = manager.config.model_dump()
+    raw["models"][0]["backend"]["readiness"] = readiness
+    manager.config = ProviderConfig.model_validate(raw)
+
+
+@pytest.mark.parametrize("expected", ["alpha", "wrong-id"])
+def test_healthy_server_must_match_pinned_metadata(gateway, expected):
+    server, layout = gateway()
+    manager = server.manager
+    _configure_readiness(manager, {"path": "/v1/models", "expected": {"data.0.id": expected}})
+    status, body = _chat(server.config.port, "alpha")
+    if expected == "alpha":
+        assert status == 200
+        assert manager.status()["backend"]["checked_fields"] == ["data.0.id"]
+    else:
+        assert status == 502 and b"readiness mismatch" in body
+        assert manager.status()["backend"] is None and not manager.status()["slot_held"]
+        assert not any(r["event"] == "backend_ready" for r in _records(layout))
+
+
+def test_readiness_checks_types_and_template_digest_without_echoing_metadata():
+    check = ReadinessCheck(context_field="settings.ctx", expected={"devices": ["gpu-0", "gpu-1"], "count": 1},
+                           sha256={"template": hashlib.sha256(b"template").hexdigest()})
+    metadata = {"settings": {"ctx": 4096}, "devices": ["gpu-0", "gpu-1"], "count": 1, "template": "template"}
+    assert set(backends._verify_metadata(metadata, check, 4096)) == {"settings.ctx", "devices", "count", "template"}
+    for patch in ({"settings": {}}, {"settings": {"ctx": 4096.0}}, {"devices": ["gpu-1", "gpu-0"]},
+                  {"count": True}, {"template": "private prompt"}):
+        with pytest.raises(backends.BackendFailed) as caught:
+            backends._verify_metadata({**metadata, **patch}, check, 4096)
+        assert "private prompt" not in str(caught.value)
+    for args in ({}, {"context_field": "ctx", "expected": {"ctx": 4096}}, {"sha256": {"template": "bad"}}):
+        with pytest.raises(ValueError):
+            ReadinessCheck(**args)
 
 
 def test_gateway_unloads_an_idle_model_and_frees_the_slot(gateway, tmp_path):

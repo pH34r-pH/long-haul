@@ -16,9 +16,11 @@ import logging
 import os
 import secrets
 import socket
+import subprocess
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
@@ -63,6 +65,18 @@ class Telemetry:
                 stream.write(line)
 
 
+@dataclass
+class _Startup:
+    model_id: str
+    generation: int
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    backend: backends.BackendProcess | None = None
+
+    def check(self) -> None:
+        if self.cancelled.is_set():
+            raise ProviderUnavailable(503, f"{self.model_id} startup cancelled", "startup_cancelled")
+
+
 class Manager:
     """Owns the single running model server."""
 
@@ -79,11 +93,13 @@ class Manager:
         self._slot = slot or backends.SlotLock()
         self._cond = threading.Condition()
         self._active: backends.BackendProcess | None = None
-        self._starting: str | None = None
+        self._generation = 0
+        self._starting: _Startup | None = None
         self._waiting: deque[object] = deque()
         self._checking = False
         self._draining: tuple[str, float] | None = None
-        self._stopping = False
+        self._stopping: backends.BackendProcess | None = None
+        self._unconfirmed: backends.BackendProcess | None = None
         self._in_flight = 0
         self._last_used = time.monotonic()
         self._closed = False
@@ -111,18 +127,20 @@ class Manager:
         if entry is None:
             raise ProviderUnavailable(404, f"unknown model {model_id!r}", "model_not_found")
         model_id = entry.id
-        ready, previous = self._claim(model_id, timings)
+        ready, previous, startup = self._claim(model_id, timings)
         if ready is not None:
             return ready
         try:
-            backend = self._start_claimed(entry, previous)
+            return self._start_claimed(entry, previous, startup)
         except ProviderUnavailable:
-            self._abandon_claim()
             raise
         except BaseException as error:
-            self._abandon_claim()
             raise ProviderUnavailable(502, f"{model_id} could not start: {error}", "backend_failed") from error
-        return self._complete_claim(backend)
+        finally:
+            with self._cond:
+                if self._starting is startup:
+                    self._starting = None
+                    self._cond.notify_all()
 
     def _claim(self, model_id: str, timings: dict | None):
         """FIFO start admission keeps a waiting switch ahead of later warm arrivals."""
@@ -134,6 +152,9 @@ class Manager:
                 while True:
                     if self._closed:
                         raise ProviderUnavailable(503, "the Long Haul provider is shutting down", "shutting_down")
+                    if self._unconfirmed is not None:
+                        raise ProviderUnavailable(503, "previous server still owns the model slot. Retry unload.",
+                                                  "slot_busy")
                     if self._draining is not None:
                         raise self._deferred(self._draining[0])
                     if self._waiting[0] is ticket and not (self._starting or self._checking or self._stopping):
@@ -143,8 +164,9 @@ class Manager:
                             break
                         if not self._in_flight:
                             self._active = None
-                            self._starting = model_id
-                            return None, active
+                            self._generation += 1
+                            self._starting = _Startup(model_id, self._generation)
+                            return None, active, self._starting
                     self._wait_turn(started + self.wait_seconds)
             finally:
                 self._waiting.remove(ticket)
@@ -152,7 +174,7 @@ class Manager:
                     timings["queue_s"] = round(time.monotonic() - started, 3)
                 self._cond.notify_all()
         self._check_loaded(active, claim=True)
-        return active, None
+        return active, None, None
 
     @staticmethod
     def _deferred(reason: str) -> ProviderUnavailable:
@@ -184,14 +206,18 @@ class Manager:
     def _wait_turn(self, deadline: float) -> None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            busy = self._starting or (self._active.model_id if self._active else "another request")
+            owner = self._starting or self._active or self._stopping
+            busy = owner.model_id if owner else "another request"
             raise ProviderUnavailable(503, f"{busy} is busy; retry when it finishes", "busy")
         self._cond.wait(timeout=min(remaining, 1.0))
 
-    def _start_claimed(self, entry: ModelEntry, previous: backends.BackendProcess | None) -> backends.BackendProcess:
+    def _start_claimed(self, entry: ModelEntry, previous: backends.BackendProcess | None,
+                       startup: _Startup) -> backends.BackendProcess:
         if previous is not None:
             self._stop(previous, "switch")
+        startup.check()
         decision = self.admission.get(max_age=15)
+        startup.check()
         if not decision.admitted:
             raise self._deferred(decision.reason)
         # SlotLock.try_acquire is reentrant. An unconfirmed stop can leave our
@@ -202,38 +228,45 @@ class Manager:
             raise ProviderUnavailable(503, "another Long Haul local model session owns this workstation's model slot",
                                       "slot_busy")
         try:
-            backend = self._launch(entry)
-        except BaseException:
-            self._slot.release()
-            raise
-        try:
+            backend = self._launch(entry, startup)
+            startup.check()
             # Loading can outlast a positive answer, especially on a cold host.
             if self.config.admission is not None:
                 decision = self.admission.get()
                 if not decision.admitted:
                     raise self._deferred(decision.reason)
-        except BaseException:
-            self._stop(backend, "admission expired during startup")
+            return self._complete_claim(startup, backend)
+        except BaseException as error:
+            # No other start can run until this claim finishes. Once we have a
+            # process only a confirmed stop can release the workstation slot.
+            if startup.backend is None:
+                self._slot.release()
+            else:
+                reason = "startup cancelled" if startup.cancelled.is_set() else "startup failed"
+                self._stop(startup.backend, reason)
+                self._event("backend_failed", model=entry.id, generation=startup.generation,
+                            code=startup.backend.process.returncode, reason=reason)
+            if startup.cancelled.is_set():
+                raise ProviderUnavailable(503, f"{entry.id} startup cancelled", "startup_cancelled") from error
             raise
-        return backend
 
-    def _abandon_claim(self) -> None:
+    def _complete_claim(self, startup: _Startup, backend: backends.BackendProcess) -> backends.BackendProcess:
         with self._cond:
+            startup.check()
+            if self._closed:
+                raise ProviderUnavailable(503, "the Long Haul provider is shutting down", "shutting_down")
+            if self._starting is not startup or not backend.alive():
+                raise ProviderUnavailable(503, "model server no longer active", "backend_unavailable")
+            self._event("backend_ready", model=backend.model_id, generation=startup.generation,
+                        pid=backend.process.pid, ready_seconds=backend.ready_seconds,
+                        checked_fields=backend.checked_fields)
             self._starting = None
+            self._active = backend
+            self._unanswered_since = None
+            self._in_flight += 1
+            self._last_used = time.monotonic()
             self._cond.notify_all()
-
-    def _complete_claim(self, backend: backends.BackendProcess) -> backends.BackendProcess:
-        with self._cond:
-            self._starting = None
-            self._cond.notify_all()
-            if not self._closed:
-                self._active = backend
-                self._unanswered_since = None
-                self._in_flight += 1
-                self._last_used = time.monotonic()
-                return backend
-        self._stop(backend, "gateway shutdown during startup")
-        raise ProviderUnavailable(503, "the Long Haul provider is shutting down", "shutting_down")
+            return backend
 
     def release(self) -> None:
         with self._cond:
@@ -242,7 +275,7 @@ class Manager:
             self._cond.notify_all()
         self._drain_if_unused()
 
-    def _launch(self, entry: ModelEntry) -> backends.BackendProcess:
+    def _launch(self, entry: ModelEntry, startup: _Startup) -> backends.BackendProcess:
         port = backends.free_port()
         api_key = secrets.token_urlsafe(32)
         key_file = self.layout.state / "backend.key"
@@ -250,21 +283,34 @@ class Manager:
         key_file.write_text(api_key + "\n", encoding="ascii")
         launch = backends.launch_spec(entry, port, key_file, api_key)
         devices = backends.require_cuda(entry, launch)  # never let a CUDA profile run on the CPU
-        backend = backends.start(entry.id, launch, port, api_key, self.layout.logs / f"backend-{entry.id}.log", self._job)
-        self._event("backend_starting", model=entry.id, pid=backend.process.pid, port=port, cuda_devices=devices)
-        try:
-            backends.wait_ready(backend, entry.startup_seconds)
-        except BaseException:
-            backends.stop(backend)
-            self._event("backend_failed", model=entry.id, code=backend.process.returncode)
-            raise
-        self._event("backend_ready", model=entry.id, pid=backend.process.pid, ready_seconds=backend.ready_seconds)
+        with self._cond:
+            startup.check()
+            backend = backends.start(entry.id, launch, port, api_key, self.layout.logs / f"backend-{entry.id}.log")
+            startup.backend = backend
+            backend.generation = startup.generation
+            backends.attach_job(backend, self._job)
+        self._event("backend_starting", model=entry.id, generation=backend.generation, pid=backend.process.pid,
+                    port=port, cuda_devices=devices)
+        backends.wait_ready(backend, entry, startup.cancelled)
         return backend
 
     def _stop(self, backend: backends.BackendProcess, reason: str, *, drain_s: float = 0) -> None:
-        backends.stop(backend)
+        try:
+            backends.stop(backend)
+            if backend.alive():
+                raise backends.BackendFailed("model server stop unconfirmed")
+        except BaseException:
+            with self._cond:
+                self._unconfirmed = backend
+            self._event("backend_stop_unconfirmed", model=backend.model_id, generation=backend.generation,
+                        pid=backend.process.pid, reason=reason)
+            raise
+        with self._cond:
+            if self._unconfirmed is backend:
+                self._unconfirmed = None
         self._slot.release()
-        self._event("backend_stopped", model=backend.model_id, reason=reason, drain_s=round(drain_s, 3),
+        self._event("backend_stopped", model=backend.model_id, generation=backend.generation,
+                    reason=reason, drain_s=round(drain_s, 3),
                     uptime_seconds=round(time.monotonic() - backend.started, 1))
 
     # -- housekeeping -------------------------------------------------------------------------
@@ -274,7 +320,7 @@ class Manager:
                 return
             reason, since = self._draining
             self._draining = None
-            self._stopping = True
+            self._stopping = self._active
             active, self._active = self._active, None
         self._finish_stop(active, reason, drain_s=time.monotonic() - since)
 
@@ -284,7 +330,7 @@ class Manager:
             self._stop(active, reason, drain_s=drain_s)
         finally:
             with self._cond:
-                self._stopping = False
+                self._stopping = None
                 self._cond.notify_all()
 
     def maintain(self) -> None:
@@ -327,13 +373,28 @@ class Manager:
         return None
 
     def unload(self, reason: str) -> bool:
-        """Stop the running model now, even mid-request (operator request or shutdown)."""
+        """Cancel a pending start, stop a running model, or retry unconfirmed cleanup."""
         with self._cond:
-            active, self._active = self._active, None
+            startup = self._starting
+            if startup is not None:
+                if startup.cancelled.is_set():
+                    return False
+                startup.cancelled.set()
+                # The startup owner performs cleanup, even if it has yet to
+                # publish a process. A late health response cannot undo this.
+                if not self._cond.wait_for(lambda: self._starting is not startup, timeout=28):
+                    raise backends.BackendFailed("startup cancellation pending. Check provider status.")
+                if self._unconfirmed is not None:
+                    raise backends.BackendFailed("model server stop unconfirmed. Retry unload.")
+                return True
+            if self._stopping is not None:
+                return False
+            active = self._unconfirmed or self._active
             if active is None:
                 return False
+            self._active = None
             self._draining = None
-            self._stopping = True
+            self._stopping = active
         self._finish_stop(active, reason)
         return True
 
@@ -341,22 +402,36 @@ class Manager:
         with self._cond:
             self._closed = True
             self._cond.notify_all()
-        self.unload("gateway shutdown")
-        if self._job is not None:
-            kernel, handle = self._job
-            kernel.CloseHandle(handle)
-            self._job = None
+        try:
+            self.unload("gateway shutdown")
+        except (backends.BackendFailed, OSError, subprocess.SubprocessError):
+            _log.exception("shutdown could not confirm server exit")
+        finally:
+            with self._cond:
+                if self._job is not None:
+                    kernel, handle = self._job
+                    kernel.CloseHandle(handle)
+                    self._job = None
 
     def status(self) -> dict[str, Any]:
         with self._cond:
             active, starting, in_flight, last_used = self._active, self._starting, self._in_flight, self._last_used
             draining = self._draining is not None
+            stopping, unconfirmed = self._stopping, self._unconfirmed
         backend = None
-        if starting is not None:
-            backend = {"model": starting, "state": "starting"}
+        retiring = stopping or unconfirmed
+        if retiring is not None:
+            backend = {"model": retiring.model_id, "generation": retiring.generation, "pid": retiring.process.pid,
+                       "state": "stopping" if stopping else "stop_unconfirmed"}
+        elif starting is not None:
+            backend = {"model": starting.model_id, "generation": starting.generation,
+                       "state": "cancelling" if starting.cancelled.is_set() else "starting"}
+            if starting.backend:
+                backend["pid"] = starting.backend.process.pid
         elif active is not None:
             state = "draining" if draining else ("ready" if active.alive() else "exited")
-            backend = {"model": active.model_id, "state": state,
+            backend = {"model": active.model_id, "state": state, "generation": active.generation,
+                       "checked_fields": list(active.checked_fields),
                        "pid": active.process.pid, "port": active.port, "since": _iso(active.started_wall),
                        "ready_seconds": active.ready_seconds, "in_flight": in_flight,
                        "idle_seconds": round(time.monotonic() - last_used, 1)}
@@ -495,7 +570,12 @@ class _Handler(BaseHTTPRequestHandler):
             threading.Thread(target=self.server.stop, name="provider-shutdown", daemon=True).start()
             return None
         if path == "/admin/unload":
-            return self._json(200, {"unloaded": self.server.manager.unload("operator request")})
+            try:
+                unloaded = self.server.manager.unload("operator request")
+            except (backends.BackendFailed, OSError, subprocess.SubprocessError):
+                _log.exception("operator unload could not confirm server exit")
+                return self._error(503, "stop unconfirmed. Check provider status and retry unload.", "stop_unconfirmed")
+            return self._json(200, {"unloaded": unloaded})
         if path in ("/v1/chat/completions", "/v1/completions"):
             return self._proxy(path)
         return self._error(404, "not found", "not_found")
@@ -568,6 +648,7 @@ class _Handler(BaseHTTPRequestHandler):
         acquired = time.monotonic()
         record["acquire_s"] = round(acquired - started, 3)
         record["cold_start"] = backend.started >= started
+        record["generation"] = backend.generation
         if backend.model_id != model_id:
             record["served_by"] = backend.model_id
         try:

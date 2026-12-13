@@ -36,6 +36,7 @@ The normal data flow is discovery or a checked-in fixture → normalized domain 
 | Local model provider for T3 | [`src/long_haul/provider/`](../src/long_haul/provider/), [`docs/local-provider.md`](local-provider.md) | Configuration becomes a Pi agent folder, a per-user task, a T3 settings entry and a loopback gateway that starts one model server at a time | Keep install reversible and `off` distinct from `uninstall`; keep admission and the shared model slot on every start path |
 | Decisions | [`src/long_haul/decisions/engine.py`](../src/long_haul/decisions/engine.py) | Independent positions become a recorded resolution | Preserve dissent and enforce scoped authority |
 | Inference experiments | [`src/long_haul/experiments/`](../src/long_haul/experiments/), [testbed guide](inference-testbed.md) | Fixed assignments, real request shaping, held-out throughput, disposable claim views | Run `python -m pytest -q tests/test_inference_testbed.py tests/test_claim_view.py`. Keep simulated outcomes separate from operational evidence. |
+| Hardware and trials | [Physical keys](../src/long_haul/hardware.py), [placement](memory-placement.md), [calibration](vessel-calibration.md), [campaigns](benchmark-campaigns.md) | Discovery binds reusable evidence to inventory. Explicit measurements and bounded profile trials produce descriptive results. | Keep headroom outside the stable key and trial recommendations outside live admission. |
 | Public contracts | [`contracts/`](../contracts/), [`crew/`](../crew/) | Requirements tooling and registry fixtures | Keep machine-readable contracts durable and fixtures labelled |
 | Public infrastructure | [`infra/azure/`](../infra/azure/) | Reference-only deployment/IaC | Do not put private Fleet state or credentials here |
 
@@ -62,6 +63,8 @@ Use the narrowest command that covers the changed boundary, then run the full re
 | Work contracts, evaluator, checkpoints, progress, Pi adapter | `python -m pytest -q tests/test_work_contracts.py tests/test_evaluator.py tests/test_checkpoints.py tests/test_progress.py tests/test_pi_rpc.py` |
 | Local executor and T3 provider | `python -m pytest -q tests/test_provider.py tests/test_local_executor.py tests/test_bridge_t3_provider.py` |
 | Discovery/parsers | `python -m pytest -q tests/test_parsers.py tests/test_windows_discovery.py tests/test_reference.py` |
+| Calibration and placement | `python -m pytest -q tests/test_hardware_binding.py tests/test_memory_placement.py tests/test_calibration.py tests/test_cuda_probe.py` |
+| Comparative inference | `python -m pytest -q tests/test_benchmark_campaign.py tests/test_magnitude.py tests/test_campaign_cli.py tests/test_tuning.py` |
 | Contracts/requirements | `python -m unittest tools.test_requirements tools.test_requirements_boundaries` |
 | Packaging | `python -m pytest -q tests/test_offline_package.py && python scripts/build_offline_package.py --output-dir /tmp/long-haul-offline-package` |
 | Any Python source | `python -m ruff check src tests` |

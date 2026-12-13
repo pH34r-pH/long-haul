@@ -22,10 +22,14 @@ stateDiagram-v2
     On --> [*]: uninstall (turns off first)
     state On {
         [*] --> Idle
-        Idle --> Loaded: request admitted
+        Idle --> Starting: request admitted
+        Starting --> Loaded: ready and still admitted
+        Starting --> Stopping: cancelled or failed after spawn
         Loaded --> Loaded: request for the same model
-        Loaded --> Loaded: request for another model (switch)
-        Loaded --> Idle: idle timeout, policy deferral or unload
+        Loaded --> Stopping: switch, idle timeout, policy deferral or unload
+        Stopping --> Idle: process exit confirmed
+        Stopping --> StopUnconfirmed: cleanup failed
+        StopUnconfirmed --> Stopping: retry unload
     }
 ```
 
@@ -35,7 +39,7 @@ stateDiagram-v2
 | `long-haul provider on` | Enables and starts the task, waits for the gateway, and shows the provider in T3 | No model loads until a request needs one |
 | `long-haul provider off` | Stops the gateway and its model server, disables the task, and hides the provider in T3 | The whole installation |
 | `long-haul provider status [--json]` | Reports on/off, the T3 entry, the admission decision, the loaded model and the model list | — |
-| `long-haul provider unload` | Stops the loaded model now to free GPU memory; the provider stays on | The provider stays on |
+| `long-haul provider unload` | Cancels startup, stops a loaded model or retries an unconfirmed stop | The provider stays on |
 | `long-haul provider uninstall` | Turns the provider off, deletes the task and the T3 entry, and deletes the root | Model files, which are referenced by path |
 
 The task runs as the current user with least privilege, so no command needs an elevated shell. The
@@ -105,6 +109,33 @@ To prevent that, install and every server start run `llama-server --list-devices
 environment and refuse a profile that sees fewer CUDA devices than it needs: two for
 `resident-mtp2` and `partial-mmap-mtp2`, one for `single-cuda` and `generic`.
 
+### Optional startup checks
+
+By default, a successful health response makes the server available for the final admission
+check. Both backend kinds also accept a `readiness` object. Configure only fields the server
+exposes. For example, a server returning model identities at `/v1/models` can use this setting
+inside its backend object.
+
+```json
+{"readiness": {"path": "/v1/models", "expected": {"data.0.id": "my-model"}}}
+```
+
+The gateway reads one authenticated JSON response from the same loopback port after health
+succeeds. The default path is `/props`. The response must fit in 1 MiB and the request has up to
+five seconds within the startup budget. Dotted field paths select nested keys or array indices.
+
+- `context_field`, such as `default_generation_settings.n_ctx`, must hold the configured integer
+  context size.
+- `expected` maps fields to exact strings, integers, booleans or ordered lists of strings. This
+  can check a reported artifact identifier or device list.
+- `sha256` maps string fields such as `chat_template` to the expected lowercase SHA-256 digest of
+  their UTF-8 bytes.
+
+Configure at least one check and use each path once. Missing fields, mismatches or unreadable
+metadata fail the start before forwarding a request. Status and readiness logs list checked
+field names without their values. These comparisons detect configuration drift. They provide
+no executable attestation, hardware measurements or qualification evidence.
+
 ## Request path
 
 ```mermaid
@@ -140,11 +171,14 @@ flowchart LR
   records report the time from the drain decision to the last release (`drain_s`). An external
   policy change can take a cache interval plus the hook timeout to become visible on the request
   path. Housekeeping alone adds up to one polling interval.
-- **Unloading.** A model unloads after `idle_seconds` without requests. A replacement waits
-  for the previous process to stop and release its slot, including during a manual unload.
-  If a stop fails and the gateway still holds that slot, new starts receive HTTP 503.
-  Check the previous process and restart the gateway to recover. Every server runs in a
-  Windows job owned by the gateway, so stopping or killing the gateway also ends the server.
+- **Unloading.** A model unloads after `idle_seconds` without requests. Each start receives
+  a new `generation` number within the gateway process. An unload during startup marks that
+  generation as `cancelling`. A late ready response cannot put it back into service.
+  A replacement waits until the previous process has exited. If the gateway cannot confirm
+  exit, it retains the process handle and workstation slot, reports `stop_unconfirmed` in
+  `long-haul provider status --json` and rejects new starts with HTTP 503. Retry
+  `long-haul provider unload` to finish cleanup. Windows job ownership also ends assigned
+  model servers when the gateway exits.
 
 ## Sizing in T3
 

@@ -156,6 +156,7 @@ def _context_arguments(request: ExecutionRequest) -> list[str]:
 def _completion_arguments(request: ExecutionRequest) -> list[str]:
     options = request.profile.options
     command = _context_arguments(request)
+    command.extend(_tuning_arguments(request.profile))
     threads = _positive_option(options, "threads")
     batch_threads = _positive_option(options, "threads_batch")
     if request.seed is not None:
@@ -168,6 +169,33 @@ def _completion_arguments(request: ExecutionRequest) -> list[str]:
         command.extend(["--threads-batch", str(threads)])
     if request.prompt_mode == "rendered":
         command.extend(_rendered_arguments(request, threads))
+    return command
+
+
+def _tuning_arguments(profile: InferenceProfile) -> list[str]:
+    """Explicit trial options for binaries supporting the local executor's MoE flags."""
+    opts = profile.options
+    command = []
+    if "kv_cache" in opts:
+        cache = opts["kv_cache"]
+        if cache not in ("f16", "q8_0"):
+            raise ValueError("unsupported KV cache type")
+        command.extend(["-ctk", cache, "-ctv", cache])
+    if "draft_depth" in opts:
+        depth = opts["draft_depth"]
+        if type(depth) is not int or depth not in (0, 1, 2):
+            raise ValueError("draft depth must be 0, 1 or 2")
+        command.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(depth)]
+                       if depth else ["--spec-type", "none"])
+    if "cpu_moe_layers" in opts or "expert_io" in opts:
+        layers = opts.get("cpu_moe_layers")
+        if type(layers) is not int or not 0 <= layers <= 32 or not _accelerated(profile):
+            raise ValueError("CPU expert layers require an accelerated profile and a count from 0 to 32")
+        command.extend(["-ncmoe", str(layers)])
+        if "expert_io" in opts:
+            if opts["expert_io"] not in ("direct", "mmap") or not layers:
+                raise ValueError("expert I/O requires CPU-backed experts and direct or mmap")
+            command.extend(["--moe-cache-mib", "1024", "--moe-cache-cpu-share", "0", "--load-mode", "mmap"])
     return command
 
 
@@ -207,7 +235,10 @@ def _device_environment(options: dict) -> dict[str, str]:
 
 
 def _inference_environment(request: ExecutionRequest) -> dict[str, str]:
-    return _probe_environment(os.name, os.environ) | _device_environment(request.profile.options)
+    env = _probe_environment(os.name, os.environ) | _device_environment(request.profile.options)
+    if "expert_io" in request.profile.options:
+        env["LLAMA_MOE_CACHE_DIRECT_IO"] = "1" if request.profile.options["expert_io"] == "direct" else "0"
+    return env
 
 
 
@@ -310,6 +341,7 @@ class LlamaCppAdapter:
         runtime = self.identity()
         try:
             _device_environment(profile.options)
+            _tuning_arguments(profile)
             option_error = None
         except ValueError as exc:
             option_error = str(exc)
@@ -328,6 +360,8 @@ class LlamaCppAdapter:
             state, rationale = ValidationState.UNSUPPORTED, "GGUF model artifact is missing"
         elif profile.strategy == "resident":
             state, rationale = _resident_validation(profile)
+            if state is ValidationState.SUPPORTED and _tuning_arguments(profile):
+                state, rationale = ValidationState.UNKNOWN, "explicit tuning flags require measured qualification"
         elif _accelerated(profile):
             if _gpu_layers(profile) <= 0:
                 state = ValidationState.UNSUPPORTED
