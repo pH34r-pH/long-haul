@@ -1,6 +1,7 @@
 package org.longhaul.android.ui.markdown
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -41,6 +41,9 @@ import org.commonmark.node.Node
 import org.commonmark.node.OrderedList
 import org.commonmark.node.Paragraph
 import org.commonmark.node.ThematicBreak
+import org.longhaul.android.ui.theme.Sharp
+import org.longhaul.android.ui.theme.Size
+import org.longhaul.android.ui.theme.Space
 
 private data class Rendering(val streaming: Boolean, val keepLineBreaks: Boolean)
 
@@ -53,7 +56,7 @@ internal fun MarkdownText(text: String, modifier: Modifier = Modifier, streaming
 
 @Composable
 private fun Blocks(parent: Node, how: Rendering, modifier: Modifier = Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.base)) {
         for (node in parent.children()) Block(node, how)
     }
 }
@@ -65,7 +68,7 @@ private fun Block(node: Node, how: Rendering) {
         is Heading -> Inline(node, how, headingStyle(node.level))
         is ListBlock -> ListItems(node, how)
         is TableBlock -> Table(node, how)
-        is ThematicBreak -> HorizontalDivider()
+        is ThematicBreak -> HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         is BlockQuote -> Quote(node, how)
         else -> Literal(node, how)
     }
@@ -99,10 +102,10 @@ private fun Inline(node: Node, how: Rendering, style: TextStyle, modifier: Modif
 @Composable
 private fun ListItems(list: ListBlock, how: Rendering) {
     val start = (list as? OrderedList)?.markerStartNumber
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.tight)) {
         list.children().filterIsInstance<ListItem>().forEachIndexed { index, item ->
             Row {
-                Text(marker(item, start?.plus(index)), modifier = Modifier.padding(start = 4.dp, end = 8.dp))
+                Text(marker(item, start?.plus(index)), modifier = Modifier.padding(start = Space.tight, end = Space.base))
                 Blocks(item, how, Modifier.weight(1f))
             }
         }
@@ -121,20 +124,21 @@ private fun marker(item: ListItem, number: Int?): String {
 @Composable
 private fun Quote(quote: BlockQuote, how: Rendering) {
     Row(Modifier.height(IntrinsicSize.Min)) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outline))
-        Blocks(quote, how, Modifier.padding(start = 10.dp))
+        Box(Modifier.width(Space.hair).fillMaxHeight().background(MaterialTheme.colorScheme.outline))
+        Blocks(quote, how, Modifier.padding(start = Space.inner))
     }
 }
 
 @Composable
 internal fun CodeBlock(code: String, language: String) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().clip(Sharp).background(colors.surfaceContainerHigh).border(Size.rail, colors.outlineVariant, Sharp)) {
         if (language.isNotEmpty()) {
-            Text(language, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 12.dp, top = 6.dp))
+            Text(language.uppercase(), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(start = Space.inner, top = Space.base))
         }
         Text(code.trimEnd('\n'), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, softWrap = false,
-            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp))
+            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.inner, vertical = Space.base))
     }
 }
 
@@ -156,7 +160,7 @@ private fun TableLine(row: TableRow, widths: List<Int>, how: Rendering) {
         row.children().filterIsInstance<TableCell>().forEachIndexed { column, cell ->
             val style = MaterialTheme.typography.bodyMedium
             Inline(cell, how, if (cell.isHeader) style.copy(fontWeight = FontWeight.SemiBold) else style,
-                Modifier.width(widths[column].dp).padding(horizontal = 8.dp, vertical = 6.dp))
+                Modifier.width(widths[column].dp).padding(Space.base))
         }
     }
 }

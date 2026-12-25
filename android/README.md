@@ -62,6 +62,16 @@ python -m long_haul.bridge.fleet --vessels <manifest dir> --releases <release di
   version and signer match again, and Android's installer completes it. This
   follows the Wardriver private-update pattern. Installs wait while a message is
   being sent. Android asks once for "install unknown apps" permission.
+  The app also checks by itself when it comes to the front: at most every six
+  hours while the build is current, and no sooner than fifteen minutes after any
+  attempt. That check never downloads anything and says nothing when the build is
+  current or Fleet is unreachable. An available update appears above Work and
+  Fleet until you install it or choose **Later**; a newer version is announced
+  again. A check, download or pending install can be cancelled, and the downloaded
+  file is deleted however it ends.
+- **Look:** colours, spacing and type follow the shared `instrument` style tokens
+  in `ui/theme/Tokens.kt`, in dark and light. From 600dp wide the tabs move to a
+  side rail; from 840dp Work shows the inbox beside the open thread.
 
 - **Contribute (This phone tab):** after enrolling, the compute switch runs the
   synthetic F0 toy job. It is CPU only and not a benchmark.

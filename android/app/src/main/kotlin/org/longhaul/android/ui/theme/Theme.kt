@@ -1,40 +1,78 @@
 package org.longhaul.android.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 
-// Mint marks live work; amber (tertiary) marks anything that needs the person.
-private val dark = darkColorScheme(
-    primary = Color(0xFF7CE5C8), onPrimary = Color(0xFF0F2A24),
-    primaryContainer = Color(0xFF173A33), onPrimaryContainer = Color(0xFFCFF4E9),
-    secondaryContainer = Color(0xFF213E38), onSecondaryContainer = Color(0xFFE6F4EE),
-    tertiary = Color(0xFFF2B866), onTertiary = Color(0xFF2B1E08),
-    tertiaryContainer = Color(0xFF2E2618), onTertiaryContainer = Color(0xFFF0E2C8),
-    background = Color(0xFF10191F), onBackground = Color(0xFFF0F4F5),
-    surface = Color(0xFF10191F), onSurface = Color(0xFFF0F4F5),
-    surfaceContainer = Color(0xFF17242C), surfaceContainerHigh = Color(0xFF22343E),
-    surfaceContainerLow = Color(0xFF121D24), onSurfaceVariant = Color(0xFFA7B6BF),
-    outline = Color(0xFF5C6F7A), outlineVariant = Color(0xFF2A3B45),
+/**
+ * The accent marks live work and actions; the signal (tertiary) marks anything that needs the person.
+ * `outlineVariant` is the 1dp rail between things; `outline` is the stronger edge of a control.
+ */
+internal fun Instrument.scheme(dark: Boolean): ColorScheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
+    primary = accent, onPrimary = onFill, primaryContainer = accentWash, onPrimaryContainer = accentStrong,
+    inversePrimary = accent,
+    secondary = accentStrong, onSecondary = onFill, secondaryContainer = accentWash, onSecondaryContainer = ink,
+    tertiary = signal, onTertiary = onFill, tertiaryContainer = signalWash, onTertiaryContainer = ink,
+    error = danger, onError = onFill, errorContainer = dangerWash, onErrorContainer = ink,
+    background = bg, onBackground = ink, surface = bg, onSurface = ink,
+    surfaceVariant = recessed, onSurfaceVariant = muted, surfaceTint = accent,
+    inverseSurface = ink, inverseOnSurface = bg,
+    surfaceBright = surface, surfaceDim = recessed,
+    surfaceContainerLowest = bg, surfaceContainerLow = surface, surfaceContainer = surface,
+    surfaceContainerHigh = recessed, surfaceContainerHighest = recessed,
+    outline = muted, outlineVariant = line,
 )
 
-private val light = lightColorScheme(
-    primary = Color(0xFF086B57), onPrimary = Color.White,
-    primaryContainer = Color(0xFFCFEFE6), onPrimaryContainer = Color(0xFF0E3B31),
-    secondaryContainer = Color(0xFFDCEFE8), onSecondaryContainer = Color(0xFF152936),
-    tertiary = Color(0xFF7A4F00), onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFCEBCB), onTertiaryContainer = Color(0xFF3A2700),
-    background = Color(0xFFF6F9F8), onBackground = Color(0xFF152936),
-    surface = Color(0xFFF6F9F8), onSurface = Color(0xFF152936),
-    surfaceContainer = Color(0xFFEDF3F1), surfaceContainerHigh = Color(0xFFE2EBE8),
-    surfaceContainerLow = Color(0xFFF1F5F4), onSurfaceVariant = Color(0xFF475E69),
-    outline = Color(0xFF617C88), outlineVariant = Color(0xFFC9D6D2),
+/** Figures share one width, so counts, sizes and times don't shift as they update. */
+private const val TABULAR = "tnum"
+
+private fun text(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, tracking: TextUnit = 0.sp) = TextStyle(
+    fontFamily = FontFamily.SansSerif, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight,
+    letterSpacing = tracking, fontFeatureSettings = TABULAR,
 )
+
+private fun meta(size: Int, line: Int) = TextStyle(
+    fontFamily = FontFamily.Monospace, fontSize = size.sp, lineHeight = line.sp, fontWeight = FontWeight.Bold,
+    letterSpacing = 0.1.em, fontFeatureSettings = TABULAR,
+)
+
+// Prose (bodyLarge) follows the expressive track; everything else is productive. The small labels are the metadata rail.
+private val type = Typography(
+    displayLarge = text(40, 44, FontWeight.SemiBold, (-0.03).em),
+    displayMedium = text(36, 40, FontWeight.SemiBold, (-0.03).em),
+    displaySmall = text(32, 36, FontWeight.SemiBold, (-0.03).em),
+    headlineLarge = text(28, 32, FontWeight.SemiBold, (-0.02).em),
+    headlineMedium = text(24, 28, FontWeight.SemiBold, (-0.02).em),
+    headlineSmall = text(20, 24, FontWeight.SemiBold, (-0.02).em),
+    titleLarge = text(20, 26, FontWeight.SemiBold, (-0.01).em),
+    titleMedium = text(16, 22, FontWeight.SemiBold),
+    titleSmall = text(14, 20, FontWeight.SemiBold),
+    bodyLarge = text(16, 25),
+    bodyMedium = text(14, 20),
+    bodySmall = text(13, 18),
+    labelLarge = text(14, 20, FontWeight.SemiBold),
+    labelMedium = meta(12, 16),
+    labelSmall = meta(11, 16),
+)
+
+private val shapes = Shapes(extraSmall = Sharp, small = Sharp, medium = Sharp, large = Sharp, extraLarge = Sharp)
 
 @Composable
 internal fun LongHaulTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dark else light, content = content)
+    val dark = isSystemInDarkTheme()
+    MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme, shapes = shapes, typography = type, content = content)
 }
+
+private val darkScheme = instrumentDark.scheme(dark = true)
+private val lightScheme = instrumentLight.scheme(dark = false)

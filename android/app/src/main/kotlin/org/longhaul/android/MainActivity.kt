@@ -20,7 +20,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             LongHaulTheme {
                 LongHaulApp(
-                    viewModel<WorkViewModel>(), viewModel<FleetViewModel>(), viewModel<UpdateViewModel>(),
+                    viewModel<WorkViewModel>(), viewModel<FleetViewModel>(), viewModel<UpdateViewModel>(factory = UpdateViewModel.Factory),
                     viewModel<FlashViewModel>(), viewModel<DeployViewModel>(),
                 )
             }

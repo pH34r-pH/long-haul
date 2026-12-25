@@ -4,41 +4,34 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
 import org.longhaul.android.data.Field
-import org.longhaul.android.data.Workflow
+import org.longhaul.android.ui.theme.Space
 
 @Composable
 internal fun WorkflowScreen(work: WorkViewModel) {
     val workflow = work.workflow ?: return
     Column(Modifier.fillMaxSize()) {
         TopBar(workflow.title, null, work::back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.block, vertical = Space.base),
+            verticalArrangement = Arrangement.spacedBy(Space.block)) {
             for (field in workflow.fields) FormField(field, work.formValues[field.key].orEmpty()) { work.formValues[field.key] = it }
             Picker("Project", work.project?.title, work.projects, { it.title }, work::chooseProject)
         }
-        Column(Modifier.padding(16.dp), verticalArrangement = Gap) {
+        Rail()
+        Column(Modifier.padding(Space.block), verticalArrangement = Gap) {
             RunControls(work.models, work.newRun, !work.sending, work::chooseNewRun)
             work.error?.let { ErrorLine(it) }
-            Button(onClick = work::submitWorkflow, enabled = !work.sending, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+            PrimaryButton(onClick = work::submitWorkflow, enabled = !work.sending, modifier = Modifier.fillMaxWidth()) {
                 Text(if (work.sending) "Starting…" else workflow.action)
             }
             Text("Runs as a T3 thread with full access: the agent acts without asking. Follow it from Work.",
@@ -64,7 +57,8 @@ private val uriFields = setOf("paper", "repo", "issue")
 internal fun SettingsScreen(work: WorkViewModel) {
     Column(Modifier.fillMaxSize()) {
         TopBar("Settings", null, work::back)
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Space.block),
+            verticalArrangement = Arrangement.spacedBy(Space.inner)) {
             SectionLabel("New work")
             Picker("Project", work.project?.title, work.projects, { it.title }, work::chooseProject)
             Text("New threads run with full access, so the agent acts without asking you to approve each step. " +
@@ -72,7 +66,7 @@ internal fun SettingsScreen(work: WorkViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             SectionLabel("Connection")
             SettingsCard("T3 host", work.endpoint) {
-                TextButton(onClick = work::disconnect) { Text("Disconnect") }
+                QuietButton(onClick = work::disconnect) { Text("Disconnect") }
             }
         }
     }
@@ -80,20 +74,19 @@ internal fun SettingsScreen(work: WorkViewModel) {
 
 @Composable
 private fun SettingsCard(title: String, detail: String, action: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold)
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            action()
-        }
+    Panel {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        action()
     }
 }
 
 @Composable
 internal fun ConnectScreen(work: WorkViewModel) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("Run your fleet from your phone", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.section, vertical = Space.major),
+        verticalArrangement = Arrangement.spacedBy(Space.block)) {
+        MetaText("Long Haul / Not connected")
+        Text("Run your fleet from your phone", style = MaterialTheme.typography.headlineLarge)
         Text("Long Haul talks to the T3 Code host on your tailnet. Tailscale decides who can reach it; T3 approves this phone.",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(
@@ -112,9 +105,10 @@ private fun ConnectActions(work: WorkViewModel) {
     when (work.connection) {
         Connection.Authorizing, Connection.Restoring -> {
             Text(if (work.connection == Connection.Restoring) "Reconnecting to T3…" else "Approve in your browser, then return here. Waiting up to 10 minutes…")
-            OutlinedButton(onClick = work::cancelConnect) { Text("Cancel") }
+            SecondaryButton(onClick = work::cancelConnect) { Text("Cancel") }
         }
-        else -> Button(onClick = work::connect, enabled = work.endpoint.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Approve in T3") }
+        else -> PrimaryButton(onClick = work::connect, enabled = work.endpoint.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+            Text("Approve in T3")
+        }
     }
 }

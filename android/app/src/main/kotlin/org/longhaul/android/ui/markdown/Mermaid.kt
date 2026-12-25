@@ -8,6 +8,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -15,9 +16,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,6 +38,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
+import org.longhaul.android.ui.theme.Sharp
+import org.longhaul.android.ui.theme.Size
+import org.longhaul.android.ui.theme.Space
 
 private const val PAGE = "file:///android_asset/mermaid/diagram.html"
 private const val INLINE_LIMIT = 420
@@ -56,8 +60,8 @@ internal fun MermaidDiagram(source: String) {
         return
     }
     val shown = if (height == 0) PENDING_HEIGHT else height.coerceAtMost(INLINE_LIMIT)
-    Box(Modifier.fillMaxWidth().height(shown.dp).clip(RoundedCornerShape(10.dp))
-        .background(MaterialTheme.colorScheme.surfaceContainer)) {
+    Box(Modifier.fillMaxWidth().height(shown.dp).clip(Sharp).background(MaterialTheme.colorScheme.surfaceContainer)
+        .border(Size.rail, MaterialTheme.colorScheme.outlineVariant, Sharp)) {
         DiagramView(Diagram(source, dark, zoom = false), Modifier.fillMaxSize()) { if (it == null) failed = true else height = it }
         if (height == 0) {
             Text("Drawing diagram…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.align(Alignment.Center),
@@ -73,7 +77,9 @@ internal fun MermaidDiagram(source: String) {
 private fun FullDiagram(diagram: Diagram, close: () -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
-            TextButton(onClick = close, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Close") }
+            TextButton(onClick = close, shape = Sharp, modifier = Modifier.padding(horizontal = Space.base).heightIn(min = Size.touch)) {
+                Text("Close")
+            }
             DiagramView(diagram, Modifier.fillMaxWidth().weight(1f)) {}
         }
     }

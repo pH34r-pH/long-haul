@@ -6,43 +6,73 @@
   <meta name="console-token" content="{{CONSOLE_TOKEN}}">
   <title>Long Haul Fleet</title>
   <style>
-    :root { color-scheme: light dark; --bg: #f5f8f7; --card: #e9efed; --ink: #15201c; --muted: #4f625b; --line: #c9d5d0;
-      --primary: #006b55; --on-primary: #fff; --tertiary: #8a5200; --error: #b3261e; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #0f1513; --card: #1b2421; --ink: #e3ebe8; --muted: #a0b2ab; --line: #33423d;
-      --primary: #6fd8b8; --on-primary: #00382b; --tertiary: #ffb870; --error: #ffb4ab; } }
+    /* The shared "instrument" register from the house style tokens, inlined so the page stays self-contained. */
+    :root {
+      color-scheme: light dark;
+      --sp-1: 2px; --sp-2: 4px; --sp-3: 8px; --sp-4: 12px; --sp-5: 16px; --sp-6: 24px; --sp-7: 32px; --sp-9: 48px;
+      --touch-min: 44px; --radius: 2px;
+      --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+      --meta: 700 .6875rem/1.5 var(--font-mono);
+      --bg: #f4f9fd; --surface: #ffffff; --surface-recessed: #e8f2fa; --ink: #041a2e; --muted: #41617a; --line: rgba(8, 74, 122, .22);
+      --accent: #006ce0; --accent-strong: #0055b3; --on-accent: #ffffff; --signal: #925019; --danger: #b42318;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #00070d; --surface: #041526; --surface-recessed: #001220; --ink: #edf7ff; --muted: #9abbd1; --line: rgba(91, 190, 255, .24);
+        --accent: #29a7ff; --accent-strong: #69c6ff; --on-accent: #00070d; --signal: #f3b63a; --danger: #ff6b6b;
+      }
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-    main { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
-    h1 { font-size: 2rem; margin: 0; font-weight: 600; }
-    h2 { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 2rem 0 .5rem; }
-    .sub { color: var(--muted); margin: 0 0 1rem; }
-    .card { background: var(--card); border-radius: 1rem; padding: 1rem; margin-bottom: .75rem; }
-    button.card { display: block; width: 100%; text-align: left; font: inherit; color: inherit; border: 0; cursor: pointer; }
-    .row { display: flex; align-items: center; gap: .5rem; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: .875rem/1.45 var(--font-sans); font-variant-numeric: tabular-nums; }
+    main { max-width: 1180px; margin: 0 auto; padding: var(--sp-6) var(--sp-5) var(--sp-9); }
+    h1 { font-size: 1.5rem; line-height: 1.2; letter-spacing: -.02em; margin: 0; font-weight: 600; }
+    h2 { font: var(--meta); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin: var(--sp-7) 0 var(--sp-3); }
+    .sub { font: var(--meta); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin: var(--sp-2) 0 var(--sp-5); padding-bottom: var(--sp-4); border-bottom: 1px solid var(--line); }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--sp-5); margin-bottom: var(--sp-3); }
+    button.card { display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+    button.card:hover { border-color: var(--accent); }
+    .row { display: flex; align-items: center; gap: var(--sp-3); }
     .grow { flex: 1; min-width: 0; }
-    .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .muted { color: var(--muted); font-size: .9rem; }
-    .small { font-size: .85rem; }
-    .dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--line); flex: none; }
-    .dot.on { background: var(--primary); }
-    .evidence { color: var(--primary); font-weight: 500; font-size: .85rem; }
-    .resources { margin-top: .5rem; display: grid; grid-template-columns: auto 1fr; gap: .15rem .75rem; font-size: .85rem; }
-    .kind { font-weight: 600; font-size: .75rem; letter-spacing: .04em; }
-    .switch { appearance: none; width: 3.25rem; height: 2rem; border-radius: 1rem; background: var(--line); box-shadow: inset 0 0 0 2px var(--muted); position: relative; cursor: pointer; flex: none; margin: 0; }
-    .switch::after { content: ""; position: absolute; top: .375rem; left: .375rem; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--muted); transition: left .15s; }
-    .switch:checked { background: var(--primary); box-shadow: none; }
-    .switch:checked::after { left: 1.625rem; background: var(--on-primary); }
+    .name { font-size: 1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .muted { color: var(--muted); }
+    .small { font-size: .8125rem; }
+    .row > .muted.small { font: var(--meta); letter-spacing: .1em; text-transform: uppercase; }
+    .dot { width: var(--sp-3); height: var(--sp-3); border-radius: 50%; border: 1px solid var(--muted); flex: none; }
+    .dot.on { background: var(--accent); border-color: var(--accent); }
+    .evidence { color: var(--accent-strong); font-weight: 500; font-size: .8125rem; }
+    .resources { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); display: grid; grid-template-columns: auto 1fr; gap: var(--sp-2) var(--sp-4); font-size: .8125rem; align-items: baseline; }
+    .kind { font: var(--meta); letter-spacing: .1em; color: var(--accent-strong); }
+    /* A 44px target around a smaller track. */
+    .switch { appearance: none; width: 3.25rem; height: var(--touch-min); background: none; position: relative; cursor: pointer; flex: none; margin: 0; }
+    .switch::before { content: ""; position: absolute; inset: 8px 0; border: 1px solid var(--muted); border-radius: var(--radius); background: var(--surface-recessed); }
+    .switch::after { content: ""; position: absolute; top: 12px; left: 4px; width: 20px; height: 20px; border-radius: var(--radius); background: var(--muted); transition: left 120ms cubic-bezier(.2, .85, .2, 1); }
+    .switch:checked::before { background: var(--accent); border-color: var(--accent); }
+    .switch:checked::after { left: calc(100% - 24px); background: var(--on-accent); }
     .switch:disabled { opacity: .45; cursor: default; }
-    .chip { font-size: .75rem; border: 1px solid var(--line); border-radius: 1rem; padding: .05rem .5rem; color: var(--muted); }
-    .action { font: inherit; font-weight: 600; color: var(--primary); background: none; border: 1px solid var(--line); border-radius: 1.25rem; min-height: 2.5rem; padding: 0 1rem; cursor: pointer; }
+    .chip { font: var(--meta); letter-spacing: .1em; text-transform: uppercase; border: 1px solid var(--line); border-radius: var(--radius); padding: var(--sp-1) var(--sp-3); color: var(--muted); }
+    .action { font: inherit; font-weight: 600; color: var(--accent-strong); background: none; border: 1px solid var(--muted); border-radius: var(--radius); min-height: var(--touch-min); padding: 0 var(--sp-5); cursor: pointer; }
+    .action:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-recessed); }
     .action:disabled { opacity: .5; cursor: default; }
-    .plan ol { margin: .5rem 0 0; padding-left: 1.25rem; }
-    .plan li { margin-bottom: .35rem; }
-    .blocker { color: var(--tertiary); }
-    .error { color: var(--error); }
-    code { font-size: .85em; overflow-wrap: anywhere; }
-    :focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+    .plan .action { margin-right: var(--sp-3); }
+    .plan ol { margin: var(--sp-3) 0 var(--sp-4); padding-left: var(--sp-6); }
+    .plan li { margin-bottom: var(--sp-2); }
+    .blocker { color: var(--signal); }
+    .error { color: var(--danger); }
+    code { font: .8125rem var(--font-mono); overflow-wrap: anywhere; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    @media (min-width: 840px) {
+      #vessels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); align-items: start; }
+      #vessels > .card { margin: 0; }
+    }
     @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
+    @media (forced-colors: active) {
+      .dot.on { background: Highlight; forced-color-adjust: none; }
+      .switch::before { border-color: ButtonText; }
+      .switch::after { background: ButtonText; forced-color-adjust: none; }
+      .switch:checked::before { background: Highlight; forced-color-adjust: none; }
+    }
   </style>
 </head>
 <body>

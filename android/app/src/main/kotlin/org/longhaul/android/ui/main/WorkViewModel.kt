@@ -101,6 +101,7 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
     private var connecting: Job? = null
     private var watch: Job? = null
     private var visible = false
+    private var listShown = false
     private data class Submission(val target: String, val text: String, val id: String = UUID.randomUUID().toString())
     private var retry: Submission? = null
 
@@ -269,6 +270,13 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
         restartWatch()
     }
 
+    /** On wide screens the inbox stays beside an open thread, so it has to keep up as well. */
+    fun showListBesideDetail(value: Boolean) {
+        if (listShown == value) return
+        listShown = value
+        restartWatch()
+    }
+
     // Sync
 
     private fun restartWatch() {
@@ -277,8 +285,8 @@ internal class WorkViewModel(private val app: Application) : AndroidViewModel(ap
         if (!visible) return
         val current = thread
         watch = viewModelScope.launch {
-            if (route == Route.Thread && current != null) watchThread(client, current)
-            else if (route == Route.Inbox) watchInbox(client)
+            if (route == Route.Inbox || listShown) launch { watchInbox(client) }
+            if (route == Route.Thread && current != null) launch { watchThread(client, current) }
         }
     }
 

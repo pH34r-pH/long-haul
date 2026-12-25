@@ -4,18 +4,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,16 +21,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
 import org.longhaul.android.data.Rating
 import org.longhaul.android.data.SummaryLine
 import org.longhaul.android.data.Vessel
 import org.longhaul.android.data.VesselResource
 import org.longhaul.android.data.summary
+import org.longhaul.android.ui.theme.Space
 
 @Composable
 internal fun FleetScreen(fleet: FleetViewModel, flash: FlashViewModel, deploy: DeployViewModel) {
-    val subtitle = if (fleet.editing) "Vessels on your tailnet and what they’re running"
+    val subtitle = if (fleet.editing) "Tailnet inventory"
         else "${fleet.vessels.size} ${if (fleet.vessels.size == 1) "vessel" else "vessels"} · updates every 10 s"
     Page("Fleet", subtitle) {
         if (fleet.editing) FleetAddress(fleet) else FleetList(fleet, flash, deploy)
@@ -45,7 +39,8 @@ internal fun FleetScreen(fleet: FleetViewModel, flash: FlashViewModel, deploy: D
 
 @Composable
 private fun FleetAddress(fleet: FleetViewModel) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.inner)) {
+        Text("See the vessels on your tailnet and what they’re running.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(
             value = fleet.draft, onValueChange = { fleet.draft = it }, modifier = Modifier.fillMaxWidth(),
             label = { Text("Fleet address") }, placeholder = { Text("http://host.your-tailnet.ts.net:8787") },
@@ -53,7 +48,7 @@ private fun FleetAddress(fleet: FleetViewModel) {
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
         fleet.error?.let { ErrorLine(it) }
-        Button(onClick = fleet::save, enabled = fleet.draft.isNotBlank(), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+        PrimaryButton(onClick = fleet::save, enabled = fleet.draft.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
             Text("Show fleet")
         }
     }
@@ -61,7 +56,7 @@ private fun FleetAddress(fleet: FleetViewModel) {
 
 @Composable
 private fun FleetList(fleet: FleetViewModel, flash: FlashViewModel, deploy: DeployViewModel) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.inner)) {
         fleet.error?.let { ErrorLine(it) }
         if (fleet.vessels.isEmpty()) {
             InfoCard(if (fleet.loaded) "No vessels reported" else "Loading the fleet…",
@@ -73,7 +68,7 @@ private fun FleetList(fleet: FleetViewModel, flash: FlashViewModel, deploy: Depl
             SectionLabel("Other devices on your tailnet")
             for (peer in fleet.peers) PeerCard(peer, deploy)
         }
-        TextButton(onClick = fleet::edit) { Text("Change Fleet address") }
+        QuietButton(onClick = fleet::edit) { Text("Change Fleet address") }
     }
 }
 
@@ -81,18 +76,15 @@ private fun FleetList(fleet: FleetViewModel, flash: FlashViewModel, deploy: Depl
 private fun VesselCard(vessel: Vessel) {
     var open by rememberSaveable(vessel.id) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    Card(onClick = { open = !open }, modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Gap) {
-                StatusDot(dotColor(vessel.online, colors.primary, colors.outline))
-                Text(vessel.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text(reach(vessel), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            }
-            Summary(vessel)
-            if (vessel.sessions.isNotEmpty()) SessionLine(vessel)
-            if (open) ResourceList(vessel)
+    Panel(onClick = { open = !open }) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Gap) {
+            StatusDot(dotColor(vessel.online, colors.primary, colors.outline))
+            Text(vessel.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            MetaText(reach(vessel))
         }
+        Summary(vessel)
+        if (vessel.sessions.isNotEmpty()) SessionLine(vessel)
+        if (open) ResourceList(vessel)
     }
 }
 
@@ -103,7 +95,7 @@ private fun Summary(vessel: Vessel) {
     if (lines.isEmpty()) Text("No hardware reported", style = MaterialTheme.typography.bodyMedium, color = muted)
     for (line in lines) LabelledLine(line, muted)
     if (lines.isEmpty()) return
-    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+    Rail(Modifier.padding(vertical = Space.tight))
     val rating = vessel.rating
     if (rating == null) LabelledLine(SummaryLine("AI", "Not rated"), muted)
     for (line in rating?.summary().orEmpty()) LabelledLine(line, MaterialTheme.colorScheme.primary)
@@ -112,16 +104,16 @@ private fun Summary(vessel: Vessel) {
 @Composable
 private fun LabelledLine(line: SummaryLine, label: Color) {
     Row {
-        Text(line.label, style = MaterialTheme.typography.labelMedium, color = label, modifier = Modifier.width(40.dp))
-        Text(line.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        MetaText(line.label, Modifier.widthIn(min = Space.major).padding(end = Space.base).alignByBaseline(), label)
+        Text(line.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).alignByBaseline())
     }
 }
 
 @Composable
 internal fun ResourceList(vessel: Vessel) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Column(Modifier.padding(top = Space.base), verticalArrangement = Arrangement.spacedBy(Space.base)) {
+        Rail()
         for (resource in vessel.resources) ResourceDetail(resource)
         Text(provenance(vessel.source), style = MaterialTheme.typography.bodySmall, color = muted)
         vessel.rating?.let { RatingNotes(it) }
@@ -131,8 +123,8 @@ internal fun ResourceList(vessel: Vessel) {
 @Composable
 private fun RatingNotes(rating: Rating) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Column {
-        Text("About the AI figures", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+    Column(verticalArrangement = Arrangement.spacedBy(Space.hair)) {
+        MetaText("About the AI figures", color = MaterialTheme.colorScheme.primary)
         Text("Published peaks, not measured here. Rank is by total GPU FP32. LLM is memory speed, which largely sets " +
             "reply speed, and the model size that should fit at 4-bit.", style = MaterialTheme.typography.bodySmall, color = muted)
         for (note in rating.notes) Text(note, style = MaterialTheme.typography.bodySmall, color = muted)
@@ -142,9 +134,10 @@ private fun RatingNotes(rating: Rating) {
 @Composable
 private fun ResourceDetail(resource: VesselResource) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.hair)) {
+        // Not a MetaText: uppercasing would turn "GiB" into "GIB".
         Text(listOfNotNull(resource.kind.uppercase(), resource.amount()).joinToString(" · "),
-            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         Text(resource.model ?: "Unidentified", style = MaterialTheme.typography.bodyMedium)
         for (line in resource.details) Text(line, style = MaterialTheme.typography.bodySmall, color = muted)
         if (resource.fromSpec) Text("Listed from the chip’s published design; not probed.", style = MaterialTheme.typography.bodySmall, color = muted)
@@ -189,7 +182,7 @@ private fun PairCard(flash: FlashViewModel) {
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
     )
     flash.pairMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    Button(onClick = flash::pair, enabled = !flash.busy && flash.code.isNotBlank(), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+    PrimaryButton(onClick = flash::pair, enabled = !flash.busy && flash.code.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
         Text(if (flash.busy) "Linking…" else "Link session")
     }
 }

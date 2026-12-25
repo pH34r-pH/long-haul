@@ -28,6 +28,7 @@ internal class T3Http {
         body: String? = null,
         contentType: String = "application/json",
         headers: Map<String, String> = emptyMap(),
+        opened: (HttpURLConnection) -> Unit = {},
         read: (HttpURLConnection, BufferedReader?) -> T,
     ): T {
         val connection = url.toURL().openConnection() as HttpURLConnection
@@ -36,6 +37,7 @@ internal class T3Http {
             connection.connectTimeout = 12_000
             connection.readTimeout = 20_000
             connection.useCaches = false
+            opened(connection)
             for ((key, value) in headers) connection.setRequestProperty(key, value)
             if (body != null) {
                 connection.requestMethod = "POST"
@@ -56,13 +58,13 @@ internal class T3Http {
         request(url, body, contentType) { _, reader -> JSONObject(requireNotNull(reader).readBounded()) }
 }
 
-internal fun BufferedReader.readBounded(): String {
+internal fun BufferedReader.readBounded(limit: Int = 4_000_000): String {
     val result = StringBuilder()
     val buffer = CharArray(8192)
     while (true) {
         val count = read(buffer)
         if (count < 0) return result.toString()
-        if (result.length + count > 4_000_000) throw IOException("T3 response exceeded the read limit.")
+        if (result.length + count > limit) throw IOException("T3 response exceeded the read limit.")
         result.append(buffer, 0, count)
     }
 }
