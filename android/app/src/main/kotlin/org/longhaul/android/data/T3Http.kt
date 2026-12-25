@@ -22,14 +22,18 @@ internal fun t3Endpoint(value: String, allowLoopback: Boolean = false): URI {
     return uri
 }
 
+internal typealias HttpHeaders = Map<String, String>
+internal typealias ConnectionHook = (HttpURLConnection) -> Unit
+internal typealias ResponseReader<T> = (HttpURLConnection, BufferedReader?) -> T
+
 internal class T3Http {
     fun <T> request(
         url: URI,
         body: String? = null,
         contentType: String = "application/json",
-        headers: Map<String, String> = emptyMap(),
-        opened: (HttpURLConnection) -> Unit = {},
-        read: (HttpURLConnection, BufferedReader?) -> T,
+        headers: HttpHeaders = emptyMap(),
+        opened: ConnectionHook = {},
+        read: ResponseReader<T>,
     ): T {
         val connection = url.toURL().openConnection() as HttpURLConnection
         try {
