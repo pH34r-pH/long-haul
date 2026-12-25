@@ -22,13 +22,18 @@ internal fun t3Endpoint(value: String, allowLoopback: Boolean = false): URI {
     return uri
 }
 
+internal typealias HttpHeaders = Map<String, String>
+internal typealias ConnectionHook = (HttpURLConnection) -> Unit
+internal typealias ResponseReader<T> = (HttpURLConnection, BufferedReader?) -> T
+
 internal class T3Http {
     fun <T> request(
         url: URI,
         body: String? = null,
         contentType: String = "application/json",
-        headers: Map<String, String> = emptyMap(),
-        read: (HttpURLConnection, BufferedReader?) -> T,
+        headers: HttpHeaders = emptyMap(),
+        opened: ConnectionHook = {},
+        read: ResponseReader<T>,
     ): T {
         val connection = url.toURL().openConnection() as HttpURLConnection
         try {
@@ -36,6 +41,7 @@ internal class T3Http {
             connection.connectTimeout = 12_000
             connection.readTimeout = 20_000
             connection.useCaches = false
+            opened(connection)
             for ((key, value) in headers) connection.setRequestProperty(key, value)
             if (body != null) {
                 connection.requestMethod = "POST"
@@ -56,13 +62,13 @@ internal class T3Http {
         request(url, body, contentType) { _, reader -> JSONObject(requireNotNull(reader).readBounded()) }
 }
 
-internal fun BufferedReader.readBounded(): String {
+internal fun BufferedReader.readBounded(limit: Int = 4_000_000): String {
     val result = StringBuilder()
     val buffer = CharArray(8192)
     while (true) {
         val count = read(buffer)
         if (count < 0) return result.toString()
-        if (result.length + count > 4_000_000) throw IOException("T3 response exceeded the read limit.")
+        if (result.length + count > limit) throw IOException("T3 response exceeded the read limit.")
         result.append(buffer, 0, count)
     }
 }
