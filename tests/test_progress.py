@@ -52,14 +52,24 @@ def test_repeated_failure_pair_triggers_before_generic_loop():
 def test_legitimate_repeated_verification_does_not_trigger_or_accumulate_no_progress():
     monitor = ProgressMonitor(ProgressPolicy(consecutive_limit=2, repeated_call_limit=2, max_no_progress_steps=2))
     verify = {"action": "pytest", "progress": ProgressKind.VERIFICATION, "outcome": StepOutcome.SUCCESS}
-    for step_id in ("1", "2", "3"):
-        assert monitor.observe(step(step_id, **verify)) is None
+    assert monitor.observe(step("1", **verify)) is None
+    assert monitor.observe(step("2", **verify)) is None
     assert monitor.state.no_progress_steps == 0
+    assert monitor.state.verification_credit == 0
     assert monitor.state.interventions == 0
 
     failure = {**verify, "outcome": StepOutcome.FAILURE, "result": "validation-error"}
-    assert monitor.observe(step("4", **failure)) is None
-    assert monitor.observe(step("5", **failure)).reason == "repeated_failure_pair"
+    assert monitor.observe(step("3", **failure)) is None
+    assert monitor.observe(step("4", **failure)).reason == "repeated_failure_pair"
+
+
+def test_credited_recheck_breaks_a_streak_without_erasing_failure_evidence():
+    monitor = ProgressMonitor(ProgressPolicy(consecutive_limit=2, repeated_failure_limit=2))
+    failure = {"action": "pytest", "progress": ProgressKind.NO_PROGRESS, "outcome": StepOutcome.FAILURE}
+    assert monitor.observe(step("1", **failure, result="first")) is None
+    assert monitor.observe(step("2", action="pytest", progress=ProgressKind.VERIFICATION)) is None
+    assert monitor.observe(step("3", **failure, result="second")) is None
+    assert monitor.observe(step("4", **failure, result="first")).reason == "repeated_failure_pair"
 
 
 def test_real_progress_resets_no_progress_budget():

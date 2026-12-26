@@ -131,6 +131,10 @@ New policy decisions carry an evaluator identity derived from the policy source 
 
 The Pi/Nacre policy receipt projection carries the full request fingerprint and the evaluator identity when present, and preserves legacy receipts without inventing either field. Projection alone does not authenticate the request, verify the implementation identity, or enforce a policy decision; downstream admission must authenticate and compare them against trusted expectations before using the receipt.
 
+The [v1 request examples](../contracts/resource-policy/request-examples-v1.json) pair synthetic author input, normalized requests and original policy decisions. Compare canonical escaped-ASCII JSON with sorted keys and compact separators. Include default null fields and duties. Omit an empty `known_absent_context` from the request fingerprint, sort a nonempty list and reject contradictory absence. The Unicode example, unsupported fingerprint version and explicit publication denial test independent consumer implementations. A consumer missing support for a field must refuse that request or implement the field semantics before admitting it. The fixture pins the source revision and Apache-2.0 tooling license. Its evaluator reference records the producing environment and grants no rights to any other material.
+
+[Pi/Nacre conformance v1](../contracts/pi-nacre-conformance-v1.json) is the synthetic producer/reader fixture maintained by Nacre. Both suites pin its bytes. Launch projections use 1–32 unique trimmed scopes (type 1–64 characters, ID 1–256), bounded recipient and purpose strings, at most 64 decisions, and a 32 KiB serialized file limit. The writer rechecks the entire projection before publishing it. An invalid request is distinct from a valid query with no eligible results. The reader excludes incompatible purposes, recipients and policy revisions. Retrieved items retain source, scope and policy, and never enter independent acceptance as proof.
+
 ## Enforcement boundary
 
 The intended control flow is:

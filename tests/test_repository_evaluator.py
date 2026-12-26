@@ -320,6 +320,58 @@ def test_failed_kill_requires_observed_stopped_state(tmp_path, monkeypatch, stil
     assert adapter._execute("f" * 64, command).outcome == expected
 
 
+@pytest.mark.parametrize("redirect", ["", " >&2"])
+def test_docker_control_rejects_a_byte_over_limit(tmp_path, monkeypatch, redirect):
+    adapter = DockerGVisorSandbox.__new__(DockerGVisorSandbox)
+    adapter.docker_path = tmp_path / "docker"
+    adapter.docker_path.write_text("#!/bin/sh\nprintf 12345" + redirect + "\n")
+    adapter.docker_path.chmod(0o700)
+    monkeypatch.setattr("long_haul.work.repository_sandbox.CONTROL_OUTPUT_BYTES", 4)
+    with pytest.raises(ValueError, match="output_limit"):
+        adapter._control("info")
+
+
+def test_attach_client_cleanup_failure_stays_invalid_after_container_removal(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from repository_evaluator_fixture import environment
+
+    from long_haul.work.repository_evaluation_models import CandidateCommand
+    from long_haul.work.repository_sandbox import _ClientCleanupError
+
+    adapter = DockerGVisorSandbox.__new__(DockerGVisorSandbox)
+    adapter.environment = environment()
+    adapter.image_id = "sha256:" + "a" * 64
+    calls = []
+
+    @contextmanager
+    def attached(_container):
+        yield None
+        raise _ClientCleanupError("attach client remains alive")
+
+    def control(*args):
+        calls.append(args[0])
+        if args[0] == "create":
+            return "f" * 64
+        if args[0] == "inspect":
+            return json.dumps([{"State": {"Running": False, "ExitCode": 0}}])
+        assert args[0] == "rm"
+        return ""
+
+    monkeypatch.setattr(adapter, "_create_arguments", lambda *_: ("create",))
+    monkeypatch.setattr(adapter, "_verify_configuration", lambda *_: None)
+    monkeypatch.setattr(adapter, "_attached_process", attached)
+    monkeypatch.setattr(adapter, "_control", control)
+    monkeypatch.setattr("long_haul.work.repository_sandbox._startup_receipt", lambda *_: START_MARKER)
+    monkeypatch.setattr("long_haul.work.repository_sandbox._bounded_output", lambda *_, **__: ("completed", b"ok", b""))
+    command = CandidateCommand(program="program.py", expected_stdout_digest=content_digest(b"ok"))
+    result = adapter.execute(tmp_path, command)
+    assert calls == ["create", "inspect", "rm"]
+    assert result.outcome == "invalid" and result.diagnostic == "cleanup_failed"
+    assert result.execution_receipt.cleanup == "removed"
+    assert result.outputs_observed is False
+
+
 def test_docker_controls_ignore_ambient_credentials_and_proxy_config(tmp_path, monkeypatch):
     poisoned = tmp_path / "poisoned"
     poisoned.mkdir()

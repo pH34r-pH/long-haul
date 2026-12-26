@@ -4,11 +4,13 @@ import json
 import os
 import stat
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
 from long_haul.adapters.pi_nacre import (
+    PiNacreLaunchContext,
     PiNacreLaunchOptions,
     PiNacreScope,
     build_pi_nacre_context,
@@ -36,6 +38,37 @@ from long_haul.work import (
 )
 
 NOW = datetime(2026, 11, 11, tzinfo=UTC)
+FIXTURE = (Path(__file__).parents[1] / "contracts/pi-nacre-conformance-v1.json").read_bytes()
+DOCUMENT = json.loads(FIXTURE)
+
+
+@pytest.mark.parametrize("case", DOCUMENT["cases"], ids=lambda item: item["case"])
+def test_nacre_launch_contract(case):
+    assert sha256(FIXTURE).hexdigest() == "8e219e4c17cdc63cd9d0460bf9a1e545f77ff8709425839aa10e787c77e60eab"
+    assert DOCUMENT["schema"] == "pi-nacre-conformance/v1"
+    value = DOCUMENT["launch"] | case["replace"]
+    if case["expect"] == "invalid_request":
+        with pytest.raises(ValueError):
+            PiNacreLaunchContext.model_validate(value)
+    else:
+        context = PiNacreLaunchContext.model_validate(value)
+        if case["expect"] == "ok":
+            assert context.scopes[0].model_dump() == DOCUMENT["launch"]["scopes"][0]
+
+
+def test_invalid_mutated_or_oversized_context_is_never_published(tmp_path):
+    target = tmp_path / "private" / "context.json"
+    for update in (" ", "s" * 257):
+        context = launch_context()
+        context.scopes[0].scope_id = update
+        with pytest.raises(ValueError):
+            write_pi_nacre_context(target, context)
+        assert not target.exists()
+    context = launch_context()
+    context.source_event_refs = [str(n) + "a" * 1000 for n in range(40)]
+    with pytest.raises(ValueError, match="32 KiB"):
+        write_pi_nacre_context(target, context)
+    assert not target.exists()
 
 
 def contract() -> WorkContract:
@@ -107,7 +140,7 @@ def policy_receipt():
     return receipt
 
 
-def launch_context():
+def launch_context(reference_manifest_sha256=None):
     return build_pi_nacre_context(
         session=session(),
         contract=contract(),
@@ -115,6 +148,7 @@ def launch_context():
             profile_id="crew-profile-1", evidence_ref="event:caller-admitted-1",
             scopes=[PiNacreScope(scope_type="crew", scope_id="crew-1")],
             repository_id="pH34r-pH/long-haul", policy_decisions=[policy_receipt()],
+            reference_manifest_sha256=reference_manifest_sha256,
             source_event_refs=["event:mission-admitted-1"], capture_proposals=True,
         ),
     )
@@ -138,6 +172,20 @@ def test_build_context_binds_authoritative_work_identity():
     assert json.loads(context.model_dump_json())["policy_decisions"][0]["request_fingerprint"] == (
         context.policy_decisions[0].request_fingerprint)
     assert context.capture_proposals is True
+
+
+def test_writes_reviewed_reference_manifest_digest(tmp_path):
+    target = tmp_path / "private" / "pi-nacre-context.json"
+    expected = "sha256:" + "a" * 64
+    write_pi_nacre_context(target, launch_context(expected))
+    assert json.loads(target.read_bytes())["reference_manifest_sha256"] == expected
+    write_pi_nacre_context(target, launch_context())
+    assert "reference_manifest_sha256" not in json.loads(target.read_bytes())
+
+
+def test_rejects_invalid_reference_manifest_digest():
+    with pytest.raises(ValueError, match="reference_manifest_sha256"):
+        launch_context("sha256:unreviewed")
 
 
 def test_policy_receipt_preserves_legacy_unversioned_serialization():

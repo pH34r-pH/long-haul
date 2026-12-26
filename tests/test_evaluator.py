@@ -122,3 +122,87 @@ def test_packet_evaluation_guards_duplicate_checks_after_mutation(fingerprint):
     packet.checks.append(packet.checks[0])
     with pytest.raises(ValueError, match='unique within an attempt'):
         evaluate_packet(contract(), packet, fingerprint)
+
+
+def passing_packet(work):
+    target = ReadOnlyTarget(outcomes={("pytest",): (EvidenceState.PASS, "ok")})
+    packet, result = EvaluationRunner(target, evaluator()).evaluate(work, "attempt", "packet", "commit:abc")
+    assert result.disposition is WorkDisposition.ACCEPTED
+    return packet
+
+
+def replay(work, packet, **overrides):
+    expected = {"expected_attempt_id": "attempt", "expected_evaluator": evaluator()}
+    return evaluate_packet(work, packet, "abc", **(expected | overrides))
+
+
+def test_changed_command_is_not_a_pass_under_the_same_predicate_id():
+    work = contract()
+    packet = passing_packet(work)
+    work.success_predicates[0].command.append("tests/integration")
+    assert evaluate_packet(work, packet, "abc").disposition is WorkDisposition.INCOMPLETE
+    assert "contract" in replay(work, packet).reasons[0]
+    assert packet.checks[0].command == ["pytest"]
+
+
+@pytest.mark.parametrize("change", ["artifact", "scope", "failure", "budget", "objective"])
+def test_same_candidate_under_changed_policy_needs_fresh_evidence(change):
+    from long_haul.work import FailureKind, FailurePredicate
+
+    work = contract()
+    work.success_predicates.append(AcceptancePredicate(
+        predicate_id="report", kind=PredicateKind.ARTIFACT, description="report exists", artifact_path="old",
+    ))
+    packet = passing_packet(work)
+    if change == "artifact":
+        work.success_predicates[-1].artifact_path = "missing"
+    elif change == "scope":
+        work.forbidden_paths.append("src/private")
+    elif change == "failure":
+        work.failure_predicates.append(FailurePredicate(kind=FailureKind.TIMEOUT, limit=5))
+    elif change == "budget":
+        work.budget.wall_seconds = 20
+    else:
+        work.objective = "another objective"
+    assert replay(work, packet).disposition is WorkDisposition.INCOMPLETE
+
+
+def test_acceptance_requires_independent_context_and_bound_evidence():
+    import json
+
+    from long_haul.work import EvidencePacket, EvidencePacketV2, read_evidence_packet
+
+    work = contract()
+    packet = passing_packet(work)
+    restored = read_evidence_packet(json.loads(packet.model_dump_json()))
+    assert isinstance(restored, EvidencePacketV2)
+    assert replay(work, restored).disposition is WorkDisposition.ACCEPTED
+    assert evaluate_packet(work, restored, "abc").disposition is WorkDisposition.INCOMPLETE
+    assert replay(work, restored, expected_attempt_id="new").disposition is WorkDisposition.INCOMPLETE
+    other = evaluator().model_copy(update={"version": "2"})
+    assert replay(work, restored, expected_evaluator=other).disposition is WorkDisposition.INCOMPLETE
+    original = packet.model_dump(exclude={"contract_fingerprint", "final_fingerprint"})
+    original["schema_version"] = 1
+    historical = read_evidence_packet(original)
+    assert type(historical) is EvidencePacket
+    assert historical.model_dump() == original
+    assert replay(work, historical).disposition is WorkDisposition.INCOMPLETE
+    restored.checks[0].command = ["true"]
+    assert replay(work, restored).disposition is WorkDisposition.INCOMPLETE
+
+
+def test_candidate_drift_during_execution_cannot_certify_either_snapshot():
+    class MovingTarget(ReadOnlyTarget):
+        def run_check(self, command):
+            self._fingerprint = "def"
+            command.append("ignored")
+            return EvidenceState.PASS, "ok"
+
+    work = contract()
+    packet, result = EvaluationRunner(MovingTarget(), evaluator()).evaluate(work, "attempt", "packet", "ref")
+    assert result.disposition is WorkDisposition.INCOMPLETE
+    assert work.success_predicates[0].command == ["pytest"]
+    assert packet.checks[0].command == ["pytest"]
+    assert replay(work, packet).disposition is WorkDisposition.INCOMPLETE
+    assert evaluate_packet(work, packet, "def", expected_attempt_id="attempt",
+                           expected_evaluator=evaluator()).disposition is WorkDisposition.INCOMPLETE

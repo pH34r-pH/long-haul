@@ -59,16 +59,15 @@ def server_fixture(transform=lambda path, reply: reply):
         thread.join(timeout=2)
 
 
-def setup(port, *, observe=None, **kwargs):
+def setup(port, *, observe=None, json_schema=None, **kwargs):
     profile = InferenceProfile(
         id='test-server', runtime_id='llama.cpp', strategy='resident',
         artifact=ModelArtifact(foundation='fixture-only'), participating_resources=['fixture-cpu'],
-        options={'transport': 'llama-server', 'server_port': port, 'context_size': 64},
+        options={'transport': 'llama-server', 'server_port': port, 'context_size': 64,
+                 **({'json_schema': json_schema} if json_schema is not None else {})},
     )
-    binding = ProfileValidation(
-        runtime=RuntimeIdentity(runtime_id='llama.cpp', build_id='synthetic-server'),
-        profile_id=profile.id, artifact_key=profile.artifact.key,
-        resources=profile.participating_resources, strategy=profile.strategy, options=profile.options,
+    binding = ProfileValidation.for_profile(
+        profile, runtime=RuntimeIdentity(runtime_id='llama.cpp', build_id='synthetic-server'),
         state=ValidationState.UNKNOWN, provenance='simulated', rationale='fixture, not qualification',
     )
     req = ExecutionRequest(request_id='fixture', profile=profile, prompt='prepared prompt',
@@ -195,6 +194,9 @@ def test_schema_is_an_explicit_profile_choice():
         adapter, req = setup(port)
         req.profile.options['json_schema'] = {'type': 'object'}
         adapter.binding.options['json_schema'] = {'type': 'object'}
+        assert not adapter.execute(req).success
+        assert not calls
+        adapter, req = setup(port, json_schema={'type': 'object'})
         assert adapter.execute(req).success
     assert calls[-1][1]['json_schema'] == {'type': 'object'}
 

@@ -1,7 +1,20 @@
 // The sole explicitly loaded extension. Policy and keys stay in the host.
+function isStructuredPublicCheck(event) {
+  if (event?.toolName !== "bash") return false;
+  const input = event.input;
+  return Boolean(
+    input &&
+    typeof input === "object" &&
+    !Array.isArray(input) &&
+    Object.keys(input).length === 1 &&
+    input.check === "public"
+  );
+}
+
 export default function (pi) {
   pi.on("tool_call", async (event, ctx) => {
-    if (!ctx.hasUI || !["read", "write", "edit"].includes(event.toolName)) {
+    const allowedTool = ["read", "write", "edit"].includes(event.toolName) || isStructuredPublicCheck(event);
+    if (!ctx.hasUI || !allowedTool) {
       return { block: true, terminate: true, reason: "Unsupported worker operation" };
     }
     let allowed = false;
