@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T13:10:26+00:00",
+    "updated_at": "2026-12-26T14:04:13+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
         "task": "lh-248-interchange",
-        "state": "independent_rdf_readback"
+        "state": "verify_nacre_decision_projection"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -19,14 +19,14 @@
         "state": "portfolio_ci_and_workflow_index_reconciliation"
       },
       {
-        "repository": "pH34r-pH/tone",
-        "task": "tone-18",
-        "state": "private_candidate_policy_and_lifecycle_checks"
+        "repository": "pH34r-pH/family-tree",
+        "task": "family-44",
+        "state": "verify_private_export_deadlines"
       },
       {
-        "repository": "pH34r-pH/nacre-recall",
-        "task": "nacre-24",
-        "state": "synthetic_reference_admission_recheck"
+        "repository": "pH34r-pH/jam-day",
+        "task": "jam-25",
+        "state": "reconcile_closed_rsvp_and_calendar"
       }
     ]
   },
@@ -564,7 +564,7 @@
           "issue": 24,
           "status": "in_progress",
           "baseline_commit": "b4bb4f436f6b5329f8178aea05dd4c960befeb3b",
-          "scope": "Verify the reference manifest consumer against merged producer #326. Live contribution and longitudinal capture still depend on controlled trials.",
+          "scope": "Verify the reference manifest consumer against merged producer #326 and exclude conflicting policy revisions before any source read. Live contribution and longitudinal capture still depend on controlled trials.",
           "depends_on": [
             "compiler-150",
             "lh-64-pilot"
@@ -575,7 +575,9 @@
           "id": "personal-92",
           "repository": "pH34r-pH/the-personal-algorithm",
           "issue": 92,
-          "status": "queued",
+          "status": "in_progress",
+          "baseline_commit": "8378bd90dcc8ca73543d9121dd1032b784b6339a",
+          "scope": "Require current source rights for derived rollback and preserve original configuration recovery. No private activation or real outcomes.",
           "depends_on": [
             "compiler-150"
           ],
@@ -585,7 +587,9 @@
           "id": "family-44",
           "repository": "pH34r-pH/family-tree",
           "issue": 44,
-          "status": "queued",
+          "status": "in_progress",
+          "baseline_commit": "1b089f4a85f2badf99fc787d9b01da742a71143f",
+          "scope": "Verify approval freshness immediately before completing a private candidate with synthetic records. No distribution or actual person decisions.",
           "depends_on": [
             "compiler-150"
           ],
@@ -595,7 +599,9 @@
           "id": "jam-25",
           "repository": "pH34r-pH/jam-day",
           "issue": 25,
-          "status": "queued",
+          "status": "in_progress",
+          "baseline_commit": "f52a83a5a565d92d8277587e00759f1c4fbee847",
+          "scope": "Reconcile closure and time zone handling without opening signups or accessing attendee data.",
           "depends_on": [
             "fleet-1612"
           ],
@@ -3422,6 +3428,98 @@
       "checks_evidence": "https://github.com/pH34r-pH/long-haul/pull/326",
       "evidence": "The producer merged at 198c9a495de9c4785ec0f9d5c9764cb57e6228a6. Recheck the consumer against current main and the newer Pi fixture. DAE #46 is parked in the private queue.",
       "remaining": "Verify the integrated consumer on Linux. No private source use, real task benefit, new memory authority or independent capture qualification follows."
+    },
+    {
+      "at": "2026-12-26T13:27:46+00:00",
+      "task": "nacre-24",
+      "status": "manifest_pin_verified",
+      "pull_request": 29,
+      "head": "26378f3d80a3d587faa84e9a106ff07165c88bd1",
+      "merge_commit": "ae6c3ad979d3c59f8c1be1796feb1a527faad894",
+      "journal": "https://github.com/pH34r-pH/nacre-recall/issues/7#issuecomment-8094146013",
+      "checks_evidence": "https://github.com/pH34r-pH/nacre-recall/actions/runs/51953372091/job/160630030791",
+      "evidence": "Both Python versions passed 110 tests. Two Pi hook cases passed. PR and main reproduced eight synthetic treatments with zero hard failures, including workspace and denied references. Producer #326 is merged.",
+      "remaining": "Keep live admission, task benefit, independent capture review and regret open. Associative recall stays unsupported."
+    },
+    {
+      "at": "2026-12-26T13:29:49+00:00",
+      "task": "lh-248-interchange",
+      "status": "rdf_consumer_verified",
+      "pull_request": 465,
+      "head": "9db35b52c8238da36a312d5cb68973d4241d5ac6",
+      "merge_commit": "ca12ea08d4d985bc1724b48ba0e4e4d9ab81d4c0",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8094207579",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/51953465602/job/160630320158",
+      "evidence": "Independent RDFLib readback preserved the synthetic policy graph and its application record. Both Linux configurations passed 1,984 tests and all six main workflows passed.",
+      "remaining": "Keep native enforcement, live authorization and real corpus admission separate from synthetic interchange."
+    },
+    {
+      "at": "2026-12-26T13:36:11+00:00",
+      "task": "personal-92",
+      "status": "synthetic_rollback_recheck",
+      "pull_request": 113,
+      "head": "3c350e1914997024f4cbce2295680b7de19a097e",
+      "baseline_commit": "8378bd90dcc8ca73543d9121dd1032b784b6339a",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8094245787",
+      "evidence": "A later withdrawal did not prevent restoring a previous derived policy. The candidate requires current derive evidence and limits restored use to both deadlines. 555 tests passed locally with five skips.",
+      "remaining": "Hosted checks, independent owner evidence and a separately authorized live exercise remain open. Tone and DAE are waiting for private capacity."
+    },
+    {
+      "at": "2026-12-26T13:46:38+00:00",
+      "task": "personal-92",
+      "status": "derived_rollback_verified",
+      "pull_request": 113,
+      "head": "0cd0db743cc78948f87f1deb8f1acbf35863e600",
+      "merge_commit": "1de960091c7cdb822ec1f5712fe2aa2ec8da952e",
+      "journal": "https://github.com/pH34r-pH/the-personal-algorithm/issues/92#issuecomment-8094521229",
+      "checks_evidence": "https://github.com/pH34r-pH/the-personal-algorithm/actions/runs/51956096435/job/160638664577",
+      "evidence": "All three main workflows passed. 555 tests passed, five skipped. Rollback is bound to all retained inputs and current derivation decisions with the earlier deadline. Original configuration recovery remains available.",
+      "remaining": "Close the ingestion test gaps separately. Keep real owner-reviewed outcomes, activation and hosted qualification open."
+    },
+    {
+      "at": "2026-12-26T13:48:11+00:00",
+      "task": "nacre-24",
+      "status": "source_revision_checks_verified",
+      "pull_request": 34,
+      "head": "66dde0700c8dbbf50c925d83d13d50cd79dfdc27",
+      "merge_commit": "5b3489cbcaae84521ee71f63ee71c28c77af53ad",
+      "journal": "https://github.com/pH34r-pH/nacre-recall/issues/24#issuecomment-8094555963",
+      "checks_evidence": "https://github.com/pH34r-pH/nacre-recall/actions/runs/51956436507/job/160639719493",
+      "evidence": "Both Linux suites passed 131 tests and both Pi hook cases passed. The PR and main scorecards match over eight synthetic treatments. Current and stored permissions now reconcile revisions before content reads.",
+      "remaining": "Keep real-source, task-contribution and capture-quality gates open. V1 lexical postings require an approved refresh to use the new format."
+    },
+    {
+      "at": "2026-12-26T13:58:58+00:00",
+      "task": "personal-92",
+      "status": "ingestion_regressions_verified",
+      "pull_request": 114,
+      "head": "95c5c52be30e516dca3d6f8404a9fe4f524c90c6",
+      "merge_commit": "d23337afc7abd5b17bbb17bd713602876c038118",
+      "journal": "https://github.com/pH34r-pH/the-personal-algorithm/issues/92#issuecomment-8094758422",
+      "checks_evidence": "https://github.com/pH34r-pH/the-personal-algorithm/actions/runs/51957467038/job/160642944421",
+      "evidence": "All main workflows passed. 562 tests passed with five skips. Hosted ingestion and ranking detections rose from 170 to 179 of 186. Direct replay caught 13 of the 16 former survivors.",
+      "remaining": "Keep the seven hosted survivors visible. Real owner activation and outcomes remain open."
+    },
+    {
+      "at": "2026-12-26T14:00:13+00:00",
+      "task": "nacre-24",
+      "status": "repository_grant_reader_verified",
+      "pull_request": 35,
+      "head": "8e2e09c3af9fe456cf1dd4c9af882cf987139c84",
+      "merge_commit": "c5ba6f68c47035f6b10019d119e544f1512d7ea8",
+      "journal": "https://github.com/pH34r-pH/nacre-recall/issues/24#issuecomment-8094782391",
+      "checks_evidence": "https://github.com/pH34r-pH/nacre-recall/actions/runs/51957681368/job/160643630454",
+      "evidence": "Current and stored decisions preserve optional repository restrictions. Main passed 134 tests on each Python and both Pi hooks. The eight-treatment synthetic scorecard matches the PR.",
+      "remaining": "Verify the producer and consumer together after merge. Keep live authorization, task quality and independent capture open."
+    },
+    {
+      "at": "2026-12-26T14:04:13+00:00",
+      "task": "family-44",
+      "status": "synthetic_deadline_recheck",
+      "baseline_commit": "1b089f4a85f2badf99fc787d9b01da742a71143f",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8094853295",
+      "evidence": "A code-only checkout reproduced three private candidate failures with synthetic records. A review deadline, a retention deadline and a changed decision file were not rechecked after conversion.",
+      "remaining": "Require a private runner check for the exporter change. Owner record decisions, real merges and distribution remain separate. Jam Day #25 is in offline reconciliation."
     }
   ]
 }
