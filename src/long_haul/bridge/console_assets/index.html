@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="console-token" content="{{CONSOLE_TOKEN}}">
+  <title>Long Haul Fleet</title>
+  <style>
+    /* The shared "instrument" register from the house style tokens, inlined so the page stays self-contained. */
+    :root {
+      color-scheme: light dark;
+      --sp-1: 2px; --sp-2: 4px; --sp-3: 8px; --sp-4: 12px; --sp-5: 16px; --sp-6: 24px; --sp-7: 32px; --sp-9: 48px;
+      --touch-min: 44px; --radius: 2px;
+      --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+      --meta: 700 .6875rem/1.5 var(--font-mono);
+      --bg: #f4f9fd; --surface: #ffffff; --surface-recessed: #e8f2fa; --ink: #041a2e; --muted: #41617a; --line: rgba(8, 74, 122, .22);
+      --accent: #006ce0; --accent-strong: #0055b3; --on-accent: #ffffff; --signal: #925019; --danger: #b42318;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #00070d; --surface: #041526; --surface-recessed: #001220; --ink: #edf7ff; --muted: #9abbd1; --line: rgba(91, 190, 255, .24);
+        --accent: #29a7ff; --accent-strong: #69c6ff; --on-accent: #00070d; --signal: #f3b63a; --danger: #ff6b6b;
+      }
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: .875rem/1.45 var(--font-sans); font-variant-numeric: tabular-nums; }
+    main { max-width: 1180px; margin: 0 auto; padding: var(--sp-6) var(--sp-5) var(--sp-9); }
+    h1 { font-size: 1.5rem; line-height: 1.2; letter-spacing: -.02em; margin: 0; font-weight: 600; }
+    h2 { font: var(--meta); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin: var(--sp-7) 0 var(--sp-3); }
+    .sub { font: var(--meta); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin: var(--sp-2) 0 var(--sp-5); padding-bottom: var(--sp-4); border-bottom: 1px solid var(--line); }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--sp-5); margin-bottom: var(--sp-3); }
+    button.card { display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+    button.card:hover { border-color: var(--accent); }
+    .row { display: flex; align-items: center; gap: var(--sp-3); }
+    .grow { flex: 1; min-width: 0; }
+    .name { font-size: 1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .muted { color: var(--muted); }
+    .small { font-size: .8125rem; }
+    .row > .muted.small { font: var(--meta); letter-spacing: .1em; text-transform: uppercase; }
+    .dot { width: var(--sp-3); height: var(--sp-3); border-radius: 50%; border: 1px solid var(--muted); flex: none; }
+    .dot.on { background: var(--accent); border-color: var(--accent); }
+    .evidence { color: var(--accent-strong); font-weight: 500; font-size: .8125rem; }
+    .resources { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); display: grid; grid-template-columns: auto 1fr; gap: var(--sp-2) var(--sp-4); font-size: .8125rem; align-items: baseline; }
+    .kind { font: var(--meta); letter-spacing: .1em; color: var(--accent-strong); }
+    /* A 44px target around a smaller track. */
+    .switch { appearance: none; width: 3.25rem; height: var(--touch-min); background: none; position: relative; cursor: pointer; flex: none; margin: 0; }
+    .switch::before { content: ""; position: absolute; inset: 8px 0; border: 1px solid var(--muted); border-radius: var(--radius); background: var(--surface-recessed); }
+    .switch::after { content: ""; position: absolute; top: 12px; left: 4px; width: 20px; height: 20px; border-radius: var(--radius); background: var(--muted); transition: left 120ms cubic-bezier(.2, .85, .2, 1); }
+    .switch:checked::before { background: var(--accent); border-color: var(--accent); }
+    .switch:checked::after { left: calc(100% - 24px); background: var(--on-accent); }
+    .switch:disabled { opacity: .45; cursor: default; }
+    .chip { font: var(--meta); letter-spacing: .1em; text-transform: uppercase; border: 1px solid var(--line); border-radius: var(--radius); padding: var(--sp-1) var(--sp-3); color: var(--muted); }
+    .action { font: inherit; font-weight: 600; color: var(--accent-strong); background: none; border: 1px solid var(--muted); border-radius: var(--radius); min-height: var(--touch-min); padding: 0 var(--sp-5); cursor: pointer; }
+    .action:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-recessed); }
+    .action:disabled { opacity: .5; cursor: default; }
+    .plan .action { margin-right: var(--sp-3); }
+    .plan ol { margin: var(--sp-3) 0 var(--sp-4); padding-left: var(--sp-6); }
+    .plan li { margin-bottom: var(--sp-2); }
+    .blocker { color: var(--signal); }
+    .error { color: var(--danger); }
+    code { font: .8125rem var(--font-mono); overflow-wrap: anywhere; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    @media (min-width: 840px) {
+      #vessels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); align-items: start; }
+      #vessels > .card { margin: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
+    @media (forced-colors: active) {
+      .dot.on { background: Highlight; forced-color-adjust: none; }
+      .switch::before { border-color: ButtonText; }
+      .switch::after { background: ButtonText; forced-color-adjust: none; }
+      .switch:checked::before { background: Highlight; forced-color-adjust: none; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Fleet</h1>
+    <p class="sub" id="summary" aria-live="polite">Loading…</p>
+    <p class="error" id="error" role="alert" hidden></p>
+
+    <section class="card" aria-labelledby="contribute-title">
+      <div class="row">
+        <div class="grow">
+          <div class="name" id="contribute-title">Contribute compute</div>
+          <div class="muted" id="contribute-detail">Checking…</div>
+        </div>
+        <input class="switch" id="contribute" type="checkbox" role="switch" aria-labelledby="contribute-title" aria-describedby="contribute-detail" disabled>
+      </div>
+    </section>
+
+    <h2>Vessels</h2>
+    <div id="vessels"></div>
+
+    <h2>Other devices on your tailnet</h2>
+    <p class="muted">Read from Tailscale on this host. Choose a device to see what adding it to the fleet would do.</p>
+    <div id="peers"></div>
+    <section class="card plan" id="plan" hidden aria-live="polite"></section>
+  </main>
+  <script type="module" src="/console.js"></script>
+</body>
+</html>

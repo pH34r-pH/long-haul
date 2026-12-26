@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from .. import bounded_process
 from .repository_evaluation_models import (
     CandidateCommand,
     EvaluatorEnvironment,
@@ -20,6 +21,7 @@ from .repository_evaluation_models import (
 )
 from .repository_models import DigestReference, content_digest
 
+CONTROL_OUTPUT_BYTES = 1024 * 1024
 START_MARKER = b"LONG_HAUL_SUT_STARTED_V1\n"
 PYTHON_BOOTSTRAP = (
     "import hashlib,os,runpy,sys; path=sys.argv[1]; expected=sys.argv[2]; "
@@ -43,6 +45,10 @@ class SandboxResult:
     startup_verified: bool = False
 
 
+class _ClientCleanupError(subprocess.SubprocessError):
+    """The control or attach client could not be cleaned up."""
+
+
 class SandboxAdapter(Protocol):
     environment: EvaluatorEnvironment
     identity: DigestReference
@@ -57,42 +63,9 @@ def _control_environment() -> dict[str, str]:
 
 def _bounded_output(process, stdin, limits, *, deadline=None):
     deadline = deadline if deadline is not None else time.monotonic() + limits.wall_seconds
-    stdout, stderr = bytearray(), bytearray()
-    with selectors.DefaultSelector() as selector:
-        for stream, target in ((process.stdout, stdout), (process.stderr, stderr)):
-            os.set_blocking(stream.fileno(), False)
-            selector.register(stream, selectors.EVENT_READ, target)
-        os.set_blocking(process.stdin.fileno(), False)
-        selector.register(process.stdin, selectors.EVENT_WRITE, memoryview(stdin))
-        while selector.get_map():
-            if time.monotonic() >= deadline:
-                return "timeout", bytes(stdout), bytes(stderr)
-            for key, _ in selector.select(timeout=min(0.1, max(0, deadline - time.monotonic()))):
-                if key.events == selectors.EVENT_WRITE:
-                    if not key.data:
-                        selector.unregister(key.fileobj)
-                        key.fileobj.close()
-                        process.stdin = None
-                    else:
-                        try:
-                            written = os.write(key.fileobj.fileno(), key.data)
-                            selector.modify(key.fileobj, selectors.EVENT_WRITE, key.data[written:])
-                        except BrokenPipeError:
-                            selector.unregister(key.fileobj)
-                            key.fileobj.close()
-                            process.stdin = None
-                    continue
-                chunk = os.read(key.fileobj.fileno(), 4096)
-                if not chunk:
-                    selector.unregister(key.fileobj)
-                else:
-                    key.data.extend(chunk)
-                    if len(stdout) + len(stderr) > limits.max_output_bytes:
-                        retained_stdout = bytes(stdout[:limits.max_output_bytes])
-                        retained_stderr = bytes(stderr[:limits.max_output_bytes - len(retained_stdout)])
-                        return "output_limit", retained_stdout, retained_stderr
-    process.wait(timeout=max(0.01, deadline - time.monotonic()))
-    return "completed", bytes(stdout), bytes(stderr)
+    return bounded_process.read_bounded(
+        process, stdin, deadline=deadline, max_output_bytes=limits.max_output_bytes,
+    )
 
 
 def _startup_receipt(process, deadline):
@@ -147,14 +120,26 @@ class DockerGVisorSandbox:
 
     @staticmethod
     def implementation_reference() -> DigestReference:
-        return DigestReference(reference="urn:long-haul:docker-gvisor-v1", digest=content_digest(Path(__file__).read_bytes()))
+        root = Path(__file__).parent.parent
+        files = ("work/repository_sandbox.py", "bounded_process.py", "windows_bounded_process.py")
+        manifest = {name: content_digest((root / name).read_bytes()) for name in files}
+        digest = content_digest(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode())
+        return DigestReference(reference="urn:long-haul:docker-gvisor-v1", digest=digest)
 
     def _control(self, *arguments):
         with tempfile.TemporaryDirectory(prefix="long-haul-docker-config-") as config:
-            result = subprocess.run([str(self.docker_path), "--config", config, *arguments], env=_control_environment(),
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
-        if len(result.stdout) > 1048576:
-            raise ValueError("sandbox control output exceeds limit")
+            argv = [str(self.docker_path), "--config", config, *arguments]
+            result = bounded_process.run_bounded(
+                argv, env=_control_environment(), timeout=15, max_output_bytes=CONTROL_OUTPUT_BYTES,
+            )
+        if result.status == "cleanup_failed":
+            raise _ClientCleanupError("sandbox control process cleanup failed")
+        if result.status == "timeout":
+            raise subprocess.TimeoutExpired(argv, 15)
+        if result.status != "completed":
+            raise ValueError(f"sandbox control failed: {result.status}")
+        if result.returncode != 0:
+            raise subprocess.CalledProcessError(result.returncode, argv)
         return result.stdout.decode()
 
     def _create_arguments(self, candidate, command):
@@ -227,6 +212,8 @@ class DockerGVisorSandbox:
             container = candidate_id
             self._verify_configuration(container, candidate)
             result = self._execute(container, command)
+        except _ClientCleanupError:
+            result = SandboxResult("invalid", diagnostic="cleanup_failed", outputs_observed=False)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             pass
         finally:
@@ -243,13 +230,12 @@ class DockerGVisorSandbox:
         with tempfile.TemporaryDirectory(prefix="long-haul-docker-config-") as config:
             process = subprocess.Popen([str(self.docker_path), "--config", config, "start", "--attach", "--interactive", container],
                                        env=_control_environment(), stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
             try:
                 yield process
             finally:
-                if process.poll() is None:
-                    process.kill()
-                process.communicate(timeout=5)
+                if not bounded_process.cleanup_process_group(process):
+                    raise _ClientCleanupError("sandbox attach process cleanup failed")
 
     def _execute(self, container, command):
         with self._attached_process(container) as process:

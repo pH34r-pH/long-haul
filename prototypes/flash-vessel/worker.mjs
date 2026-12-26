@@ -1,4 +1,5 @@
 import { collectCapabilitySnapshot } from "./capability-snapshot.mjs";
+import { solveToyJob } from "./toy-job.mjs";
 
 let joined = false;
 let stopped = false;
@@ -14,6 +15,14 @@ function setVisibility(value) {
   if (!joined || stopped) return;
   lifecycle = visibility === "hidden" ? "paused" : "active";
   self.postMessage({ type: "LIFECYCLE", lifecycle, visibility });
+}
+
+function runJob(message) {
+  try {
+    self.postMessage({ type: "RESULT", jobId: message.jobId, result: solveToyJob(message.input) });
+  } catch (error) {
+    self.postMessage({ type: "RUN_ERROR", jobId: message.jobId, message: String(error?.message ?? error) });
+  }
 }
 
 self.addEventListener("message", (event) => {
@@ -40,6 +49,11 @@ self.addEventListener("message", (event) => {
       if (stopped) return;
       self.postMessage({ type: "ERROR", message: String(error?.message ?? error) });
     });
+    return;
+  }
+
+  if (message.type === "RUN" && joined && lifecycle === "active") {
+    runJob(message);
     return;
   }
 

@@ -3,16 +3,21 @@ from __future__ import annotations
 
 import os
 import platform
+import ssl
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from .adapters.llama_cpp import LlamaCppAdapter
 from .benchmarks import BenchmarkObservation, BenchmarkStore, Workload
+from .decisions.runtime_dispatch import DecisionRuntimeDispatcher
 from .events import Event, EventStore, materialize
+from .hardware import hardware_fingerprint
 from .models import ExecutionMode, InferenceProfile, ModelArtifact, ResourceKind
 from .runtime import ExecutionRequest, ValidationDepth, ValidationState
 from .scheduler import MissionRequirements, Scheduler
+from .scheduler.dispatch import PlanAdmission, dispatch_selected
 from .validation import LayerState, ReferenceReport
 
 
@@ -85,8 +90,14 @@ class _ReferenceRun:
             participating_resources=[cpu.id],
             options={"model_path": self.options.model},
         )
-        self.validation = self.adapter.validate(self.profile)
+        self.validation = self.adapter.validate(self.profile).model_copy(update={
+            "hardware_fingerprint": hardware_fingerprint([self.vessel], self.profile.participating_resources)
+        })
         self.report.artifact["validation"] = self.validation.model_dump(mode="json")
+        if not self.validation.matches(self.profile, as_of=datetime.now(UTC)):
+            self.report.record(3, LayerState.FAIL_RUNTIME, "validation unavailable for this profile and time")
+            self.checkpoint()
+            return False
         if self.validation.state is ValidationState.SUPPORTED:
             self.report.record(3, LayerState.PASS, self.validation.rationale)
             self.report.record(4, LayerState.PASS, "GGUF artifact present")
@@ -122,8 +133,10 @@ class _ReferenceRun:
             self.report.set_layer(5, _failure_state(result), result.error_detail or "inference failed")
             self.checkpoint()
             return False
-        self.validation.depth = ValidationDepth.EXECUTION
-        self.validation.provenance = "measured"
+        # Preserve when this stronger validation first became available.
+        self.validation = self.validation.model_copy(update={
+            "depth": ValidationDepth.EXECUTION, "provenance": "measured", "timestamp": datetime.now(UTC),
+        })
         self.report.artifact["validation"] = self.validation.model_dump(mode="json")
         self.report.set_layer(5, LayerState.PASS, "normalized inference and model load succeeded")
         self.direct_result = result
@@ -132,11 +145,12 @@ class _ReferenceRun:
     def benchmark(self) -> BenchmarkStore | None:
         result = self.direct_result
         observation = BenchmarkObservation(
+            hardware_fingerprint=self.validation.hardware_fingerprint,
             runtime=result.runtime,
             profile=self.profile,
             plan_mode=ExecutionMode.LOCAL,
             resources=self.profile.participating_resources,
-            workload=Workload(name="exact-string", cold=True),
+            workload=Workload.from_timing("exact-string", result.timings),
             provenance="measured",
             load_seconds=result.timings.load_seconds,
             ttft_seconds=result.timings.ttft_seconds,
@@ -155,36 +169,44 @@ class _ReferenceRun:
             self.report.record(6, LayerState.FAIL_SYSTEM, "benchmark persistence/query returned no observation")
             self.checkpoint()
             return None
-        self.validation.depth = ValidationDepth.BENCHMARK
+        self.validation = self.validation.model_copy(update={
+            "depth": ValidationDepth.BENCHMARK, "timestamp": datetime.now(UTC),
+        })
         self.report.artifact["validation"] = self.validation.model_dump(mode="json")
         self.report.record(6, LayerState.PASS, "measured benchmark persisted and queried")
         return store
 
-    def scheduled(self, store: BenchmarkStore) -> bool:
+    def scheduled(self, store: BenchmarkStore, *, request: ExecutionRequest | None = None,
+                  governed: DecisionRuntimeDispatcher | None = None, connection: ssl.SSLSocket | None = None,
+                  mission: MissionRequirements | None = None) -> bool:
         scheduler = Scheduler(
             [self.vessel],
             benchmarks=store.query(self.profile.id),
             validations=[self.validation],
             current_runtimes=[self.adapter.identity()],
         )
-        selected = scheduler.select(
-            MissionRequirements(id="reference", allow_modes={ExecutionMode.LOCAL}),
-            [self.profile],
-        )
+        mission = mission or MissionRequirements(id="reference", allow_modes={ExecutionMode.LOCAL})
+        selected = scheduler.select(mission, [self.profile])
         self.report.artifact["selected_plan"] = selected.plan.model_dump()
         self.report.record(7, LayerState.PASS, "scheduler selected validated LOCAL resident plan")
-        request = ExecutionRequest(
-            request_id=str(uuid4()),
-            profile=self.profile,
-            prompt="Say hello.",
-            max_tokens=8,
-            timeout_seconds=self.options.timeout_seconds,
-        )
-        self.events.append(Event(event_type="decision", source="scheduler", payload={"plan_id": selected.plan.plan_id}))
-        self.events.append(Event(event_type="request", source="reference", payload={"request_id": request.request_id, "state": "started"}))
+        if request is None:
+            request = ExecutionRequest(
+                request_id=str(uuid4()),
+                profile=self.profile,
+                prompt="Say hello.",
+                max_tokens=8,
+                timeout_seconds=self.options.timeout_seconds,
+            )
+        self.events.append(Event(event_type="decision", source="scheduler", timestamp=selected.decision_time,
+                                 payload={"plan_id": selected.plan.plan_id}))
+        if not selected.plan.crew:
+            self.events.append(Event(event_type="request", source="reference", payload={"request_id": request.request_id, "state": "started"}))
         self.report.record(8, LayerState.UNKNOWN, "scheduled execution is in progress")
         self.checkpoint()
-        result = self.adapter.execute(request)
+        admission = PlanAdmission(scheduler, mission, self.profile,
+                                  refresh_inventory=lambda: ([_discover(self.options)], []))
+        result = dispatch_selected(selected, self.adapter, request, admission=admission,
+                                   governed=governed, connection=connection)
         if not result.success:
             self.report.set_layer(8, _failure_state(result), result.error_detail or "scheduled execution failed")
             self.report.artifact["execution_result"] = result.model_dump(mode="json")
