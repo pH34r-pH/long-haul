@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T11:20:08+00:00",
+    "updated_at": "2026-12-26T12:13:23+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
         "task": "lh-64-pilot",
-        "state": "historical_guard_end_to_end_timing"
+        "state": "matched_repository_attempt_accounting"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -19,14 +19,14 @@
         "state": "portfolio_ci_and_workflow_index_reconciliation"
       },
       {
-        "repository": "pH34r-pH/knowledge",
-        "task": "knowledge-42",
-        "state": "source_review_and_citation_acceptance"
+        "repository": "pH34r-pH/tone",
+        "task": "tone-18",
+        "state": "private_candidate_policy_and_lifecycle_checks"
       },
       {
-        "repository": "pH34r-pH/experiment-compiler",
-        "task": "compiler-150",
-        "state": "verification_receipts_and_lifecycle_admission"
+        "repository": "pH34r-pH/theorem-library",
+        "task": "theorem-20",
+        "state": "source_correspondence_environment_checks"
       }
     ]
   },
@@ -252,7 +252,7 @@
           "repository": "pH34r-pH/long-haul",
           "issue": 64,
           "status": "in_progress",
-          "scope": "Public known-answer development case in #460 only. Controlled workloads still depend on #245.",
+          "scope": "Known-answer case and timing in #460 and #462. Synthetic paired accounting cannot qualify controlled workloads, which still depend on #245.",
           "depends_on": [
             "lh-243-evaluator",
             "lh-244-pi-trace",
@@ -392,7 +392,7 @@
           "repository": "pH34r-pH/compiled-experiments",
           "issue": 7,
           "status": "in_progress",
-          "source_only": "PRs #20 and #21 require matching rebuild evidence and eight independent source-use decisions through publication preflight. The historical package remains unassessed for rights.",
+          "source_only": "PRs #20 and #21 require matching rebuild evidence and eight independent source-use decisions. PR #22 retains terminal receipts and rejects obsolete candidates. The historical package remains unassessed for rights.",
           "remaining": "Authentic source rights, separate independent qualification, producer attestation and protected owner dispatch still govern a real release.",
           "depends_on": [
             "compiler-150"
@@ -481,8 +481,12 @@
           "id": "knowledge-42",
           "repository": "pH34r-pH/knowledge",
           "issue": 42,
-          "status": "in_progress",
-          "scope": "Independent metadata and citation review in knowledge#84. Downstream artifacts still depend on Compiler #150.",
+          "status": "completed",
+          "scope": "Knowledge #84 and #85 passed the independent metadata, citation and Fleet intake checks. Downstream artifacts still depend on Compiler #150.",
+          "merge_commit": "58f7a4af1ca55b7bbfa6ebdc3e050636b5cec14d",
+          "evidence": [
+            "https://github.com/pH34r-pH/knowledge/issues/42#issuecomment-8092047989"
+          ],
           "depends_on": [
             "compiler-150"
           ],
@@ -492,7 +496,8 @@
           "id": "tone-18",
           "repository": "pH34r-pH/tone",
           "issue": 18,
-          "status": "queued",
+          "status": "in_progress",
+          "scope": "Synthetic private candidate checks only. Actual rights, derivative inventory and untouched material remain owner gates.",
           "depends_on": [
             "compiler-150"
           ],
@@ -502,7 +507,8 @@
           "id": "theorem-20",
           "repository": "pH34r-pH/theorem-library",
           "issue": 20,
-          "status": "queued",
+          "status": "in_progress",
+          "scope": "Source and environment associations in #35 only. Empirical applicability remains contingent on DSL evidence.",
           "depends_on": [
             "dsl-842"
           ],
@@ -3241,6 +3247,75 @@
       "checks_evidence": "https://github.com/pH34r-pH/knowledge/issues/42#issuecomment-8091692959",
       "evidence": "All three main workflows passed. The source report matched both reviews for 235 exact sources approved only for bibliographic indexing and search through 2027-01-25. Five revisions lost both uses.",
       "remaining": "The reader checks declared dependencies. Fourteen current claims require review. This change confers no right to train, publish or augment."
+    },
+    {
+      "at": "2026-12-26T11:59:41+00:00",
+      "task": "knowledge-42",
+      "status": "verified_and_closed",
+      "pull_request": 85,
+      "head": "2a49a7b01ad563d4bf844051c2b8522d4824110c",
+      "merge_commit": "58f7a4af1ca55b7bbfa6ebdc3e050636b5cec14d",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8092059341",
+      "checks_evidence": "https://github.com/pH34r-pH/knowledge/issues/42#issuecomment-8092047989",
+      "evidence": "All seven PR checks and three main workflows passed. Independently verified the 374-record intake and admission, exact support sets and stale-source rejection. Closed #42 with the residual evidence gaps explicit.",
+      "remaining": "Repeat source review before the January 26 expiry. Fourteen current claims still require review. No extra uses were granted."
+    },
+    {
+      "at": "2026-12-26T11:59:53+00:00",
+      "task": "compiler-150",
+      "status": "native_verification_handoff_merged",
+      "pull_request": 229,
+      "head": "987e2520ccadf3301c7ab77b050394e6acf768fc",
+      "merge_commit": "39a96dc2840c35c129cbf0d8dc10d12dd0e7d0d0",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8092406899",
+      "checks_evidence": "https://github.com/pH34r-pH/experiment-compiler/issues/150#issuecomment-8092200839",
+      "evidence": "Both main workflows passed. Malformed native results and a private-labeled package failed. The local handoff used synthetic native output, with real symlink checks across four Linux Python versions.",
+      "remaining": "A protected builder, admitted release and verified native signatures are still required for actual publication."
+    },
+    {
+      "at": "2026-12-26T12:00:09+00:00",
+      "task": "lh-64-pilot",
+      "status": "historical_timing_verified",
+      "pull_request": 462,
+      "head": "7246085496978b4a6c05a682c25b7993464444e1",
+      "merge_commit": "b832f0a27eac36ed4b6e6c5ad9f57ca3d7092b51",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8092406899",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8092256545",
+      "evidence": "All six main workflows passed. Separate Git and receipt readback confirmed 11.639 seconds elapsed, including 9.017 assigned to four phases, and rejected timing and identity substitutions.",
+      "remaining": "Known development case only. Tokens, energy and monetary costs are unmeasured. Matched evidence, full #245 qualification and a controlled pilot remain open."
+    },
+    {
+      "at": "2026-12-26T12:00:35+00:00",
+      "task": "tone-18",
+      "status": "private_evaluation_preflight_open",
+      "pull_request": 37,
+      "head": "0d6b50a5c6e7931377ea0e00fe464f51f1aba2c2",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8092406899",
+      "checks_evidence": "https://github.com/pH34r-pH/tone/pull/37",
+      "evidence": "Local synthetic release checks passed for all 97 corpus cases. Full suite passed 152 with one symlink skip on Windows.",
+      "remaining": "Hosted CI, source-owner decisions, derivative and deletion inventory, and independently frozen fresh holdouts are outstanding. No private release was admitted."
+    },
+    {
+      "at": "2026-12-26T12:12:48+00:00",
+      "task": "compiled-7",
+      "status": "terminal_archive_status_verified",
+      "pull_request": 22,
+      "head": "be03c5414b85eb8ea567e19745a3dbc8aa927bfa",
+      "merge_commit": "f434225d812c023e46aab70658bf2384d49b0ecb",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8092654633",
+      "checks_evidence": "https://github.com/pH34r-pH/compiled-experiments/issues/7#issuecomment-8092579978",
+      "evidence": "Both main workflows passed, including 88 archive checks. Staged or newly retracted packages cannot pass promotion. Remote heads are checked before the separate publication steps.",
+      "remaining": "Require real source rights, independent reconstruction, signed builder evidence, owner review of the decision and protected release. No publication or DOI occurred."
+    },
+    {
+      "at": "2026-12-26T12:13:23+00:00",
+      "task": "theorem-20",
+      "status": "environment_binding_in_progress",
+      "baseline_commit": "8603c320d04c1a64274ba0ff483f0f5d0f70326f",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8092654633",
+      "checks_evidence": "https://github.com/pH34r-pH/theorem-library/issues/35",
+      "evidence": "Existing content and index comparisons cover the public inventory. The dependency lock and Lean version do not yet affect most comparisons. Both baseline main workflows passed.",
+      "remaining": "Handle environment changes and attributed verification separately from formal execution. DSL applicability, external evidence, upstream rights and public releases retain independent gates."
     }
   ]
 }
