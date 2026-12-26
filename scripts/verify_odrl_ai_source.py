@@ -11,6 +11,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "contracts/resource-policy/odrl-ai-source-pin.json"
 ACTIONS = ("ai-training", "ai-train-gen", "ai-augment", "data-mining", "search", "index")
+ACTION_REFERENCES = {
+    ("generative-ai-training" if action == "ai-train-gen" else action): "http://www.w3.org/ns/odrl/2/" + action
+    for action in ACTIONS
+}
 FILES = {"index.html": "ai-vocab/index.html", "ai-vocab.ttl": "ai-vocab/ai-vocab.ttl"}
 
 
@@ -50,6 +54,9 @@ def _verify_actions(html: str) -> None:
 def verify_sources(manifest: dict, source_dir: Path) -> dict:
     revision, files, content = _source_files(manifest, source_dir)
     _verify_actions(content["index.html"])
+    # Older source pins predate the informational crosswalk. Never infer new policy semantics from it.
+    if "action_references" in manifest and manifest["action_references"] != ACTION_REFERENCES:
+        raise ValueError("draft action references differ from the reviewed terms")
     ttl = content["ai-vocab.ttl"]
     statements = [line.strip() for line in ttl.splitlines() if line.strip() and not line.lstrip().startswith("#")]
     if "TODO" not in ttl or any(not re.fullmatch(r"PREFIX\s+[A-Za-z][\w-]*:\s*<[^>]+>", line, re.IGNORECASE)

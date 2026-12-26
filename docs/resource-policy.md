@@ -15,7 +15,7 @@ The profile follows the W3C Profiles Vocabulary pattern. It composes existing st
 |---|---|
 | Application-profile identity and resources | W3C PROF and `dct:conformsTo` |
 | Permission, prohibition, duty, constraint | W3C ODRL 2.2 |
-| AI-specific actions | Version-pinned ODRL AI Vocabulary |
+| AI-specific actions | [Local action identifiers with pinned ODRL AI draft references](resource-policy-native-odrl.md#draft-action-references) |
 | Source and transformation lineage | W3C PROV-O |
 | Catalog/resource/distribution metadata | DCAT 3 and Dublin Core |
 | Privacy, purpose, processing, consent, retention | Version-pinned DPV 2.0 profile |
