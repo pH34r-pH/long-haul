@@ -19,6 +19,29 @@ The current source must qualify again on its exact head. Independent evaluator
 acceptance remains separate from both.
 The existing legacy Pi prompt/tool helper is not replaced by this slice.
 
+The public arithmetic repair selects a policy-admitted excerpt from the
+frozen base commit before freezing the worker input. The checkout already
+contains a later answer. The test checks that the selected text contains
+only the original operation. The ordinary fixture and Pi use the same
+context selection and replay checks.
+
+The hosted repair produces three related JSON records. The existing
+normalized result and events describe the worker, and the packet describes
+the independent evaluator. The bounded
+`actual-pi-synthetic-provider-readback-v1` record gives the public task
+projection, the original result and packet fingerprints, the candidate,
+contract, trace and evaluator identities, and the observed progress replay.
+Match all three to one reviewed job and source revision. Verify the digest
+of the retained trace and both original fingerprints before relying on a
+reconstruction. A later digest computed from a copy cannot replace an
+absent original pin.
+
+Only the independent evaluator decides acceptance of the candidate. The
+worker reports `not_evaluated` even on a successful repair. The fixture
+uses a synthetic provider and a public arithmetic task. It establishes no
+model competence, real-task result, reuse permission or right to publish
+other traces. The summary excludes the evaluator body and raw prompt.
+
 ## Admission and privacy
 
 An authenticated caller supplies the exact WorkContract, WorkSession, harness
