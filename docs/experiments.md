@@ -92,6 +92,50 @@ python -m pytest -q tests/test_repository_attempt.py
 
 This fixture covers the Linux hermetic evidence flow for P0. Runtime isolation, real Pi execution, and scored comparisons have separate qualification gates. [Repository benchmark](https://github.com/pH34r-pH/long-haul/issues/64)
 
+### Read back matched assignments
+
+Use [repository accounting](../src/long_haul/experiments/repository_accounting.py)
+for one fixed repository contract and evaluator, with one attempt for each
+replicate in arms A (single worker), B (reliability controls) and E
+(structured crew). The labels describe a study plan. The reader cannot
+establish which treatment ran or whether costs were measured fairly.
+
+1. Fix the task, evaluator, budgets, stopping rule and cost conversion.
+   Retain the ordered `Assignment` roster and its `roster_fingerprint`
+   independently before execution. Each replicate needs all three arms
+   and each attempt needs a unique ID.
+2. Verify semantic traces and retain result and independent evaluator
+   packet fingerprints under trusted control. Supply one `AttemptEvidence`
+   per planned ID. Use explicit missing evidence for an unobserved return
+   and keep any measured expense. An omitted row, changed assignment,
+   mismatched evaluator, stale pin or different candidate is an error.
+3. Call `account_repository_attempts` with the original contract, evaluator,
+   roster, observations and `expected_roster_fingerprint`. Preserve the
+   returned `report()` alongside the original observations. It gives the
+   outcome, terminal, evidence pins and cost components in roster order.
+   Retain the underlying identity and usage receipts separately.
+
+One acceptance is the value unit. A valid rejection scores zero. Subtract
+each assignment's execution cost once. E also requires a separate coordination
+cost, excluded from execution cost. For A and B, include all costs in execution
+and leave the separate field absent. Zero is a measured value. Use `None`
+for an unknown charge. A missing, failed, invalid or incomplete assignment,
+or a required unknown charge, withholds that arm's net value and the paired
+comparison. Observed costs and counts of unpriced components remain visible.
+
+Arm net values are **sums**. The paired value is a **mean**. For each arm,
+average acceptance less execution cost across replicates. Subtract the
+better of the two baseline means and mean E coordination cost from the E
+mean. Negative values are retained. The [synthetic cases](../tests/test_repository_paired_accounting.py)
+exercise independent evaluator decisions, missing returns, incomplete
+pricing, a negative total and a comparison where choosing a different
+baseline for each replicate would give the wrong answer.
+
+This check does not run workers or fit weights. It gives no uncertainty
+estimate or held-out performance claim. Multi-attempt campaigns, actual
+resource measurements, ablations and independent workload admission
+remain separate requirements.
+
 ## Held-out transfer evidence boundary
 
 `long_haul.experiments.transfer.freeze_transfer_view` reads explicitly selected observation IDs from the existing benchmark store and returns immutable serialized copies plus a digest. A typed vessel inventory binds every selected resource to a unique owner. Source observations must exclude all resources on the target vessel, including cross-node placements; calibration observations may use any subset of its resources and must fit the declared observation-count budget. Unknown or ambiguous ownership is rejected. Selected observations require bound runtime version/build, artifact revision, profile and exact resource identities. The digest includes the ordered selections, contents, target, ownership map, budget, and a canonical stable-facts projection of vessel class, nominal resource kind/model/architecture/capacity, and in-vessel link endpoints, kind and directness. `stable_facts()` returns a fresh copy for each policy. Names, notes, metadata, measured link rates, latency, paths and lease state are excluded; unknown nominal values remain unknown. These facts are supplied by the trusted inventory and are not proof of measured capability. An offline comparison can check that policies used the same frozen view. Unselected target outcomes are not returned. Fixture provenance is retained; it is not converted into measurement.
