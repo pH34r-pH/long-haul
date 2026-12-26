@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T10:47:29+00:00",
+    "updated_at": "2026-12-26T11:20:08+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
         "task": "lh-64-pilot",
-        "state": "historical_guard_known_answer_pi_replay"
+        "state": "historical_guard_end_to_end_timing"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -19,14 +19,14 @@
         "state": "portfolio_ci_and_workflow_index_reconciliation"
       },
       {
-        "repository": "pH34r-pH/domain-scaling-lab",
-        "task": "dsl-842",
-        "state": "cpu_regression_ci_and_retained_evidence_checks"
+        "repository": "pH34r-pH/knowledge",
+        "task": "knowledge-42",
+        "state": "source_review_and_citation_acceptance"
       },
       {
         "repository": "pH34r-pH/experiment-compiler",
         "task": "compiler-150",
-        "state": "synthetic_campaign_attempt_accounting"
+        "state": "verification_receipts_and_lifecycle_admission"
       }
     ]
   },
@@ -251,7 +251,8 @@
           "id": "lh-64-pilot",
           "repository": "pH34r-pH/long-haul",
           "issue": 64,
-          "status": "queued",
+          "status": "in_progress",
+          "scope": "Public known-answer development case in #460 only. Controlled workloads still depend on #245.",
           "depends_on": [
             "lh-243-evaluator",
             "lh-244-pi-trace",
@@ -480,7 +481,8 @@
           "id": "knowledge-42",
           "repository": "pH34r-pH/knowledge",
           "issue": 42,
-          "status": "queued",
+          "status": "in_progress",
+          "scope": "Independent metadata and citation review in knowledge#84. Downstream artifacts still depend on Compiler #150.",
           "depends_on": [
             "compiler-150"
           ],
@@ -3203,6 +3205,42 @@
       "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8091123954",
       "evidence": "Six main workflows passed. Native Pi applied a known historical repair. Independent evaluation rejected the control and accepted the exact resumed candidate. Both Git trees were reconstructed offline.",
       "remaining": "Public development case only. The answer was known. Controlled held-out tasks, model comparisons and complete aggregate costs remain open."
+    },
+    {
+      "at": "2026-12-26T11:20:06+00:00",
+      "task": "compiler-150",
+      "status": "synthetic_campaign_fixtures_merged",
+      "pull_request": 228,
+      "head": "7aa8befbf8763eda94bf6899cea7fe98be4e28f1",
+      "merge_commit": "29f5c16872824226eed66cdff34fd9a24a9e4a6b",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8091700582",
+      "checks_evidence": "https://github.com/pH34r-pH/experiment-compiler/issues/152#issuecomment-8091649917",
+      "evidence": "Both main workflows passed. The campaign fixtures separate optimization seeds from retries and preserve unavailable controls, partial attempts and derivative lineage.",
+      "remaining": "Synthetic accounting only. Real studies, externally verified source evidence and publication authority remain separate."
+    },
+    {
+      "at": "2026-12-26T11:20:07+00:00",
+      "task": "lh-248-interchange",
+      "status": "context_request_identity_merged",
+      "pull_request": 461,
+      "head": "704a3381bf6126d69fbabb16b390d2b01b4f1659",
+      "merge_commit": "d862e5b9cabca3025c71265e4ceb2043d065e649",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8091700582",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8091649687",
+      "evidence": "All six main workflows passed. Context v2 binds each action, request and evaluator. Native Pi and independent candidate and trajectory checks passed.",
+      "remaining": "Historical v1 remains readable. A current delivery requires a fresh authorized selection. Other consumer and standards projections remain open."
+    },
+    {
+      "at": "2026-12-26T11:20:08+00:00",
+      "task": "knowledge-42",
+      "status": "exact_citation_review_merged",
+      "pull_request": 84,
+      "head": "a759f9ea1ba8b2b7fb81d16c130b2993175efd7d",
+      "merge_commit": "7f9fc96ccb4d3cfff5011c585dc04e9138eebe74",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8091700582",
+      "checks_evidence": "https://github.com/pH34r-pH/knowledge/issues/42#issuecomment-8091692959",
+      "evidence": "All three main workflows passed. The source report matched both reviews for 235 exact sources approved only for bibliographic indexing and search through 2027-01-25. Five revisions lost both uses.",
+      "remaining": "The reader checks declared dependencies. Fourteen current claims require review. This change confers no right to train, publish or augment."
     }
   ]
 }

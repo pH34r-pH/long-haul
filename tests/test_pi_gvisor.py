@@ -1,6 +1,7 @@
 """Required hosted gate: actual pinned Pi + deterministic provider, not a real LLM."""
 import json
 import os
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 from historical_guard_fixture import BASE_COMMIT, BASE_TREE, DRIVER, GUARD
 from historical_guard_fixture import PLAN as GUARD_PLAN
 from historical_guard_profile import PARTITION, REPAIR, guard_task
+from historical_guard_timing import GuardTiming
 from pi_worker_fixture import PLAN, admit_prompt, worker_setup
 from repository_evaluator_fixture import PROGRAM, environment, evaluator_recovery_root
 from repository_qualification_fixture import public_fixture_readback
@@ -156,9 +158,10 @@ def test_revoked_projection_is_denied_before_worker_launch(tmp_path):
     assert worker.lease_releasable and worker.pending_recovery is None
 
 
-def _resume_after_edit(tmp_path, worker, request):
+def _resume_after_edit(tmp_path, worker, request, timing=None):
     store = EventStore(tmp_path / "history.jsonl")
-    previous, events, snapshot = worker.run(replace(request, event_store=store))
+    with timing.stage("first_worker") if timing else nullcontext():
+        previous, events, snapshot = worker.run(replace(request, event_store=store))
     first_native = worker.last_native_session_tag
     assert previous.terminal == "settled" and snapshot is not None
     path, = request.registry
@@ -179,9 +182,10 @@ def _resume_after_edit(tmp_path, worker, request):
     resource = request.registry[path]
     registry = {path: replace(resource, derived=worker.last_derived_bindings[path])}
     prompt = lambda now: pi_prompt(contract, digest, session=fresh, evaluation_time=now)
-    resumed, new_events, candidate = worker.run(replace(request, base=snapshot, normalizer=normalizer,
-        registry=registry, prompt=prompt, synthetic=plan, event_store=store,
-        prompt_admission=admit_prompt(normalizer, prompt(datetime.now(UTC)))))
+    with timing.stage("resumed_worker") if timing else nullcontext():
+        resumed, new_events, candidate = worker.run(replace(request, base=snapshot, normalizer=normalizer,
+            registry=registry, prompt=prompt, synthetic=plan, event_store=store,
+            prompt_admission=admit_prompt(normalizer, prompt(datetime.now(UTC)))))
     assert resumed.terminal == "settled" and candidate.candidate == snapshot.candidate
     assert resumed.attempt.session_id != old.session_id and worker.last_native_session_tag != first_native
     assert resumed.attempt.previous_attempt.digest == previous.fingerprint and resumed.attempt.checkpoint
@@ -224,6 +228,14 @@ def _guard_replay(result, events, actions):
 
 
 def test_actual_pi_historical_guard_known_answer_and_fresh_evaluation(tmp_path):
+    timing = GuardTiming()
+    try:
+        _historical_guard_exercise(tmp_path, timing)
+    finally:
+        print(json.dumps(timing.finish()))
+
+
+def _historical_guard_exercise(tmp_path, timing):
     worker, request, profile = worker_setup(tmp_path, GUARD_PLAN, select_base=True, task=guard_task)
     contract = request.normalizer.contract
     task = contract.repository_work
@@ -233,7 +245,7 @@ def test_actual_pi_historical_guard_known_answer_and_fresh_evaluation(tmp_path):
     assert content_digest(request.base.contents[GUARD]) == (
         "sha256:5a852ba20053a25c22eb015cdf0c9267b2ee8294421feaa8099db9245ef4462c"
     )
-    first, edits, resumed, reads, candidate, store = _resume_after_edit(tmp_path, worker, request)
+    first, edits, resumed, reads, candidate, store = _resume_after_edit(tmp_path, worker, request, timing)
     assert [event.tool for event in edits if event.phase == "end"] == ["read", "edit"]
     assert [event.tool for event in reads if event.phase == "end"] == ["read"]
     assert candidate.candidate.changed_paths == (GUARD,)
@@ -244,18 +256,23 @@ def test_actual_pi_historical_guard_known_answer_and_fresh_evaluation(tmp_path):
     # Run controls after both worker sessions. No oracle feedback can select another edit.
     sandbox = DockerGVisorSandbox(environment(), Path(os.environ["LONG_HAUL_RUNSC"]),
                                  recovery_root=evaluator_recovery_root(tmp_path))
-    control, rejected = RepositoryEvaluationRunner(sandbox).evaluate(
-        contract, request.base, profile, attempt_id="historical-base-control", packet_id="unchanged-base",
-    )
+    with timing.stage("control_evaluator") as stage:
+        control, rejected = RepositoryEvaluationRunner(sandbox).evaluate(
+            contract, request.base, profile, attempt_id="historical-base-control", packet_id="unchanged-base",
+        )
+        stage.disposition = rejected.disposition.value
     assert control.validity == "valid" and rejected.disposition.value == "REJECTED"
     assert [c.outcome for c in control.checks] == ["fail", "fail", "pass", "pass"]
-    binding, disposition = _evaluate_binding(contract, profile, sandbox, candidate, resumed, reads, resumed.fingerprint)
+    with timing.stage("candidate_evaluator_readback") as stage:
+        binding, disposition = _evaluate_binding(
+            contract, profile, sandbox, candidate, resumed, reads, resumed.fingerprint)
+        stage.disposition = disposition
     packet = binding.packet
     assert packet.evidence.attempt_id == resumed.attempt.attempt_id != first.attempt.attempt_id
     assert packet.candidate == candidate.candidate
     assert [c.outcome for c in packet.checks] == ["pass"] * 4
     # Publish only fixed public identities and measured outcomes, never source, prompts or commands.
-    print(json.dumps({
+    summary = json.dumps({
         "qualification": "historical-guard-development-v1", "real_model": False, "known_answer": True,
         "historical_commit": BASE_COMMIT, "historical_tree": BASE_TREE, "partition": PARTITION.digest,
         "task": task.fingerprint, "base": task.source.model_dump(mode="json"),
@@ -268,4 +285,6 @@ def test_actual_pi_historical_guard_known_answer_and_fresh_evaluation(tmp_path):
         "tree": candidate.candidate.source.tree, "file": content_digest(candidate.contents[GUARD]),
         "evaluator": profile.fingerprint, "packet": packet.fingerprint,
         "outcomes": [c.outcome for c in packet.checks], "disposition": disposition,
-    }))
+    })
+    print(summary)
+    timing.summary(summary.encode("utf-8"))
