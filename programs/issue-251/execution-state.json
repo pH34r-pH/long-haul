@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T12:43:04+00:00",
+    "updated_at": "2026-12-26T13:10:26+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
-        "task": "lh-245-security",
-        "state": "synthetic_cleanup_qualification"
+        "task": "lh-248-interchange",
+        "state": "independent_rdf_readback"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -24,9 +24,9 @@
         "state": "private_candidate_policy_and_lifecycle_checks"
       },
       {
-        "repository": "pH34r-pH/theorem-library",
-        "task": "theorem-20",
-        "state": "attributed_source_evidence_and_packaging"
+        "repository": "pH34r-pH/nacre-recall",
+        "task": "nacre-24",
+        "state": "synthetic_reference_admission_recheck"
       }
     ]
   },
@@ -188,8 +188,18 @@
           ],
           "acceptance": "Repository worker profile fails safely under prompt injection, path, dependency, tool-shim, credential, network, and resource attacks.",
           "baseline_commit": "6de4e4be835c92e5bdad35e284b81e9f51f92662",
-          "local_scope": "Local recovery and bounded attempt identity. Aggregate wall deadlines, private admission and independent host safety remain open.",
+          "local_scope": "A shared evaluation deadline and synthetic recovery checks retain unresolved holds. Live ownership, reclamation, private admission and independent host safety remain open.",
           "last_merged_slice": {
+            "pull_request": 464,
+            "checked_head": "4b8540a94d6fcb03a809df656b7f420eb4e4340c",
+            "merge_commit": "162826888549dadbc10d4b1d9a72cd5603c11235",
+            "pi_gvisor_run": 51950569886,
+            "evaluator_run": 51950569870,
+            "main_checks": "CI 51950569883, Pi, evaluator, governance, requirements and Azure passed",
+            "review_rule": "owner_authorized_admin_bypass",
+            "issue": "open"
+          },
+          "bounded_attempt_slice": {
             "pull_request": 457,
             "checked_head": "a1225c083699bd4f46d0604bab3cc696f4e30964",
             "merge_commit": "ae265a6071d2f0415f0f007eea9dba8d0e28b042",
@@ -252,7 +262,7 @@
           "repository": "pH34r-pH/long-haul",
           "issue": 64,
           "status": "in_progress",
-          "scope": "Known-answer case and timing in #460 and #462. Synthetic paired accounting cannot qualify controlled workloads, which still depend on #245.",
+          "scope": "Known-answer case and timing in #460 and #462. Paired accounting in #463 preserves missing and negative outcomes. Controlled workloads still depend on #245.",
           "depends_on": [
             "lh-243-evaluator",
             "lh-244-pi-trace",
@@ -508,7 +518,7 @@
           "repository": "pH34r-pH/theorem-library",
           "issue": 20,
           "status": "in_progress",
-          "scope": "Source and environment associations in #35 only. Empirical applicability remains contingent on DSL evidence.",
+          "scope": "Source pilot #35 closed after #37 and #38. Study applicability, broader mutation and retained release evidence remain separate.",
           "depends_on": [
             "dsl-842"
           ],
@@ -533,7 +543,9 @@
           "id": "dae-37",
           "repository": "pH34r-pH/discursive-affective-epistemology",
           "issue": 37,
-          "status": "queued",
+          "status": "in_progress",
+          "baseline_commit": "b786470dd925c3d619b65bd0441426bb69a2061e",
+          "scope": "Synthetic receipt reproduction and source review chronology only. Real source admission, blinded independent ratings and scientific review remain external.",
           "depends_on": [
             "knowledge-42"
           ],
@@ -550,7 +562,9 @@
           "id": "nacre-24",
           "repository": "pH34r-pH/nacre-recall",
           "issue": 24,
-          "status": "queued",
+          "status": "in_progress",
+          "baseline_commit": "b4bb4f436f6b5329f8178aea05dd4c960befeb3b",
+          "scope": "Verify the reference manifest consumer against merged producer #326. Live contribution and longitudinal capture still depend on controlled trials.",
           "depends_on": [
             "compiler-150",
             "lh-64-pilot"
@@ -3350,6 +3364,64 @@
       "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/245",
       "evidence": "Existing recovery tests check several unresolved operations. Collect seven simulated cleanup decisions with their fresh-evaluation and retention outcomes. Exercise a separate clean control on POSIX.",
       "remaining": "Keep all holds in place. A synthetic control gives no evidence of live cleanup, settlement, reclamation, containment or eligibility to use private data."
+    },
+    {
+      "at": "2026-12-26T13:05:35+00:00",
+      "task": "lh-245-security",
+      "status": "synthetic_cleanup_verified",
+      "pull_request": 464,
+      "head": "4b8540a94d6fcb03a809df656b7f420eb4e4340c",
+      "merge_commit": "162826888549dadbc10d4b1d9a72cd5603c11235",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/245#issuecomment-8093693178",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/51950569886/job/160621319784",
+      "evidence": "Seven unresolved synthetic outcomes kept their lease and workspace and blocked retries. A separate POSIX clean control completed twice. Both Linux configurations passed 1,980 tests each. All six main workflows passed.",
+      "remaining": "Retain the existing live host, reclamation, retention, private authority and isolation gates. Controller fixtures never settle real holds."
+    },
+    {
+      "at": "2026-12-26T13:05:37+00:00",
+      "task": "theorem-20",
+      "status": "source_pilot_35_closed",
+      "pull_request": 38,
+      "head": "2c5cdf77bebd8e0851646cd70d45660292bfec4a",
+      "merge_commit": "4a2acf8a17d10c13a98b29fe42b0f9c048cd2e9c",
+      "journal": "https://github.com/pH34r-pH/theorem-library/issues/35#issuecomment-8093614348",
+      "checks_evidence": "https://github.com/pH34r-pH/theorem-library/actions/runs/51950762029/job/160621912385",
+      "evidence": "The 24 public objects matched their reviewed subjects. Two builds of the scoped metadata package for the merged tree were identical. Both workflows passed, including 55 hosted tests and 67 public declaration bindings. Child #35 closed.",
+      "remaining": "This packages source observations only. Zero local external proof replays. Empirical applicability, the broader mutation campaign and protected release evidence retain their own gates."
+    },
+    {
+      "at": "2026-12-26T13:05:38+00:00",
+      "task": "dae-37",
+      "status": "synthetic_reproduction_pr_open",
+      "baseline_commit": "b786470dd925c3d619b65bd0441426bb69a2061e",
+      "pull_request": 46,
+      "head": "9b2ae461a9da95415ebea819993d05f28bf4319f",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8093707560",
+      "checks_evidence": "https://github.com/pH34r-pH/discursive-affective-epistemology/pull/46",
+      "evidence": "Reproduced unchanged synthetic results and rejected rehashed altered metrics, changed ratings and premature submissions. The candidate passed 44 local tests.",
+      "remaining": "Private CI, real source admission and independently reviewed ratings remain open. The pending living specification has a separate CLI fixture change."
+    },
+    {
+      "at": "2026-12-26T13:05:39+00:00",
+      "task": "lh-248-interchange",
+      "status": "rdf_readback_in_progress",
+      "baseline_commit": "162826888549dadbc10d4b1d9a72cd5603c11235",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8093707560",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/248",
+      "evidence": "The existing importer and exporter share the same compact representation. Exercise a separate RDF reader against a synthetic source policy and retain the expected digest independently.",
+      "remaining": "The graph check cannot authenticate a caller, extend a permission or qualify a real downstream dataset or runtime."
+    },
+    {
+      "at": "2026-12-26T13:10:26+00:00",
+      "task": "nacre-24",
+      "status": "producer_merged_consumer_rechecking",
+      "baseline_commit": "b4bb4f436f6b5329f8178aea05dd4c960befeb3b",
+      "pull_request": 29,
+      "head": "1bddf56b7e55966572efeaedd7d5dc72fe1d095b",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8093816338",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/pull/326",
+      "evidence": "The producer merged at 198c9a495de9c4785ec0f9d5c9764cb57e6228a6. Recheck the consumer against current main and the newer Pi fixture. DAE #46 is parked in the private queue.",
+      "remaining": "Verify the integrated consumer on Linux. No private source use, real task benefit, new memory authority or independent capture qualification follows."
     }
   ]
 }
