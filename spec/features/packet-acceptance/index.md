@@ -33,7 +33,7 @@ or candidate needs new evidence. Old packets remain readable.
 
 | ID | Requirement |
 | --- | --- |
-| PA-FR-001 | Generic evaluation must freeze the validated contract before checking a candidate. The v2 fingerprint covers every serialized contract field including nested predicates, scope and budget. |
+| PA-FR-001 | Generic evaluation must freeze the validated contract before checking a candidate. The wall budget is a finite positive number of seconds. The v2 fingerprint covers every serialized contract field including nested predicates, scope and budget. |
 | PA-FR-002 | A command and an artifact path on the same predicate must stop generic evaluation and local preflight before any check runs. The contract remains readable. Previously recorded passes with ambiguous actions cannot establish acceptance. |
 | PA-FR-003 | Before and after candidate fingerprints must match the candidate supplied by the reader. An independent evaluator identity and attempt ID must agree with the packet. A different contract ID is an input error. |
 | PA-FR-004 | Checks must cover the exact predicate IDs and commands with no duplicates. Verified and unresolved lists must agree with the check states. A reference to a separate repository evaluator cannot be completed by a generic checker. |

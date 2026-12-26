@@ -6,22 +6,22 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T09:18:22+00:00",
+    "updated_at": "2026-12-26T09:57:30+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
-        "task": "lh-248-interchange",
-        "state": "shared_source_policy_intersection_and_consumer_tests"
+        "task": "lh-245-security",
+        "state": "aggregate_evaluator_deadline_and_cleanup"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
         "task": "fleet-1612",
-        "state": "historical_receipt_verification_and_closed_admission"
+        "state": "portfolio_historical_admission_reconciliation"
       },
       {
         "repository": "pH34r-pH/domain-scaling-lab",
         "task": "dsl-842",
-        "state": "cpu_numerical_regression_validation"
+        "state": "cpu_regression_ci_and_retained_evidence_checks"
       },
       {
         "repository": "pH34r-pH/blue-swallow-wardriver",
@@ -3146,6 +3146,39 @@
       "checks_evidence": "https://github.com/pH34r-pH/blue-swallow-wardriver/issues/548#issuecomment-8086879049",
       "evidence": "Seven applicable PR checks passed. The combined merge tree matched the tested source. All 340 legacy JVM tests passed.",
       "remaining": "No Android process, KeyStore, pressure, recovery, physical device or production qualification."
+    },
+    {
+      "at": "2026-12-26T09:57:28+00:00",
+      "task": "fleet-1612",
+      "status": "historical_host_proof_merged",
+      "pull_request": 1827,
+      "head": "2b3aa37d11f0bf4182a7bebefaee251f15511c03",
+      "merge_commit": "2632532d7020e080b46a4cca04612394a8cdd10d",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8090238998",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/issues/1530#issuecomment-8088110188",
+      "evidence": "Eleven applicable PR checks and all six main workflows passed. Linux exercised the historical route and Windows tested the full adapter.",
+      "remaining": "Prior source identity cannot authorize a new host or prove a live recovery."
+    },
+    {
+      "at": "2026-12-26T09:57:29+00:00",
+      "task": "lh-248-interchange",
+      "status": "complete_source_intersection_merged",
+      "pull_request": 458,
+      "head": "f725da7746c1ecfb1d4efdaf686c3c20f62a422d",
+      "merge_commit": "db9232c67ef0a0faa2ee982891679b8548623dea",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8090238998",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8090234559",
+      "evidence": "Fourteen applicable PR checks and all six main workflows passed. The fresh synthetic Pi ZIP matched independent reconstruction and Compiler verification at SHA-256 b1e5e24d41a8939ecb8f24496828123aef73036bf1eb88430ae128d47fa83b2c.",
+      "remaining": "Per-action context provenance, other consumers and conformance remain open."
+    },
+    {
+      "at": "2026-12-26T09:57:30+00:00",
+      "task": "dsl-842",
+      "status": "retained_radix_coverage_checked",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8090238998",
+      "checks_evidence": "https://github.com/pH34r-pH/domain-scaling-lab/issues/842#issuecomment-8089856390",
+      "evidence": "Six DSL tests and four Compiler tests passed. All four primary pairs were measured and none met the validation rule.",
+      "remaining": "Screening bytes are unavailable. The later control supplement and separate optimizer studies retain their own chronology."
     }
   ]
 }

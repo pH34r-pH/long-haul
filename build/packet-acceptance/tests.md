@@ -11,7 +11,7 @@ The tests supply their own expected identities and read-only targets.
 
 | Case | Requirements | Stimulus | Expected observable result |
 | --- | --- | --- | --- |
-| PA-001 | PA-FR-001, PA-SC-001 | Independently hash a nested contract. Alter the original scope, budget, failure predicate or command while retaining its ID. | The original digest agrees, and no modified contract receives the prior pass. |
+| PA-001 | PA-FR-001, PA-SC-001 | Independently hash a nested contract. Alter the original scope, budget, failure predicate or command while retaining its ID. Exercise integer and fractional wall seconds, booleans, strings, infinity, NaN and nonpositive limits. | The original digest agrees, and no modified contract receives the prior pass. Only finite positive numeric wall budgets validate. |
 | PA-002 | PA-FR-002, PA-SC-001 | Combine an artifact path and a passing command after an ordinary check. Try generic evaluation, local preflight and a previously recorded pass. Then split the requirements. | No target method runs for the mixed input. The old pass is incomplete. The separate missing file rejects the work. |
 | PA-003 | PA-FR-003, PA-SC-001 | Change the target during a check. Supply a substituted evaluator, missing attempt or different contract. | Neither candidate can reuse a moving result. Missing or mismatched context prevents acceptance. A different contract ID raises an input error. |
 | PA-004 | PA-FR-004, PA-SC-001 | Remove, duplicate or relabel a check, contradict a summary or report a repository-only predicate as passed. | Duplicate observations raise an error. Each other contradiction prevents acceptance. |

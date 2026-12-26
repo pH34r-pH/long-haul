@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import selectors
 import subprocess
@@ -47,6 +48,10 @@ class SandboxResult:
 
 class _ClientCleanupError(subprocess.SubprocessError):
     """The control or attach client could not be cleaned up."""
+
+
+class BudgetExpiredBeforeLaunch(Exception):
+    """The deadline expired before any container creation was attempted."""
 
 
 class SandboxAdapter(Protocol):
@@ -128,16 +133,21 @@ class DockerGVisorSandbox:
         digest = content_digest(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode())
         return DigestReference(reference="urn:long-haul:docker-gvisor-v1", digest=digest)
 
-    def _control(self, *arguments):
+    def _control(self, *arguments, deadline=None):
         with tempfile.TemporaryDirectory(prefix="long-haul-docker-config-") as config:
             argv = [str(self.docker_path), "--config", config, *arguments]
+            timeout = 15
+            if deadline is not None:
+                timeout = min(timeout, deadline - time.monotonic())
+                if timeout <= 0:
+                    raise BudgetExpiredBeforeLaunch()
             result = bounded_process.run_bounded(
-                argv, env=_control_environment(), timeout=15, max_output_bytes=CONTROL_OUTPUT_BYTES,
+                argv, env=_control_environment(), timeout=timeout, max_output_bytes=CONTROL_OUTPUT_BYTES,
             )
         if result.status == "cleanup_failed":
             raise _ClientCleanupError("sandbox control process cleanup failed")
         if result.status == "timeout":
-            raise subprocess.TimeoutExpired(argv, 15)
+            raise subprocess.TimeoutExpired(argv, timeout)
         if result.status != "completed":
             raise ValueError(f"sandbox control failed: {result.status}")
         if result.returncode != 0:
@@ -221,6 +231,16 @@ class DockerGVisorSandbox:
             raise ValueError("evaluator container removal unconfirmed")
 
     def execute(self, candidate, command, *, recovery_id=None):
+        return self._execute_sandbox(candidate, command, recovery_id, None)
+
+    def execute_before(self, candidate, command, *, deadline, recovery_id=None):
+        if type(deadline) not in (int, float) or not math.isfinite(deadline):
+            raise ValueError("sandbox deadline must be finite")
+        if time.monotonic() >= deadline:
+            raise BudgetExpiredBeforeLaunch()
+        return self._execute_sandbox(candidate, command, recovery_id, deadline)
+
+    def _execute_sandbox(self, candidate, command, recovery_id, deadline):
         container = None
         result = SandboxResult("invalid", diagnostic="sandbox_invalid", outputs_observed=False)
         removed = False
@@ -228,7 +248,8 @@ class DockerGVisorSandbox:
             arguments = self._create_arguments(candidate, command)
             if recovery_id is not None:
                 arguments.insert(1, "--label=dev.ph34r.long-haul.evaluation=" + recovery_id)
-            candidate_id = self._control(*arguments).strip()
+            options = {"deadline": deadline} if deadline is not None else {}
+            candidate_id = self._control(*arguments, **options).strip()
             if len(candidate_id) != 64 or any(c not in "0123456789abcdef" for c in candidate_id):
                 raise ValueError("malformed sandbox container identity")
             # A create response alone cannot authorize removal of an unrelated container.
@@ -237,7 +258,8 @@ class DockerGVisorSandbox:
             container = candidate_id
             if recovery_id is None:
                 self._verify_configuration(container, candidate)
-            result = self._execute(container, command)
+            # Inspection and removal must remain possible even after the cutoff.
+            result = self._execute(container, command, **options)
         except _ClientCleanupError:
             result = SandboxResult("invalid", diagnostic="cleanup_failed", outputs_observed=False)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
@@ -263,12 +285,18 @@ class DockerGVisorSandbox:
                 if not bounded_process.cleanup_process_group(process):
                     raise _ClientCleanupError("sandbox attach process cleanup failed")
 
-    def _execute(self, container, command):
+    def _execute(self, container, command, *, deadline=None):
+        started = time.monotonic()
+        limit = started + self.environment.limits.wall_seconds
+        deadline = min(deadline, limit) if deadline is not None else limit
+        if started >= deadline:
+            return SandboxResult("timeout", outputs_observed=False)
         with self._attached_process(container) as process:
-            deadline = time.monotonic() + self.environment.limits.wall_seconds
             startup = _startup_receipt(process, deadline)
+            if time.monotonic() >= deadline:
+                return SandboxResult("timeout", stderr=startup, startup_verified=startup == START_MARKER)
             if startup != START_MARKER:
-                return SandboxResult("invalid", stderr=startup, diagnostic="startup_unverified")
+                return SandboxResult("invalid", stderr=startup, diagnostic="sandbox_invalid")
             outcome, stdout, stderr = _bounded_output(
                 process, b"\0" + command.stdin.encode(), self.environment.limits, deadline=deadline,
             )

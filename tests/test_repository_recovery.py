@@ -52,8 +52,9 @@ class Controller:
         self.failure = None
         self.calls = []
 
-    def control(self, *args):
+    def control(self, *args, deadline=None):
         self.calls.append(args[0])
+        assert (deadline is not None) == (args[0] == "create")
         if self.failure == args[0]:
             raise OSError("private diagnostic")
         if args[0] == "create":
@@ -68,7 +69,8 @@ class Controller:
             raise KeyboardInterrupt
         return CONTAINER if self.failure == "still-present" else ""
 
-    def command(self, container, command):
+    def command(self, container, command, *, deadline):
+        assert deadline is not None
         if self.failure == "client":
             raise _ClientCleanupError("private client error")
         return SandboxResult("completed", b"wrong\n", b"", 0, startup_verified=True)
@@ -193,8 +195,8 @@ def test_preexisting_partial_marker_is_never_overwritten(local_controller):
 def test_changed_intent_stops_before_another_check(local_controller, monkeypatch):
     run = local_controller.command
 
-    def change_intent(container, command):
-        result = run(container, command)
+    def change_intent(container, command, *, deadline):
+        result = run(container, command, deadline=deadline)
         intent = local_controller.pending / "intent.json"
         intent.write_bytes(b" " * intent.stat().st_size)
         return result
