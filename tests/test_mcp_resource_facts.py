@@ -1,0 +1,200 @@
+"""Authenticated, server-only resource facts. No MCP tool or execution grant."""
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from test_mcp_gateway import InactiveAdapter
+from test_mtls_sessions import connect, paired_sessions
+from test_repository_context import admission, reference
+
+from long_haul.mcp import CapabilityGateway, CapabilityReason, CapabilityStatus
+from long_haul.mcp.identity import AuthenticatedPrincipal
+from long_haul.mcp.resource_facts import RepositoryUsePins, evaluate_repository_use
+from long_haul.resource_policy import (
+    AuthorityClass,
+    PolicyDecisionStatus,
+    PolicyDuty,
+    PolicyRule,
+    ResourceAction,
+    ResourceLifecycle,
+    ResourcePolicyEvaluator,
+)
+from long_haul.resource_policy_models import canonical_json
+from long_haul.work.contracts import WorkContract, work_contract_fingerprint
+from long_haul.work.repository_models import (
+    RepositoryDocument,
+    RepositoryIdentity,
+    RepositoryWorkExtensionV1,
+    content_digest,
+)
+
+pytest_plugins = ["test_mtls_sessions"]
+
+
+@pytest.fixture
+def peers(certificates):
+    server, sessions, a, b = paired_sessions(certificates)
+    sa, ca = connect(server, a)
+    sb, cb = connect(server, b)
+    try:
+        yield sessions, sa, sb
+    finally:
+        for sock in (sa, ca, sb, cb):
+            sock.close()
+
+
+def example():
+    doc = RepositoryDocument(text="private-canary", reference=reference("file", b"private-canary"))
+    binding = admission(doc)
+    policy = binding.profile
+    policy.permissions[0].rule_id = "private-permission"
+    request = binding.request.model_copy(update={
+        "crew_id": "A", "caller_id": "a", "now": datetime.now(UTC) - timedelta(seconds=1),
+    })
+    work = RepositoryWorkExtensionV1(
+        source=RepositoryIdentity(repository_id=request.repository_id, visibility="public", data_class="public",
+                                  commit="a" * 40, tree="b" * 40),
+        task=reference("task"), environment=reference("env"), toolchain=reference("tools"),
+        context_manifest=reference("context"), public_evaluation=reference("tests"),
+    )
+    contract = WorkContract(
+        contract_id=request.contract_id, mission_id=request.mission_id, objective="private-objective",
+        allowed_paths=["src"], forbidden_paths=["src/held"], repository_work=work, budget={"wall_seconds": 15},
+        success_predicates=[{"predicate_id": "test", "kind": "test", "description": "unit", "command": ["pytest"]}],
+    )
+    return contract, request, policy
+
+
+def reviewed(contract, request, profile, path="src/private-canary"):
+    return RepositoryUsePins(
+        path=path, content_digest=profile.identity.content_digest, contract_fingerprint=work_contract_fingerprint(contract),
+        policy_fingerprint=profile.fingerprint, request_fingerprint=request.fingerprint,
+        evaluator_implementation=ResourcePolicyEvaluator.implementation_reference(),
+    )
+
+
+def test_facts_reconstruct_fresh_decision_without_dispatch_or_payload(peers):
+    sessions, a, b = peers
+    contract, request, profile = example()
+    pins = reviewed(contract, request, profile)
+    facts = evaluate_repository_use(sessions, a, pins, contract, request, profile)
+    assert request.now < facts.evaluated_at <= datetime.now(UTC)
+    effective = request.model_copy(update={"now": facts.evaluated_at})
+    decision = ResourcePolicyEvaluator().evaluate(profile, effective)
+    assert facts.status is PolicyDecisionStatus.ALLOW
+    assert facts.action is ResourceAction.AI_AUGMENT
+    assert facts.authority_class is AuthorityClass.REPOSITORY_REFERENCE
+    assert facts.policy_fingerprint == pins.policy_fingerprint
+    assert facts.evaluator_implementation == pins.evaluator_implementation
+    assert facts.contract_fingerprint == pins.contract_fingerprint
+    assert facts.admission_fingerprint == pins.fingerprint
+    assert facts.request_fingerprint == effective.fingerprint != request.fingerprint
+    assert facts.decision_fingerprint == content_digest(canonical_json(decision.model_dump(mode="json")).encode())
+    assert "private-" not in facts.model_dump_json()
+    assert "repository-task" not in facts.model_dump_json()
+    assert type(facts).model_validate_json(facts.model_dump_json()).fingerprint == facts.fingerprint
+
+    gateway = CapabilityGateway(InactiveAdapter())
+    principal = AuthenticatedPrincipal(issuer="fixture", subject="a", claims={"status": facts.status.value})
+    assert not any(row["authorized"] or row["executable"] for row in gateway.inspect(principal=principal))
+    result = gateway.invoke("execution.start", principal=principal)
+    assert result.status is CapabilityStatus.DENIED and result.reason_code is CapabilityReason.POLICY_UNAVAILABLE
+    with pytest.raises(ValueError):
+        evaluate_repository_use(sessions, b, pins, contract, request, profile)
+    sessions.revoke("a")
+    with pytest.raises(ValueError, match="revoked"):
+        evaluate_repository_use(sessions, a, pins, contract, request, profile)
+
+
+@pytest.mark.parametrize("field", ["contract_id", "mission_id", "repository_id", "crew_id", "caller_id", "resource_id"])
+def test_individually_reviewed_inputs_must_still_agree(peers, field):
+    sessions, a, _ = peers
+    contract, request, profile = example()
+    request = request.model_copy(update={field: "other"})
+    pins = reviewed(contract, request, profile)
+    with pytest.raises(ValueError):
+        evaluate_repository_use(sessions, a, pins, contract, request, profile)
+
+
+@pytest.mark.parametrize("path", ["src2/file", "src/held", "src/held/file", "src/../other", "src//file"])
+def test_scope_uses_contract_and_repository_path_rules(peers, path):
+    sessions, a, _ = peers
+    contract, request, profile = example()
+    with pytest.raises(ValueError):
+        pins = reviewed(contract, request, profile, path)
+        evaluate_repository_use(sessions, a, pins, contract, request, profile)
+
+
+@pytest.mark.parametrize("change", ["contract", "policy", "purpose", "action", "duty", "audience", "content", "evaluator"])
+def test_no_substitution_after_review(peers, change):
+    sessions, a, _ = peers
+    contract, request, profile = example()
+    pins = reviewed(contract, request, profile)
+    if change == "contract":
+        contract.objective = "other"
+    elif change == "policy":
+        profile.permissions[0].actions.append(ResourceAction.PUBLISH)
+    elif change == "content":
+        pins = pins.model_copy(update={"content_digest": content_digest(b"other")})
+    elif change == "evaluator":
+        pins = pins.model_copy(update={"evaluator_implementation": "resource-policy-evaluator-v1:sha256:" + "a" * 64})
+    else:
+        updates = {"purpose": {"purpose": "other"}, "action": {"action": ResourceAction.SEARCH},
+                   "duty": {"fulfilled_duties": ["consent"]}, "audience": {"audience_id": "other"}}
+        request = request.model_copy(update=updates[change])
+    with pytest.raises(ValueError):
+        evaluate_repository_use(sessions, a, pins, contract, request, profile)
+
+
+@pytest.mark.parametrize("status", list(PolicyDecisionStatus))
+def test_preserves_resource_decision_status(peers, status):
+    sessions, a, _ = peers
+    contract, request, profile = example()
+    if status in (PolicyDecisionStatus.CONFLICT, PolicyDecisionStatus.DENY):
+        profile.prohibitions = [PolicyRule(rule_id="block", actions=[request.action])]
+        if status is PolicyDecisionStatus.DENY:
+            profile.permissions = []
+    elif status is PolicyDecisionStatus.REQUIRE_CONSENT:
+        profile.permissions[0].duties = [PolicyDuty(
+            duty_id="consent", action="obtain", description="private-duty", requires_consent=True,
+        )]
+    elif status is PolicyDecisionStatus.REQUIRE_REVIEW:
+        profile.lifecycle = ResourceLifecycle.STALE
+    elif status is not PolicyDecisionStatus.ALLOW:
+        profile.lifecycle = ResourceLifecycle[status.name]
+    pins = reviewed(contract, request, profile)
+    assert evaluate_repository_use(sessions, a, pins, contract, request, profile).status is status
+
+
+def test_no_backdating_future_review_or_content_asserted_authority(peers):
+    sessions, a, _ = peers
+    contract, request, profile = example()
+    profile.permissions[0].valid_until = request.now + timedelta(milliseconds=1)
+    assert ResourcePolicyEvaluator().evaluate(profile, request).status is PolicyDecisionStatus.ALLOW
+    pins = reviewed(contract, request, profile)
+    assert evaluate_repository_use(sessions, a, pins, contract, request, profile).status is not PolicyDecisionStatus.ALLOW
+    profile.authority_class = AuthorityClass.AUTHORITATIVE_CONTROL
+    with pytest.raises(ValueError):
+        evaluate_repository_use(sessions, a, reviewed(contract, request, profile), contract, request, profile)
+    profile.authority_class = AuthorityClass.REPOSITORY_REFERENCE
+    request.now = datetime.now(UTC) + timedelta(days=1)
+    with pytest.raises(ValueError):
+        evaluate_repository_use(sessions, a, reviewed(contract, request, profile), contract, request, profile)
+
+
+@pytest.mark.parametrize("change", [
+    {"request_id": "other"}, {"resource_id": "other"}, {"policy_id": "other"},
+    {"request_fingerprint": "other"}, {"evaluated_at": datetime(2000, 1, 1, tzinfo=UTC)},
+    {"policy_fingerprint": "other"}, {"evaluator_implementation": None},
+])
+def test_missing_or_unrelated_decision_provenance_is_rejected(peers, monkeypatch, change):
+    sessions, a, _ = peers
+    contract, request, profile = example()
+    pins = reviewed(contract, request, profile)
+    original = ResourcePolicyEvaluator.evaluate
+
+    def unrelated(self, record, use):
+        return original(self, record, use).model_copy(update=change)
+
+    monkeypatch.setattr(ResourcePolicyEvaluator, "evaluate", unrelated)
+    with pytest.raises(ValueError, match="current use"):
+        evaluate_repository_use(sessions, a, pins, contract, request, profile)
