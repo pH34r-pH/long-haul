@@ -10,6 +10,7 @@ import java.net.URI
 import java.security.MessageDigest
 import kotlin.coroutines.cancellation.CancellationException
 import org.json.JSONObject
+import org.longhaul.android.BuildConfig
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,6 +41,14 @@ class UpdatesTest {
 
     @Test fun newerReleaseFromTheSameSignerIsOffered() {
         assertEquals(7L, parseReceipt(receipt(), installedVersion = 6, installedSigner = signer)?.versionCode)
+    }
+
+    @Test fun currentBuildUpgradesThePublished060ReleaseExactlyOnce() {
+        val advertised = receipt(version = BuildConfig.VERSION_CODE).put("versionName", BuildConfig.VERSION_NAME)
+        val offered = parseReceipt(advertised, installedVersion = 9, installedSigner = signer)
+        assertEquals(BuildConfig.VERSION_CODE.toLong(), offered?.versionCode)
+        assertEquals(BuildConfig.VERSION_NAME, offered?.versionName)
+        assertNull(parseReceipt(advertised, installedVersion = BuildConfig.VERSION_CODE.toLong(), installedSigner = signer))
     }
 
     @Test fun currentOrOlderReleaseIsNotOffered() {

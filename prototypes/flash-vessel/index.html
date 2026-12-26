@@ -382,10 +382,13 @@
     }
 
     @media (max-width: 599px) {
-      .brand span, .register span:nth-child(2) { display: none; }
-      .topbar nav { gap: var(--sp-3); }
-      .topbar nav a { font-size: .625rem; letter-spacing: .04em; }
-      .topbar nav a.owner-ops { padding-left: var(--sp-3); }
+      html { scroll-padding-top: var(--sp-5); }
+      body { padding-top: 0; }
+      .topbar { position: static; height: auto; flex-wrap: wrap; row-gap: 0; }
+      .topbar nav { height: auto; flex-wrap: wrap; gap: 0 var(--sp-3); justify-content: space-between; flex: 1 1 auto; }
+      .topbar nav a { font-size: .8125rem; letter-spacing: .04em; }
+      .topbar nav a.owner-ops { padding-left: 0; border-left: none; }
+      .register span:nth-child(2) { display: none; }
       h1 { font-size: clamp(2.7rem, 13.5vw, 3.5rem); }
       .panel { padding: var(--sp-5); }
       .controls { flex-direction: column; }
@@ -417,7 +420,7 @@
     <nav aria-label="Primary">
       <a href="#session">Session</a>
       <a href="https://experiments.tyharbin.com/">Experiments ↗</a>
-      <a class="owner-ops" href="https://dashboard.ph34r.dev/" target="_blank" rel="noopener" aria-label="Owner ops, private Grafana dashboard; sign-in required; opens in a new tab">Owner ops ↗</a>
+      <a class="owner-ops" href="https://dashboard.tyharbin.com/" target="_blank" rel="noopener" aria-label="Owner ops, Anchorage dashboard. Sign-in required. Opens in a new tab.">Owner ops ↗</a>
     </nav>
   </header>
   <main id="main-content" tabindex="-1">
