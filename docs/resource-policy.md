@@ -56,11 +56,42 @@ binding even when the record still carries the old digest. This check
 uses only the fixed synthetic graph. The runtime importer continues to
 require the compact form and a separately reviewed fingerprint.
 
-The [Croissant dataset projection](resource-policy-croissant.md) describes
-reviewed dataset metadata. Independent enforcement in a consuming system
-remains a separate qualification under [#248](https://github.com/pH34r-pH/long-haul/issues/248).
+### Application profiles
 
-The [DCAT distribution projection](resource-policy-dcat.md) describes previously published dataset archives using reviewed publication evidence and the same policy evaluator.
+The policy pin is `resource-policy-v1:` followed by SHA-256 of the canonical
+UTF-8 JSON model with null fields omitted. Keep list order and defaults.
+The pin covers the policy. Each consumer also checks the identity of the
+resource or facts below. The exclusions describe what the projection may
+carry or claim. A schema check alone cannot enforce them.
+
+| Projection | Required input and binding | Optional | Excluded |
+| --- | --- | --- | --- |
+| [Repository context v2](../src/long_haul/work/repository_models.py) | Source and excerpt SHA-256, line range, authority and data classes, per-action policy, request and evaluator identities. Pin the canonical manifest in the contract. | Symbol, truncation counts | Control instructions, raw text in the manifest, reuse of a search decision for augmentation |
+| [Dataset or corpus](resource-policy-croissant.md) | Published `DatasetRelease`, ordered files with hashes, policy bound to the canonical release fingerprint and a metadata derivation decision | Citation | File contents, private policy details or inferred training rights |
+| [Software, model or dataset inventory](resource-policy-spdx.md) | Canonical `SpdxBomManifest` SHA-256, creator, time, root, complete dependency graph, exact package hashes and reviewed policies | Dependencies where present, applicable package attributes | Unreachable packages, invented license or attestation claims |
+| [Private record](../contracts/pi-nacre-conformance-v1.json) | Reviewed policy, applicable privacy and retention constraints, bound scope, recipient, purpose and policy decision. Compare request and evaluator pins for evaluated grants. | Consent references, representable crew or repository restrictions | Raw memory in a receipt, lossy audience or absence constraints, implicit consent to capture |
+| [Published distribution](resource-policy-dcat.md) | Public archive URI, media type, size, SHA-256, license, publication time, receipt and reviewed descriptor fingerprint, including receipt digest | Public rights references | Private source identifiers, unreleased data and implied republication rights |
+| [Multimodal evidence](../tests/test_resource_policy_evidence.py) | Evidence authority, resource ID, exact byte SHA-256, bare media type and one pinned generation activity | Tool version, timestamps, reviewed attestation references | Embedded payloads, wildcard media types, unlinked declared sources and automatic acceptance |
+
+For a screenshot, accessibility tree or other capture, call
+`import_evidence_policy` in `long_haul.resource_policy_interchange` with
+the reviewed compact record and fingerprint. Supply independent
+`resource_id`, `content_digest` (`sha256:` and 64 lowercase hex digits),
+`media_type` (exact type/subtype without parameters) and `activity_id`.
+Exactly one activity must generate that artifact. Its `used` set must
+equal the union of the derivation and redaction sources. Record tooling
+separately in `software_reference`. Reviewers must establish completeness of the lineage
+and check the actual bytes, recorder and any attestation separately.
+The importer never fetches evidence. Evaluate the requested action against
+the full policy closure, even for a redacted derivative. A matching capture
+alone cannot establish task success.
+
+For an independent dataset reader, see the
+[Experiment Compiler corpus verifier](https://github.com/pH34r-pH/experiment-compiler/pull/198).
+Its file checks and policy admission remain separate from metadata export.
+Actual corpus collection and device capture have their own prerequisites
+under [#246](https://github.com/pH34r-pH/long-haul/issues/246) and
+[#247](https://github.com/pH34r-pH/long-haul/issues/247).
 
 Install `contracts/resource-policy/test-requirements.txt` alongside the development dependencies to run the policy conformance tests locally.
 
