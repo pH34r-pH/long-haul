@@ -69,6 +69,30 @@ identity mismatches and unknown outcomes to that owner. There is no automatic re
 or lease release. This local hold does not authenticate the daemon, fence other hosts,
 or qualify private work.
 
+### Check the synthetic cleanup summary
+
+Run the [recovery fixture](../tests/test_repository_recovery.py) in the
+development environment.
+
+```sh
+python -m pytest -q -s tests/test_repository_recovery.py::test_synthetic_cleanup_qualification
+```
+
+The Pi qualification job runs this separately before acquiring Pi. The
+fixture supplies simulated controller replies to the cleanup and retry
+checks. Its JSON summary lists seven unresolved cases. All seven must
+retain the workspace and lease and block a fresh evaluation. Distinguish
+unknown creation or identity, failed removal or inspection, an interrupted
+operation and a client failure after confirmed container removal. An
+unobserved stop stays unknown. Container state cannot establish client
+cleanup.
+
+On POSIX a separate control starts clean and completes twice with
+confirmed cleanup. On other platforms the control reports `not_run`.
+The summary contains no private recovery records. It tests the controller
+decisions without clearing an existing hold, granting a lease, or qualifying
+a live runtime.
+
 ## Evidence and replay
 
 Give an artifact and a command separate success predicates with distinct IDs. The generic runner and native local preflight reject a mixed predicate before any checks run. Older contracts with both fields can still be read. Their recorded passes are incomplete. See the [packet acceptance cases](../build/packet-acceptance/tests.md).

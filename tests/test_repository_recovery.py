@@ -26,6 +26,7 @@ from long_haul.work.repository_sandbox import (
 )
 
 CONTAINER = "c" * 64
+CLEANUP_CASES = ("create", "identity", "rm", "container", "still-present", "client", "interruption")
 
 
 def _fixture_candidate(monkeypatch):
@@ -125,9 +126,12 @@ def test_recovery_requires_explicit_private_owner(controller):
     assert not controller.calls
 
 
-@pytest.mark.parametrize("failure", ["create", "identity", "rm", "container", "still-present", "client", "interruption"])
+@pytest.mark.parametrize("failure", CLEANUP_CASES)
 def test_cleanup_uncertainty_keeps_candidate_and_blocks_fresh_runner(local_controller, failure):
-    owner = local_controller
+    _assert_held(local_controller, failure)
+
+
+def _assert_held(owner, failure):
     owner.failure = failure
     expected = KeyboardInterrupt if failure == "interruption" else recovery.EvaluatorCleanupRequired
     with pytest.raises(expected) as exc:
@@ -141,19 +145,79 @@ def test_cleanup_uncertainty_keeps_candidate_and_blocks_fresh_runner(local_contr
         assert not workspace.stat().st_mode & 0o077
     assert b"private" not in intent and b"program.py" not in intent
     assert json.loads(intent)["candidate"] == owner.inputs[1].candidate.fingerprint
+    category = cleanup = stopped = "unknown"
     if failure != "interruption":
         diagnostic = json.loads((owner.pending / "unconfirmed.json").read_bytes())
         assert diagnostic["diagnostic"] == ("sandbox_invalid" if failure in {"create", "identity"} else "cleanup_failed")
+        category = diagnostic["diagnostic"]
+        if failure in {"create", "identity"}:
+            assert diagnostic["execution"] is None
     if failure in {"rm", "container", "still-present", "client"}:
         receipt = SandboxExecutionReceipt.model_validate(diagnostic["execution"])
         assert receipt.container_id == CONTAINER
         assert receipt.cleanup == ("removed" if failure == "client" else "failed")
+        cleanup = receipt.cleanup
+        stopped = {True: "yes", False: "no", None: "unknown"}[receipt.process_stopped]
     retry = Controller(owner.root, owner.inputs)
     with pytest.raises(recovery.EvaluatorCleanupRequired) as blocked:
         retry.evaluate("fresh-controller")
     assert not blocked.value.lease_releasable and not blocked.value.workspace_reusable
     assert not retry.calls and (owner.pending / "intent.json").read_bytes() == intent
     assert list(owner.pending.glob("long-haul-evaluator-*")) == [workspace]
+    return {"case": failure, "outcome": "held", "diagnostic": category,
+            "container_cleanup": cleanup, "container_process_stopped": stopped,
+            "lease_releasable": blocked.value.lease_releasable,
+            "workspace_reusable": blocked.value.workspace_reusable,
+            "fresh_evaluation": "blocked"}
+
+
+def _confirmed_control(root, inputs):
+    owner = Controller(root, inputs)
+    first, result = owner.evaluate("first")
+    assert first.validity == "valid" and result.disposition.value == "REJECTED"
+    assert not owner.pending.exists()
+    second, again = Controller(root, inputs).evaluate("second")
+    assert second.validity == "valid" and again.disposition.value == "REJECTED"
+    receipts = [check.sandbox_execution for packet in (first, second) for check in packet.checks
+                if check.sandbox_execution is not None]
+    assert len(receipts) == 4 and all(r.cleanup == "removed" and r.process_stopped is True for r in receipts)
+    assert not owner.pending.exists()
+    return {"case": "confirmed_then_fresh", "outcome": "confirmed_clean", "diagnostic": "none",
+            "container_cleanup": "removed", "container_process_stopped": "yes",
+            "lease_releasable": None, "workspace_reusable": None, "fresh_evaluation": "returned"}
+
+
+def test_synthetic_cleanup_qualification(tmp_path, monkeypatch):
+    # Simulate ownership only for the portable state-machine checks.
+    if os.name != "posix":
+        monkeypatch.setattr(recovery, "_private_owner", lambda _: True)
+    inputs = _fixture_candidate(monkeypatch)
+    cases = []
+    for case in CLEANUP_CASES:
+        directory = tmp_path / case
+        directory.mkdir()
+        owner = Controller(fixture.evaluator_recovery_root(directory), inputs)
+        cases.append(_assert_held(owner, case))
+    directory = tmp_path / "control"
+    directory.mkdir()
+    if os.name == "posix":
+        cases.append(_confirmed_control(fixture.evaluator_recovery_root(directory), inputs))
+    else:
+        cases.append({"case": "confirmed_then_fresh", "outcome": "not_run", "diagnostic": "unknown",
+                      "container_cleanup": "unknown", "container_process_stopped": "unknown",
+                      "lease_releasable": None, "workspace_reusable": None, "fresh_evaluation": "unknown"})
+    by_case = {case["case"]: case for case in cases}
+    assert all(item["lease_releasable"] is False and item["workspace_reusable"] is False for item in cases[:-1])
+    assert by_case["client"]["container_cleanup"] == "removed"
+    assert by_case["client"]["diagnostic"] == "cleanup_failed"
+    assert by_case["interruption"]["diagnostic"] == "unknown"
+    report = {"qualification": "synthetic-cleanup-accounting-v1", "provenance": "synthetic-controller",
+              "runtime_qualified": False, "cases": cases}
+    raw = json.dumps(report, sort_keys=True)
+    for forbidden in ("private", "program.py", "token", "container_id", "intent", "unconfirmed", str(tmp_path)):
+        assert forbidden not in raw
+    assert len(raw.encode()) < 4096
+    print(raw)
 
 
 @pytest.mark.parametrize("failure", ["other-container", "wrong-operation", "unlabelled"])
