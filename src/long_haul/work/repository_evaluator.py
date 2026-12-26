@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime
 
 from ..events.store import Event
@@ -18,7 +19,8 @@ from .repository_evaluation_models import (
     work_contract_fingerprint,
 )
 from .repository_models import DigestReference, content_digest
-from .repository_sandbox import SandboxAdapter, SandboxResult
+from .repository_recovery import hold_evaluation
+from .repository_sandbox import DockerGVisorSandbox, SandboxAdapter, SandboxResult
 
 
 def public_evaluator_reference(profile: RepositoryEvaluationProfileV1) -> DigestReference:
@@ -74,7 +76,7 @@ def _sandbox_observation(result):
             "sandbox_execution": result.execution_receipt, "diagnostic": result.diagnostic}
 
 
-def _observe_check(check, snapshot, target, sandbox, scope_valid):
+def _observe_check(check, snapshot, target, sandbox, scope_valid, hold):
     started = datetime.now(UTC)
     result = None
     if check.kind == "scope":
@@ -86,10 +88,15 @@ def _observe_check(check, snapshot, target, sandbox, scope_valid):
         state, outcome = ((EvidenceState.PASS, "pass") if observed == check.artifact_digest
                           else (EvidenceState.FAIL, "fail"))
     else:
-        try:
-            result = sandbox.execute(target, check.command)
-        except (OSError, ValueError, RuntimeError):
-            result = SandboxResult("invalid")
+        if hold is not None:
+            hold.assert_current()
+            result = sandbox.execute(target, check.command, recovery_id=hold.token)
+            hold.confirm(result)
+        else:
+            try:
+                result = sandbox.execute(target, check.command)
+            except (OSError, ValueError, RuntimeError):
+                result = SandboxResult("invalid")
         state, outcome = _result_state(result, check.command)
     ended = datetime.now(UTC)
     return RepositoryCheckEvidence(
@@ -125,8 +132,10 @@ class RepositoryEvaluationRunner:
         _validate_binding(contract, snapshot, profile, self.sandbox)
         started = time.monotonic()
         scope_valid = all(contract.permits_path(path) for path in snapshot.candidate.changed_paths)
-        with snapshot.materialize() as target:
-            observations = tuple(_observe_check(check, snapshot, target, self.sandbox, scope_valid)
+        reservation = (hold_evaluation(self.sandbox.recovery_root, snapshot.candidate, profile, attempt_id)
+                       if isinstance(self.sandbox, DockerGVisorSandbox) else nullcontext())
+        with reservation as hold, snapshot.materialize(hold=hold) as target:
+            observations = tuple(_observe_check(check, snapshot, target, self.sandbox, scope_valid, hold)
                                  for check in profile.checks)
         invalid = tuple(check.predicate_id + ":" + check.outcome + (":" + check.diagnostic if check.diagnostic else "") for check in observations
                         if check.outcome not in {"pass", "fail"})

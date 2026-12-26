@@ -33,6 +33,40 @@ Sealed expected outputs and the check runner remain outside the untrusted candid
 
 Wall time and combined stdout/stderr are bounded. Timeout/output exhaustion triggers container termination; every path requires forced container removal. A failed startup, containment check, cleanup, timeout, resource exhaustion or missing runtime yields invalid/inconclusive evidence. It never becomes a successful check. This Work host cannot qualify the required runtime; ordinary local tests label the fixture adapter as synthetic and skip real-isolation claims.
 
+### A pending repository evaluation
+
+When using `RepositoryEvaluationRunner` with `DockerGVisorSandbox`, trusted control must pass
+`recovery_root=` to the sandbox constructor. Provide a pre-existing, owner-only directory
+(mode 0700) on stable local POSIX storage. Use its absolute, resolved path. Keep it outside
+worker trees and logs. Use the same root for every controller of that slot across restarts.
+The hosted tests use a disposable private root for synthetic tasks. The fixture adapter,
+direct sandbox probes and isolated decision capture have separate lifecycles.
+
+Before candidate materialization the runner reserves `evaluation.pending` exclusively and
+syncs a private `intent.json`. One pending operation holds at most one bounded candidate
+and two records of up to 16 KiB each. The runner checks the inspected container ID,
+operation label and containment settings before starting or removing the container.
+An uncertain binding leaves the operation held for the owner. On ordinary completion
+the runner checks each exact
+container's absence after removal, checks the execution receipt, tears down the candidate,
+then releases its reservation. An uncertain creation, removal, client cleanup or interrupted
+run can leave a hold. A new runner refuses a hold even if the record is incomplete.
+
+If `EvaluatorCleanupRequired` is raised or a controller stops mid-run, keep the lease held.
+Do not allocate a replacement root to retry. Inspect the private directory read-only.
+Compare the attempt SHA-256, contract, candidate, profile and environment against independently
+retained control records. Use the intent token to correlate the trusted daemon's
+`dev.ph34r.long-haul.evaluation` label. When present, `unconfirmed.json` includes the
+cleanup diagnostic and available execution receipt. A removed container can still have
+an unconfirmed client process. Never publish the private files or treat their contents as
+authority to remove anything.
+
+Only the owning controller can independently reconcile the original host, container
+inventory, client processes, workspace and scheduler lease. Escalate partial records,
+identity mismatches and unknown outcomes to that owner. There is no automatic recovery
+or lease release. This local hold does not authenticate the daemon, fence other hosts,
+or qualify private work.
+
 ## Evidence and replay
 
 Give an artifact and a command separate success predicates with distinct IDs. The generic runner and native local preflight reject a mixed predicate before any checks run. Older contracts with both fields can still be read. Their recorded passes are incomplete. See the [packet acceptance cases](../build/packet-acceptance/tests.md).

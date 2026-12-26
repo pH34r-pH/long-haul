@@ -31,6 +31,7 @@ def evaluator_implementation_reference() -> DigestReference:
     root = Path(__file__).parent
     files = (
         "repository_evaluation_models.py", "repository_evaluator.py", "repository_candidate.py", "repository_sandbox.py",
+        "repository_recovery.py", "../events/anchors.py",
         "contracts.py", "evaluator.py", "repository_models.py", "repository_git.py",
         "../bounded_process.py", "../windows_bounded_process.py",
     )

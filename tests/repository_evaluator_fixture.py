@@ -52,6 +52,12 @@ def environment():
     return EvaluatorEnvironment(**pin["environment"])
 
 
+def evaluator_recovery_root(tmp_path):
+    root = tmp_path.resolve() / "evaluator-recovery"
+    root.mkdir(mode=0o700)
+    return root
+
+
 def profile(sandbox_identity):
     checks = []
     for predicate_id, mode, stdin, expected in (

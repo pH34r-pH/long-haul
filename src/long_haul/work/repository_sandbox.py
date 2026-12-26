@@ -85,8 +85,10 @@ def _startup_receipt(process, deadline):
 class DockerGVisorSandbox:
     """Trusted executor owns Docker; candidate never receives its socket or secrets."""
 
-    def __init__(self, environment: EvaluatorEnvironment, runsc_path: Path, docker_path=Path("/usr/bin/docker")):
+    def __init__(self, environment: EvaluatorEnvironment, runsc_path: Path, docker_path=Path("/usr/bin/docker"),
+                 *, recovery_root: Path | None = None):
         self.environment, self.runsc_path, self.docker_path = environment, runsc_path, docker_path
+        self.recovery_root = recovery_root
         self.identity = self.implementation_reference()
         self._validate_profile()
         if environment.limits.pids < 128 or environment.limits.memory_mib < 256:
@@ -205,16 +207,36 @@ class DockerGVisorSandbox:
                 or any(m["Destination"] != "/tmp" for m in mounts if m["Type"] == "tmpfs")):
             raise ValueError("candidate containment configuration mismatch")
 
-    def execute(self, candidate, command):
+    def _verify_operation(self, container, candidate, recovery_id):
+        info = self._verify_configuration(container, candidate)
+        labels = info["Config"].get("Labels")
+        if (info.get("Id") != container or not isinstance(labels, dict)
+                or labels.get("dev.ph34r.long-haul.evaluation") != recovery_id):
+            raise ValueError("unconfirmed evaluator operation")
+
+    def _remove(self, container, confirm):
+        self._control("rm", "--force", "--volumes", container)
+        if confirm and self._control("container", "ls", "--all", "--no-trunc", "--filter", "id=" + container,
+                                     "--format", "{{.ID}}").strip():
+            raise ValueError("evaluator container removal unconfirmed")
+
+    def execute(self, candidate, command, *, recovery_id=None):
         container = None
         result = SandboxResult("invalid", diagnostic="sandbox_invalid", outputs_observed=False)
         removed = False
         try:
-            candidate_id = self._control(*self._create_arguments(candidate, command)).strip()
+            arguments = self._create_arguments(candidate, command)
+            if recovery_id is not None:
+                arguments.insert(1, "--label=dev.ph34r.long-haul.evaluation=" + recovery_id)
+            candidate_id = self._control(*arguments).strip()
             if len(candidate_id) != 64 or any(c not in "0123456789abcdef" for c in candidate_id):
                 raise ValueError("malformed sandbox container identity")
+            # A create response alone cannot authorize removal of an unrelated container.
+            if recovery_id is not None:
+                self._verify_operation(candidate_id, candidate, recovery_id)
             container = candidate_id
-            self._verify_configuration(container, candidate)
+            if recovery_id is None:
+                self._verify_configuration(container, candidate)
             result = self._execute(container, command)
         except _ClientCleanupError:
             result = SandboxResult("invalid", diagnostic="cleanup_failed", outputs_observed=False)
@@ -223,7 +245,7 @@ class DockerGVisorSandbox:
         finally:
             if container is not None:
                 try:
-                    self._control("rm", "--force", "--volumes", container)
+                    self._remove(container, recovery_id is not None)
                     removed = True
                 except (OSError, ValueError, subprocess.SubprocessError):
                     pass
