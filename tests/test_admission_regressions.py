@@ -42,7 +42,7 @@ def test_scheduler_normalizes_memory_requirements(unit, factor, required, eligib
     from long_haul.scheduler import MissionRequirements, Scheduler
     profile = InferenceProfile(id='p', runtime_id='fixture', strategy='resident', artifact=ModelArtifact(foundation='test'), participating_resources=['r'], requirements=[Capacity(kind='memory', amount=required * factor, unit=unit)])
     vessel = Vessel(id='v', name='v', class_name='station', resources=[Resource(id='r', kind='gpu', memory_mb=1024)])
-    validation = ProfileValidation(runtime=RuntimeIdentity(runtime_id='fixture', build_id='a'), profile_id='p', artifact_key=profile.artifact.key, resources=['r'], strategy='resident', state='SUPPORTED', rationale='fixture')
+    validation = ProfileValidation.for_profile(profile, runtime=RuntimeIdentity(runtime_id='fixture', build_id='a'), state='SUPPORTED', rationale='fixture')
     scheduler = Scheduler([vessel], validations=[validation], current_runtimes=[validation.runtime])
     result = scheduler.evaluate(MissionRequirements(id='m'), scheduler.generate([profile])[0], profile)
     assert result.eligible is eligible

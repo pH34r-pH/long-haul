@@ -14,7 +14,13 @@ from long_haul.adapters.pi_rpc import pi_prompt
 from long_haul.events.store import EventStore
 from long_haul.resource_policy import ResourceAction, ResourceLifecycle
 from long_haul.work import WorkCheckpoint, WorkSession, render_digest
-from long_haul.work.harness import resume_harness_attempt
+from long_haul.work.harness import (
+    resume_harness_attempt,
+    semantic_trace_bytes,
+    verify_semantic_trace,
+)
+from long_haul.work.repository_attempt import readback_repository_attempt
+from long_haul.work.repository_evaluation_models import RepositoryEvidencePacketV1
 from long_haul.work.repository_evaluator import RepositoryEvaluationRunner
 from long_haul.work.repository_sandbox import DockerGVisorSandbox
 
@@ -31,6 +37,7 @@ def evidence(result, events):
 def test_actual_pi_repair_freezes_after_cleanup_then_independent_evaluator(tmp_path):
     worker, request, profile = worker_setup(tmp_path, PLAN)
     result, events, snapshot = worker.run(request)
+    result_pin = result.fingerprint
     evidence(result, events)
     assert result.terminal == "settled" and result.candidate_disposition == "frozen" and snapshot is not None
     assert result.acceptance == "not_evaluated" and result.cleanup.process_tree_stopped
@@ -39,10 +46,35 @@ def test_actual_pi_repair_freezes_after_cleanup_then_independent_evaluator(tmp_p
     assert all(event.execution_admission is not None for event in events if event.phase == "end")
     assert b"a + b" in snapshot.contents["program.py"]
     sandbox = DockerGVisorSandbox(environment(), Path(os.environ["LONG_HAUL_RUNSC"]))
+    packet = _evaluate_and_read_back(request.normalizer.contract, profile, sandbox, snapshot, result, events, result_pin)
+    print(json.dumps({"qualification": "independent-evaluation-after-actual-pi", "real_model": False,
+                      "packet": packet.model_dump(mode="json")}))
+
+
+def _evaluate_and_read_back(contract, profile, sandbox, snapshot, result, events, result_pin):
+    retained, _ = verify_semantic_trace(
+        result.model_dump_json().encode(), semantic_trace_bytes(events),
+        expected_result_fingerprint=result_pin, max_bytes=64 * 1024,
+    )
     packet, evaluation = RepositoryEvaluationRunner(sandbox).evaluate(
-        request.normalizer.contract, snapshot, profile, attempt_id="independent-after-pi", packet_id="independent-after-pi")
+        contract, snapshot, profile, attempt_id=retained.attempt.attempt_id, packet_id="independent-after-pi")
+    packet_pin = packet.fingerprint
+    restored = RepositoryEvidencePacketV1.model_validate_json(packet.model_dump_json())
     assert evaluation.disposition.value == "ACCEPTED" and packet.validity == "valid"
-    print(json.dumps({"qualification": "independent-evaluation-after-actual-pi", "packet": packet.model_dump(mode="json")}))
+    assert readback_repository_attempt(
+        contract, profile, retained, restored,
+        expected_result_fingerprint=result_pin, expected_packet_fingerprint=packet_pin,
+    ) == evaluation
+
+    # A packet that substitutes its ID for the worker attempt must fail even with its own pin.
+    other = restored.evidence.model_copy(update={"attempt_id": restored.evidence.packet_id})
+    mismatched = restored.model_copy(update={"evidence": other})
+    with pytest.raises(ValueError, match="different attempt or candidate"):
+        readback_repository_attempt(
+            contract, profile, retained, mismatched,
+            expected_result_fingerprint=result_pin, expected_packet_fingerprint=mismatched.fingerprint,
+        )
+    return restored
 
 
 def test_actual_pi_write_read_edit_keeps_derived_policy_and_operation_identity(tmp_path):

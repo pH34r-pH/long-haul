@@ -1,5 +1,7 @@
 # Long Haul repository map
 
+For a first run, try the [offline architecture tour](architecture-guide.md). It follows one crew decision, a request comparison and a held-out throughput result through the source files below.
+
 This is the implementation-oriented map for the public Long Haul repository. It complements the normative [architecture](architecture.md), the explicit design-only [north star](north-star.md), and the public/private [repository boundary](repository-boundary.md). The wiki under `docs/wiki/` is generated navigation, not a second implementation source.
 
 ## Architecture from the root downward
@@ -31,7 +33,10 @@ The normal data flow is discovery or a checked-in fixture → normalized domain 
 | Planning and evidence | [`src/long_haul/scheduler/core.py`](../src/long_haul/scheduler/core.py), [`src/long_haul/benchmarks/`](../src/long_haul/benchmarks/) | Validations and measured observations produce eligible/ranked candidates | Require exact profile, placement, runtime, workload, and compatible evidence |
 | Durable state | [`src/long_haul/events/store.py`](../src/long_haul/events/store.py) | Append-only events materialize fleet state | Never rewrite historical events or turn a projection into authority |
 | Work and acceptance | [`src/long_haul/work/`](../src/long_haul/work/) | Contracts produce bounded attempts, checkpoints, progress telemetry, and evidence packets | External predicates decide completion; worker self-report does not |
+| Local model provider for T3 | [`src/long_haul/provider/`](../src/long_haul/provider/), [`docs/local-provider.md`](local-provider.md) | Configuration becomes a Pi agent folder, a per-user task, a T3 settings entry and a loopback gateway that starts one model server at a time | Keep install reversible and `off` distinct from `uninstall`; keep admission and the shared model slot on every start path |
 | Decisions | [`src/long_haul/decisions/engine.py`](../src/long_haul/decisions/engine.py) | Independent positions become a recorded resolution | Preserve dissent and enforce scoped authority |
+| Inference experiments | [`src/long_haul/experiments/`](../src/long_haul/experiments/), [testbed guide](inference-testbed.md) | Fixed assignments, real request shaping, held-out throughput, disposable claim views | Run `python -m pytest -q tests/test_inference_testbed.py tests/test_claim_view.py`. Keep simulated outcomes separate from operational evidence. |
+| Hardware and trials | [Physical keys](../src/long_haul/hardware.py), [placement](memory-placement.md), [calibration](vessel-calibration.md), [campaigns](benchmark-campaigns.md) | Discovery binds reusable evidence to inventory. Explicit measurements and bounded profile trials produce descriptive results. | Keep headroom outside the stable key and trial recommendations outside live admission. |
 | Public contracts | [`contracts/`](../contracts/), [`crew/`](../crew/) | Requirements tooling and registry fixtures | Keep machine-readable contracts durable and fixtures labelled |
 | Public infrastructure | [`infra/azure/`](../infra/azure/) | Reference-only deployment/IaC | Do not put private Fleet state or credentials here |
 
@@ -56,7 +61,10 @@ Use the narrowest command that covers the changed boundary, then run the full re
 | Vessel leases and resource lifecycle | `python -m pytest -q tests/test_ephemeral.py tests/test_models.py tests/test_core.py` |
 | Scheduler/runtime/benchmark evidence | `python -m pytest -q tests/test_scheduler_evidence.py tests/test_benchmark_scheduler.py tests/test_anchorage_benchmark_harness.py tests/test_llama_preflight.py tests/test_llama_bench_import.py` |
 | Work contracts, evaluator, checkpoints, progress, Pi adapter | `python -m pytest -q tests/test_work_contracts.py tests/test_evaluator.py tests/test_checkpoints.py tests/test_progress.py tests/test_pi_rpc.py` |
+| Local executor and T3 provider | `python -m pytest -q tests/test_provider.py tests/test_local_executor.py tests/test_bridge_t3_provider.py` |
 | Discovery/parsers | `python -m pytest -q tests/test_parsers.py tests/test_windows_discovery.py tests/test_reference.py` |
+| Calibration and placement | `python -m pytest -q tests/test_hardware_binding.py tests/test_memory_placement.py tests/test_calibration.py tests/test_cuda_probe.py` |
+| Comparative inference | `python -m pytest -q tests/test_benchmark_campaign.py tests/test_magnitude.py tests/test_campaign_cli.py tests/test_tuning.py` |
 | Contracts/requirements | `python -m unittest tools.test_requirements tools.test_requirements_boundaries` |
 | Packaging | `python -m pytest -q tests/test_offline_package.py && python scripts/build_offline_package.py --output-dir /tmp/long-haul-offline-package` |
 | Any Python source | `python -m ruff check src tests` |

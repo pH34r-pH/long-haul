@@ -14,6 +14,8 @@ from long_haul.work import (
     AcceptancePredicate,
     PredicateKind,
     ProgressKind,
+    ProgressMonitor,
+    ProgressPolicy,
     TaskDigest,
     WorkBudget,
     WorkContract,
@@ -95,3 +97,22 @@ def test_non_completion_event_is_ignored():
         )
         is None
     )
+
+
+@pytest.mark.parametrize("allowance, first_failure", [(2, "consecutive_repeated_action"), (3, None)])
+def test_pi_verification_budget_and_failure_pairs(allowance, first_failure):
+    policy = ProgressPolicy(verification_allowance=allowance, consecutive_limit=2, repeated_call_limit=2)
+    monitor = ProgressMonitor(policy)
+    reasons = []
+    for index, failed in enumerate((False, False, False, True, True)):
+        event = {
+            "type": "tool_execution_end", "toolName": "bash", "isError": failed,
+            "result": {"details": {"fingerprint": "same-failure" if failed else "ok"}},
+        }
+        signal = monitor.observe(attempt_step_from_pi_event(event, str(index)))
+        reasons.append(signal.reason if signal else None)
+
+    # A third success with only two credits starts a new idle streak. With three it breaks the streak.
+    assert reasons == [None, None, None, first_failure, "repeated_failure_pair"]
+    assert monitor.state.verification_credit == 0
+    assert monitor.state.no_progress_steps == 5 - allowance

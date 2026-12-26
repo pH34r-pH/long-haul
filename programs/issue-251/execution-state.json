@@ -6,27 +6,32 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-11-12T01:01:58.153723+00:00",
+    "updated_at": "2026-12-26T06:19:10+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
         "task": "lh-245-security",
-        "state": "local_projection_and_finalization_security_slice_in_progress",
+        "state": "pre_attach_inspection_and_independent_pi_readback",
         "parallel_preparation": {
           "task": "lh-248-interchange",
-          "implementation_pr": "none_until_current_pr_and_security_order_permit",
+          "candidate_prs": [322, 323, 325],
           "scope": "disjoint standards adapters after merged qualified Compiler lifecycle core"
         }
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
         "task": "fleet-1612",
-        "state": "reconciled_waiting_for_dependency_and_runner"
+        "state": "offline_ordinary_reservation_and_recovery"
       },
       {
-        "repository": "pH34r-pH/book-development",
-        "task": "book-5",
-        "state": "source_and_local_evidence_approved_governance_queued"
+        "repository": "pH34r-pH/domain-scaling-lab",
+        "task": "dsl-842",
+        "state": "cpu_numerical_regression_validation"
+      },
+      {
+        "repository": "pH34r-pH/blue-swallow-wardriver",
+        "task": "wardriver-548",
+        "state": "scan_persistence_and_replay_validation"
       }
     ]
   },
@@ -554,7 +559,7 @@
           "id": "book-5",
           "repository": "pH34r-pH/book-development",
           "issue": 5,
-          "status": "in_progress",
+          "status": "completed",
           "depends_on": [
             "specified-13"
           ],
@@ -566,9 +571,10 @@
             "safe_work": "local_fixture_validation_repeat_builds_and_visual_qualification"
           },
           "implementation_pr": 6,
-          "checked_head": "9d71ce9b8e2686cbe5e46db1c3e8590784f3ba54",
+          "checked_head": "0cee94c466c926fac2fcff8bc49ccb781363ad0e",
+          "merge_commit": "05286d6d17fe46a26cc34232d6aa3322bf9387d6",
           "qualification": {
-            "status": "local_approved_existing_governance_queued",
+            "status": "fixture_qualified_and_governance_passed",
             "candidate_sha256": "707c751fa8d73938894e1c0a46961222cc72e871c492d3a45fc9fbf60374976f",
             "publication_tests_passed": 18,
             "offline_tests_passed": 16,
@@ -578,7 +584,7 @@
               "pdf",
               "epub"
             ],
-            "governance_run": 43096302292,
+            "governance_run": 45942131345,
             "actual_browser_layout": "unavailable_alternate_engine_content_inspected",
             "publication_authorized": false
           }
@@ -2867,6 +2873,27 @@
       "journal": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-6837523825",
       "evidence": "All six post-merge main workflows passed.",
       "remaining": "Authentication, evaluator and source trust, independent consumer safety and full interoperability remain open."
+    },
+    {
+      "at": "2026-12-26T06:19:10+00:00",
+      "task": "book-5",
+      "status": "completed",
+      "pull_request": 6,
+      "merge_commit": "05286d6d17fe46a26cc34232d6aa3322bf9387d6",
+      "evidence": "The closed issue and merged PR supersede the November queued head. The fixture build, reproducibility and governance checks passed.",
+      "remaining": "Author approval and chapter review remain separate. Browser layout is unverified."
+    },
+    {
+      "at": "2026-12-26T06:19:10+00:00",
+      "task": "lh-244-pi-trace",
+      "status": "bounded_replay_merged",
+      "pull_request": 324,
+      "head": "3e31a1a790011ac4698314143edbc8c1e2ca7cc2",
+      "merge_commit": "45d315af47aaaccb1215c9bee4790c44deee6788",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8086400560",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/244#issuecomment-8086400355",
+      "evidence": "All 14 applicable head checks passed. The owner authorized the approval bypass. Windows CPU passed 1608 tests with 253 skips. The original bootstrap and timeout failures are retained.",
+      "remaining": "The synthetic provider and bounded credit regression do not qualify an admitted real task, independent acceptance, or reuse of real traces."
     }
   ]
 }

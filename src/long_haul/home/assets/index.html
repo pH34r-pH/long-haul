@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="lh-csrf" content="{{CSRF}}">
+<meta name="lh-fixture" content="{{FIXTURE}}">
+<meta name="color-scheme" content="light dark">
+<title>Long Haul</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the main content</a>
+
+<header class="bar" id="app-header">
+  <p class="brand">Long Haul</p>
+  <div class="bar-actions">
+    <button type="button" id="trust-badge" class="badge" data-verdict="private" aria-haspopup="dialog">
+      <span class="dot" aria-hidden="true"></span><span id="trust-text">100% Local · Works Offline</span>
+    </button>
+    <button type="button" id="trust-why" class="link" hidden>See why</button>
+    <div id="pause-wrap" class="pause" hidden>
+      <button type="button" id="pause-toggle" class="switch" role="switch" aria-checked="false" aria-describedby="pause-sub">
+        <span class="track" aria-hidden="true"><span class="thumb"></span></span>
+        <span class="switch-label">Free my graphics card</span>
+      </button>
+      <span id="pause-sub" class="sub">Active</span>
+    </div>
+    <button type="button" id="theme-toggle" class="icon-btn" aria-label="Change colors: following your PC">Colors</button>
+    <button type="button" id="settings-btn" class="icon-btn" aria-haspopup="dialog">Settings</button>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <p id="live" class="sr-only" role="status" aria-live="polite"></p>
+
+  <!-- S0 Welcome -->
+  <section id="s0" class="screen" aria-labelledby="s0-title" hidden>
+    <h1 id="s0-title" tabindex="-1">A private assistant that lives on your PC.</h1>
+    <p class="lead">Ask questions, write, and read documents with help that never leaves this computer.</p>
+    <p><button type="button" id="check-pc" class="primary big">Check my PC</button></p>
+    <p class="fine">No account. No admin password.</p>
+  </section>
+
+  <!-- S1 Your PC -->
+  <section id="s1" class="screen" aria-labelledby="s1-title" hidden>
+    <h1 id="s1-title" tabindex="-1">Your PC</h1>
+    <p id="pc-loading" class="lead">Checking your PC…</p>
+    <div id="pc-result" hidden>
+      <p id="pc-headline" class="lead strong"></p>
+      <ul id="pc-lines" class="checklist"></ul>
+      <ul id="pc-reasons" class="plain-list"></ul>
+      <p id="pc-note" class="fine"></p>
+      <details class="hood"><summary>Under the hood</summary><dl id="pc-hood" class="kv"></dl></details>
+      <p class="actions">
+        <button type="button" id="continue-cost" class="primary big" hidden>Continue</button>
+        <button type="button" id="recheck-pc" class="secondary" hidden>Check again</button>
+      </p>
+      <p id="pc-none" class="fine" hidden>Nothing was installed. Check again after a hardware change.</p>
+    </div>
+  </section>
+
+  <!-- S2 Cost and privacy -->
+  <section id="s2" class="screen" aria-labelledby="s2-title" hidden>
+    <h1 id="s2-title" tabindex="-1">What it costs, and who sees your words</h1>
+    <article class="card" id="rec-card" aria-labelledby="rec-title">
+      <h2 id="rec-title"></h2>
+      <p id="rec-blurb"></p>
+      <p id="rec-facts" class="fine"></p>
+      <p id="rec-experimental" class="notice" hidden>Experimental on your PC: we haven't measured this on a PC like yours yet.</p>
+      <p><button type="button" id="choose-smaller" class="link" hidden>Choose a smaller assistant</button></p>
+    </article>
+    <article class="card" id="cost-card" aria-labelledby="cost-title">
+      <h2 id="cost-title">Electricity</h2>
+      <p id="cost-example" class="notice" hidden>Example until measured on your PC.</p>
+      <p class="rate"><label for="rate-input">Your electricity price, per kWh <span id="rate-currency"></span></label>
+        <input id="rate-input" type="number" inputmode="decimal" min="0" max="10" step="0.01"></p>
+      <ul class="plain-list" id="cost-lines">
+        <li>One reply: about <strong id="cost-reply"></strong></li>
+        <li>100 messages: about <strong id="cost-100"></strong></li>
+        <li>One hour of active use a day, for a month: about <strong id="cost-month"></strong></li>
+      </ul>
+      <p class="fine" id="cost-scope"></p>
+    </article>
+    <article class="card" id="compare" aria-labelledby="compare-title">
+      <h2 id="compare-title">Compared with a typical chatbot plan</h2>
+      <table class="compare">
+        <thead><tr><th scope="col"></th><th scope="col">Your PC</th><th scope="col">Typical monthly plan</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Money</th><td id="cmp-local"></td><td id="cmp-plan"></td></tr>
+          <tr><th scope="row">Your data</th><td>stays on this PC</td><td>goes to the provider</td></tr>
+        </tbody>
+      </table>
+      <p class="fine" id="cmp-caveat"></p>
+      <p class="fine" id="cmp-nonstop"></p>
+    </article>
+    <article class="card" aria-labelledby="privacy-title">
+      <h2 id="privacy-title">Privacy</h2>
+      <p>After setup, your words and files stay on this PC. The badge at the top checks that for real, any time.</p>
+    </article>
+    <details class="hood"><summary>Under the hood</summary><dl id="cost-hood" class="kv"></dl></details>
+    <p class="actions">
+      <button type="button" id="set-up" class="primary big">Set it up</button>
+      <span id="set-up-size" class="fine"></span>
+    </p>
+    <p id="setup-refused" class="notice" role="alert" hidden></p>
+  </section>
+
+  <!-- S3 Getting ready -->
+  <section id="s3" class="screen" aria-labelledby="s3-title" hidden>
+    <h1 id="s3-title" tabindex="-1">Getting your assistant ready</h1>
+    <p class="lead">You can close this window. We'll finish in the background.</p>
+    <p id="setup-step" class="strong"></p>
+    <progress id="setup-progress" max="100" value="0" aria-label="Download progress"></progress>
+    <p id="setup-detail" class="fine" aria-live="off"></p>
+    <p id="setup-error" class="notice" role="alert" hidden></p>
+    <details class="hood" id="setup-hood" hidden><summary>Under the hood</summary><p id="setup-code"></p></details>
+    <p class="actions">
+      <button type="button" id="cancel-setup" class="secondary">Pause the download</button>
+      <button type="button" id="resume-setup" class="primary" hidden>Pick up where we left off</button>
+    </p>
+    <p><button type="button" id="tour-btn" class="link" aria-expanded="false" aria-controls="tour">Take a quick tour</button></p>
+    <div id="tour" class="card" hidden>
+      <h2>A look around while you wait</h2>
+      <p>You'll be able to ask for help like this. These are previews, so nothing here is clickable yet.</p>
+      <ul class="plain-list tour-list">
+        <li>Summarize a document</li><li>Draft a tricky email</li><li>Explain a medical or financial PDF</li>
+        <li>Organize my notes</li><li>Brainstorm privately</li>
+      </ul>
+      <p class="fine" id="tour-cost"></p>
+    </div>
+  </section>
+
+  <!-- S4 Ready -->
+  <section id="s4" class="screen" aria-labelledby="s4-title" hidden>
+    <h1 id="s4-title" tabindex="-1">Your assistant is ready.</h1>
+    <p class="lead">It runs on this PC. Nothing you type is sent anywhere.</p>
+    <p class="actions">
+      <button type="button" id="start-chatting" class="primary big">Start chatting</button>
+      <button type="button" id="try-offline" class="secondary big">Try it with the internet off</button>
+    </p>
+  </section>
+
+  <!-- Chat -->
+  <section id="chat" class="screen wide" aria-label="Chat" hidden>
+    <div class="chat-top">
+      <h1 id="chat-title" tabindex="-1" class="sr-only">Chat</h1>
+      <button type="button" id="new-chat" class="secondary">New chat</button>
+      <button type="button" id="delete-chat" class="secondary" hidden>Delete this chat</button>
+      <button type="button" id="try-offline-2" class="link">Try it with the internet off</button>
+    </div>
+    <div id="empty" class="empty">
+      <h2>What would you like help with?</h2>
+      <ul class="starters" id="starters">
+        <li><button type="button" class="starter" data-starter="summarize"><strong>Summarize a document</strong><span>Drop a PDF, Word or text file. Stays on this PC.</span></button></li>
+        <li><button type="button" class="starter" data-starter="email"><strong>Draft a tricky email</strong><span>Private by default.</span></button></li>
+        <li><button type="button" class="starter" data-starter="explain"><strong>Explain a medical or financial PDF</strong><span>Drop the file. I'll show the line I'm basing each point on.</span></button></li>
+        <li><button type="button" class="starter" data-starter="notes"><strong>Organize my notes</strong><span>Paste or drop your notes.</span></button></li>
+        <li><button type="button" class="starter" data-starter="brainstorm"><strong>Brainstorm privately</strong><span>Nothing is saved to anyone's server.</span></button></li>
+      </ul>
+    </div>
+    <ol id="messages" class="messages" role="log" aria-live="polite" aria-label="Conversation"></ol>
+    <p id="status-line" class="status" role="status" hidden></p>
+    <div id="error-box" class="notice" role="alert" hidden>
+      <p id="error-text"></p>
+      <p class="actions"><button type="button" id="error-action" class="primary"></button></p>
+      <details class="hood"><summary>Under the hood</summary><p id="error-code"></p></details>
+    </div>
+    <p id="paused-note" class="notice" hidden>Paused so your graphics card is free. <button type="button" id="wake-btn" class="link">Wake it up</button> when you're ready.</p>
+    <div id="attachments" class="chips" role="group" aria-label="Attached files"></div>
+    <p id="file-note" class="fine" role="status"></p>
+    <form id="composer" class="composer" autocomplete="off">
+      <label for="composer-input" class="sr-only">Your message</label>
+      <textarea id="composer-input" rows="2" placeholder="Type your message"></textarea>
+      <div class="composer-actions">
+        <label class="secondary file-btn" for="file-input" id="file-label" tabindex="0" role="button">Add a file</label>
+        <input id="file-input" type="file" class="sr-only" tabindex="-1" accept=".pdf,.docx,.txt,.md,.csv">
+        <button type="submit" id="send-btn" class="primary">Send</button>
+        <button type="button" id="stop-btn" class="secondary" hidden>Stop</button>
+      </div>
+    </form>
+    <p id="drop-hint" class="fine">You can also drop a file here. A copy is kept in Long Haul's private folder until you delete this chat.</p>
+    <p class="fine caveat">Your assistant can make mistakes. Check important facts and numbers.</p>
+    <p id="starter-footer" class="fine" hidden>I can explain, but I'm not your doctor or accountant. Double-check numbers.</p>
+  </section>
+</main>
+
+<!-- Proof panel -->
+<dialog id="proof-dialog" aria-labelledby="proof-title">
+  <form method="dialog" class="dialog-body">
+    <h2 id="proof-title">Is this really private?</h2>
+    <p id="proof-verdict" class="strong"></p>
+    <ul class="plain-list">
+      <li>Connections from your assistant: <strong id="proof-ext">0</strong> outside this PC</li>
+      <li>Data sent by Long Haul since setup: <strong id="proof-bytes">0 bytes</strong> (the one-time download of your assistant only received data)</li>
+      <li id="proof-listening"></li>
+    </ul>
+    <details class="hood"><summary>Under the hood</summary><pre id="proof-raw" class="raw"></pre></details>
+    <p class="actions"><button class="primary" value="close">Close</button></p>
+  </form>
+</dialog>
+
+<!-- Offline trust test -->
+<dialog id="offline-dialog" aria-labelledby="offline-title">
+  <div class="dialog-body">
+    <h2 id="offline-title">Try it with the internet off</h2>
+    <div id="off-step1">
+      <p class="strong">Turn on Airplane Mode (or unplug your network). We'll notice.</p>
+      <p><a id="open-wifi" class="button secondary" href="ms-settings:network-airplanemode">Open Windows settings</a></p>
+      <p class="fine">On a desktop, just turn off Wi-Fi or unplug the cable.</p>
+      <p id="off-wait" class="fine" role="status">Waiting for the internet to go off…</p>
+    </div>
+    <div id="off-step2" hidden>
+      <p class="strong" role="status">✓ Internet is off</p>
+      <label for="off-prompt" class="fine">Your question (you can change it)</label>
+      <textarea id="off-prompt" rows="2">Write a 3-line poem about my dog.</textarea>
+      <p><button type="button" id="off-send" class="secondary">Ask again</button></p>
+      <p id="off-answer" class="answer" aria-live="polite"></p>
+      <p id="off-success" class="strong" role="status" hidden>✓ It answered with the internet off. Nothing needed to leave your PC.</p>
+      <p id="off-back" class="fine" hidden>You can turn the internet back on.</p>
+    </div>
+    <p class="actions">
+      <button type="button" id="off-skip" class="link">Skip</button>
+      <button type="button" id="off-close" class="primary">Done</button>
+    </p>
+    <p id="off-skip-note" class="fine" hidden>Use the connection check instead: the badge at the top shows it any time.</p>
+  </div>
+</dialog>
+
+<!-- Settings -->
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <div class="dialog-body">
+    <h2 id="settings-title">Settings</h2>
+    <p><label for="set-theme">Colors</label>
+      <select id="set-theme"><option value="system">Match my PC</option><option value="light">Light</option><option value="dark">Dark</option></select></p>
+    <p><label for="set-rate">Electricity price, per kWh</label> <input id="set-rate" type="number" min="0" max="10" step="0.01"></p>
+    <p><label for="set-plan">Monthly plan you'd compare with</label> <input id="set-plan" type="number" min="0" max="1000" step="1"></p>
+    <p><label for="set-idle">Free my graphics card after this many idle minutes</label> <input id="set-idle" type="number" min="1" max="120" step="1"></p>
+    <p><label><input type="checkbox" id="set-save"> Keep my chats on this PC</label>
+      <span class="fine block">Off by default. Chats stay in memory and vanish when you close Long Haul.</span></p>
+    <p><button type="button" id="delete-all" class="secondary">Delete all conversations</button></p>
+    <p class="fine">Qwen 4 is a free, open model from Alibaba's Qwen team. It is a file on your PC and can't phone home.</p>
+    <p class="fine">Your assistant can make mistakes. Check important facts and numbers.</p>
+    <p><button type="button" id="remove-btn" class="danger">Remove Long Haul</button></p>
+    <details id="dev-drawer" class="hood">
+      <summary>Connect developer tools (T3 Code / OpenAI-compatible)</summary>
+      <p class="fine">Optional. These tools have their own network behavior. The key below only allows chatting, nothing else.</p>
+      <dl class="kv">
+        <dt>Base URL</dt><dd id="dev-url"></dd>
+        <dt>Models</dt><dd id="dev-models"></dd>
+        <dt>API key</dt><dd><code id="dev-key">hidden</code></dd>
+      </dl>
+      <p class="actions">
+        <button type="button" id="dev-reveal" class="secondary">Reveal</button>
+        <button type="button" id="dev-copy" class="secondary">Copy</button>
+        <button type="button" id="dev-connect" class="secondary">Connect to T3 Code</button>
+        <button type="button" id="dev-disconnect" class="secondary">Disconnect</button>
+      </p>
+      <p id="dev-note" class="fine" role="status"></p>
+    </details>
+    <p class="actions"><button type="button" id="settings-close" class="primary">Done</button></p>
+  </div>
+</dialog>
+
+<!-- Uninstall -->
+<dialog id="uninstall-dialog" aria-labelledby="uninstall-title">
+  <div class="dialog-body">
+    <h2 id="uninstall-title">Remove Long Haul</h2>
+    <p>This will remove:</p>
+    <ul id="uninstall-items" class="plain-list"></ul>
+    <p><label><input type="checkbox" id="rm-model" checked> Also delete the downloaded assistant <span id="rm-model-size"></span></label></p>
+    <p><label><input type="checkbox" id="rm-save"> Save my chats to Documents first</label></p>
+    <p class="strong">Your own documents are never touched.</p>
+    <p class="actions">
+      <button type="button" id="rm-cancel" class="secondary">Cancel</button>
+      <button type="button" id="rm-confirm" class="danger">Remove</button>
+    </p>
+  </div>
+</dialog>
+
+<section id="goodbye" class="screen" aria-labelledby="goodbye-title" hidden>
+  <h1 id="goodbye-title" tabindex="-1">Long Haul has been removed.</h1>
+  <p class="lead">Nothing is left running.</p>
+</section>
+
+<script src="/app.js"></script>
+</body>
+</html>

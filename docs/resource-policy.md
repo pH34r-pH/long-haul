@@ -39,9 +39,15 @@ curl -fsSL https://raw.githubusercontent.com/w3c/odrl/a4da7f9b42b2c5b02eff2aa644
 python scripts/verify_odrl_ai_source.py --source-dir /tmp/long-haul-odrl-ai
 ```
 
-Runtime code uses the Pydantic projection in `long_haul.resource_policy`; no RDF store is required. `profile_json_schema()` exports the ordinary JSON/YAML authoring schema. The current JSON-LD export and top-level SHACL assets are preliminary: nested policy semantics, lossless import, executable SHACL validation, and Croissant/SPDX package exports remain open under #248. They are not qualified interchange or dataset/BOM outputs.
+Runtime code uses the Pydantic projection in `long_haul.resource_policy`. `profile_json_schema()` exports the JSON/YAML authoring schema. `ResourcePolicyProfile.to_jsonld()` remains a preview. The corresponding SHACL shape requires a linked, explicitly typed ODRL policy.
 
-The preliminary SHACL shape requires an explicitly typed ODRL policy at the linked policy URI. The current exporter does not produce that policy graph and therefore fails this check. Passing the shape alone does not establish that permissions, constraints, prohibitions, or other policy semantics are complete or safe to enforce.
+### Compact JSON-LD interchange
+
+`long_haul.resource_policy_interchange.export_policy_jsonld(profile)` serializes the complete authoring record with a fixed inline context. Ordered fields use RDF lists, including rule actions, duties, and lineage. The compact record includes the profile's existing fingerprint, which also identifies the record URI. [JSON-LD 1.1](https://www.w3.org/TR/json-ld11/)
+
+`import_policy_jsonld(data, expected_fingerprint=reviewed_fingerprint)` accepts the compact form offline against a fingerprint supplied by independently reviewed control. It checks the canonical record, including its context, type, identifier, and nested fields. Whitespace and key order may vary. A valid import is evidence of content identity. Existing authenticated admission and the evaluator govern actual use.
+
+The SHACL record shape checks the graph structure of the compact record. A qualified native ODRL rule projection, independent-consumer policy enforcement, and Croissant/SPDX package exports remain open in #248.
 
 Install `contracts/resource-policy/test-requirements.txt` alongside the development dependencies to run the policy conformance tests locally.
 
@@ -124,6 +130,10 @@ For actions where purpose is optional, omitted or `None` purpose is unknown. A p
 New policy decisions carry an evaluator identity derived from the policy source files and Python, Pydantic, and pydantic-core version strings. The evaluator refuses to produce a decision if those observed inputs differ from its import-time snapshot; derived decisions require all source decisions to have the same identity. Older decisions without this field remain explicitly unversioned and retain their legacy serialization. An identity is a content reference, not an attestation of loaded code, host integrity, package provenance, or authorization. Trusted control must independently admit the expected implementation and current input state; consumers must not treat a self-asserted identity or an old decision as proof of a new evaluation.
 
 The Pi/Nacre policy receipt projection carries the full request fingerprint and the evaluator identity when present, and preserves legacy receipts without inventing either field. Projection alone does not authenticate the request, verify the implementation identity, or enforce a policy decision; downstream admission must authenticate and compare them against trusted expectations before using the receipt.
+
+The [v1 request examples](../contracts/resource-policy/request-examples-v1.json) pair synthetic author input, normalized requests and original policy decisions. Compare canonical escaped-ASCII JSON with sorted keys and compact separators. Include default null fields and duties. Omit an empty `known_absent_context` from the request fingerprint, sort a nonempty list and reject contradictory absence. The Unicode example, unsupported fingerprint version and explicit publication denial test independent consumer implementations. A consumer missing support for a field must refuse that request or implement the field semantics before admitting it. The fixture pins the source revision and Apache-2.0 tooling license. Its evaluator reference records the producing environment and grants no rights to any other material.
+
+[Pi/Nacre conformance v1](../contracts/pi-nacre-conformance-v1.json) is the synthetic producer/reader fixture maintained by Nacre. Both suites pin its bytes. Launch projections use 1–32 unique trimmed scopes (type 1–64 characters, ID 1–256), bounded recipient and purpose strings, at most 64 decisions, and a 32 KiB serialized file limit. The writer rechecks the entire projection before publishing it. An invalid request is distinct from a valid query with no eligible results. The reader excludes incompatible purposes, recipients and policy revisions. Retrieved items retain source, scope and policy, and never enter independent acceptance as proof.
 
 ## Enforcement boundary
 
