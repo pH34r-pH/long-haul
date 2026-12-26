@@ -47,7 +47,12 @@ Runtime code uses the Pydantic projection in `long_haul.resource_policy`. `profi
 
 `import_policy_jsonld(data, expected_fingerprint=reviewed_fingerprint)` accepts the compact form offline against a fingerprint supplied by independently reviewed control. It checks the canonical record, including its context, type, identifier, and nested fields. Whitespace and key order may vary. A valid import is evidence of content identity. Existing authenticated admission and the evaluator govern actual use.
 
-The SHACL record shape checks the graph structure of the compact record. A qualified native ODRL rule projection, independent-consumer policy enforcement, and Croissant/SPDX package exports remain open in #248.
+The SHACL record shape checks the graph structure of the compact record.
+The [Croissant dataset projection](resource-policy-croissant.md) describes
+reviewed dataset metadata. Independent enforcement in a consuming system
+remains a separate qualification under [#248](https://github.com/pH34r-pH/long-haul/issues/248).
+
+The [DCAT distribution projection](resource-policy-dcat.md) describes previously published dataset archives using reviewed publication evidence and the same policy evaluator.
 
 Install `contracts/resource-policy/test-requirements.txt` alongside the development dependencies to run the policy conformance tests locally.
 
