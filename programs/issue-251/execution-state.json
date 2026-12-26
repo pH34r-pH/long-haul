@@ -6,7 +6,7 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T10:21:52+00:00",
+    "updated_at": "2026-12-26T10:47:29+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
@@ -3191,6 +3191,18 @@
       "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/245#issuecomment-8090668381",
       "evidence": "All six main workflows passed. The aggregate deadline covers binding, setup, commands and readback. Checks stop at expiry and unresolved cleanup retains the evaluation hold.",
       "remaining": "Limits are per evaluator call. Whole-run costs, independent review and private admission remain open."
+    },
+    {
+      "at": "2026-12-26T10:47:29+00:00",
+      "task": "lh-64-pilot",
+      "status": "historical_guard_merged",
+      "pull_request": 460,
+      "head": "a1fdf7c2a07432f89b8e06a4a729c28fc6d89163",
+      "merge_commit": "ae65df6072a6abd1020668ae45372755660d70f7",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8091128273",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8091123954",
+      "evidence": "Six main workflows passed. Native Pi applied a known historical repair. Independent evaluation rejected the control and accepted the exact resumed candidate. Both Git trees were reconstructed offline.",
+      "remaining": "Public development case only. The answer was known. Controlled held-out tasks, model comparisons and complete aggregate costs remain open."
     }
   ]
 }

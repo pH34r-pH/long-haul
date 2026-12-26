@@ -37,7 +37,7 @@ from long_haul.work.repository_models import (
     ContextLookup,
     ContextSelection,
     DigestReference,
-    RepositoryContextManifestV1,
+    RepositoryContextManifestV2,
     RepositoryContextView,
     RepositoryIdentity,
     RepositoryWorkExtensionV1,
@@ -140,7 +140,7 @@ def test_exact_identity_reconstruction_and_common_lookup_paths(repository):
                      ContextLookup(path="code.py", kind="syntax", query="FunctionDef"),
                      ContextLookup(path="code.py", kind="symbol", query="add"))
     view, admissions = context(source, spec)
-    restored = RepositoryContextManifestV1.model_validate_json(view.manifest.model_dump_json())
+    restored = RepositoryContextManifestV2.model_validate_json(view.manifest.model_dump_json())
     assert verify_repository_context(source, restored, admissions) == view
     assert {item.lookup.kind for item in view.manifest.items} == {"lexical", "syntax", "symbol"}
     assert all(item.source_reference.digest == source.read("code.py").reference.digest for item in view.manifest.items)
