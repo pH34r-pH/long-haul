@@ -26,6 +26,19 @@ def test_pin_records_reviewed_immutable_source():
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     assert manifest["commit"] == "a4da7f9b42b2c5b02eff2aa644d9180b6e272ad2"
     assert {name: entry["upstream_path"] for name, entry in manifest["files"].items()} == FILES
+    assert set(manifest["action_references"]) == {
+        "index", "search", "ai-augment", "data-mining", "ai-training", "generative-ai-training",
+    }
+
+
+def test_references_cannot_collapse_generative_training_into_training(tmp_path):
+    manifest = _fixture(tmp_path)
+    refs = json.loads(MANIFEST.read_bytes())["action_references"]
+    manifest["action_references"] = refs
+    assert verify_sources(manifest, tmp_path)["generative_included_in_training"]
+    refs["generative-ai-training"] = refs["ai-training"]
+    with pytest.raises(ValueError, match="action references"):
+        verify_sources(manifest, tmp_path)
 
 
 def test_verifier_checks_hashes_and_rejects_tampering(tmp_path):

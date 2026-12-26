@@ -3,6 +3,14 @@
   "repository": "https://github.com/w3c/odrl",
   "commit": "a4da7f9b42b2c5b02eff2aa644d9180b6e272ad2",
   "profile_uri": "https://w3c.github.io/odrl/ai-vocab/",
+  "action_references": {
+    "index": "http://www.w3.org/ns/odrl/2/index",
+    "search": "http://www.w3.org/ns/odrl/2/search",
+    "ai-augment": "http://www.w3.org/ns/odrl/2/ai-augment",
+    "data-mining": "http://www.w3.org/ns/odrl/2/data-mining",
+    "ai-training": "http://www.w3.org/ns/odrl/2/ai-training",
+    "generative-ai-training": "http://www.w3.org/ns/odrl/2/ai-train-gen"
+  },
   "license": "https://www.w3.org/Consortium/Legal/2015/copyright-software-and-document",
   "files": {
     "index.html": {

@@ -105,6 +105,35 @@ def test_facts_reconstruct_fresh_decision_without_dispatch_or_payload(peers):
         evaluate_repository_use(sessions, a, pins, contract, request, profile)
 
 
+@pytest.mark.parametrize("action", [ResourceAction.READ, ResourceAction.DELETE])
+def test_only_the_reviewed_session_request_can_establish_absence(peers, action):
+    sessions, a, _ = peers
+    contract, base, profile = example()
+    profile.permissions = [PolicyRule(rule_id="explicit", actions=[action])]
+    profile.prohibitions = [PolicyRule(rule_id="public", actions=[action], audience_ids=["public"])]
+    request = base.model_copy(update={"action": action, "purpose": None, "audience_id": None})
+
+    def project(candidate, pins):
+        return evaluate_repository_use(sessions, a, pins, contract, candidate, profile)
+
+    # Each missing field independently withholds permission. Only trusted review can
+    # change the pinned context, and a known public audience still causes conflict.
+    approved = request.model_copy(update={"known_absent_context": ("audience_id", "purpose")})
+    approved_pins = reviewed(contract, approved, profile)
+    for absent in ((), ("purpose",), ("audience_id",)):
+        unknown = request.model_copy(update={"known_absent_context": absent})
+        pins = reviewed(contract, unknown, profile)
+        assert project(unknown, pins).status is PolicyDecisionStatus.UNKNOWN
+        with pytest.raises(ValueError):
+            project(approved, pins)
+        with pytest.raises(ValueError):
+            project(unknown, approved_pins)
+    assert project(approved, approved_pins).status is PolicyDecisionStatus.ALLOW
+    public = request.model_copy(update={"known_absent_context": ("purpose",), "audience_id": "public"})
+    assert project(public, reviewed(contract, public, profile)).status is PolicyDecisionStatus.CONFLICT
+    assert project(approved, approved_pins).status is PolicyDecisionStatus.ALLOW
+
+
 @pytest.mark.parametrize("field", ["contract_id", "mission_id", "repository_id", "crew_id", "caller_id", "resource_id"])
 def test_individually_reviewed_inputs_must_still_agree(peers, field):
     sessions, a, _ = peers
