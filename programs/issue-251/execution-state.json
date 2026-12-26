@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T12:13:23+00:00",
+    "updated_at": "2026-12-26T12:43:04+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
-        "task": "lh-64-pilot",
-        "state": "matched_repository_attempt_accounting"
+        "task": "lh-245-security",
+        "state": "synthetic_cleanup_qualification"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -26,7 +26,7 @@
       {
         "repository": "pH34r-pH/theorem-library",
         "task": "theorem-20",
-        "state": "source_correspondence_environment_checks"
+        "state": "attributed_source_evidence_and_packaging"
       }
     ]
   },
@@ -3316,6 +3316,40 @@
       "checks_evidence": "https://github.com/pH34r-pH/theorem-library/issues/35",
       "evidence": "Existing content and index comparisons cover the public inventory. The dependency lock and Lean version do not yet affect most comparisons. Both baseline main workflows passed.",
       "remaining": "Handle environment changes and attributed verification separately from formal execution. DSL applicability, external evidence, upstream rights and public releases retain independent gates."
+    },
+    {
+      "at": "2026-12-26T12:43:02+00:00",
+      "task": "lh-64-pilot",
+      "status": "matched_accounting_verified",
+      "pull_request": 463,
+      "head": "29da846957e6c6b8dc5cd19f05deae6fbb3bcd2f",
+      "merge_commit": "1723a4f5e9fc814dfd7cd924a0d4804078368afc",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8093233557",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/51947688909/job/160612251333",
+      "evidence": "Both Linux dependency configurations passed 1,979 tests on main. Fixed A/B/E assignments preserve missing outcomes, known and unknown costs and negative scores. The known-answer exercise took 9,022,928,868 ns. All six main workflows passed.",
+      "remaining": "Runtime qualification, the matched corpus, actual charges and budgets, selection, archive and restart controls, ablations and independent analysis remain open."
+    },
+    {
+      "at": "2026-12-26T12:43:03+00:00",
+      "task": "theorem-20",
+      "status": "environment_binding_verified",
+      "pull_request": 37,
+      "head": "b929ea48d8c9b6207b31bc726b448fba000ccd71",
+      "merge_commit": "89066238ea43fdc0006f20c209133b6fd9f07447",
+      "journal": "https://github.com/pH34r-pH/theorem-library/issues/20#issuecomment-8092963499",
+      "checks_evidence": "https://github.com/pH34r-pH/theorem-library/actions/runs/51947302717/job/160611048788",
+      "evidence": "The 12 existing comparisons now bind the toolchain and dependency lock. Both main workflows passed. Existing findings and the public inventory of 67 declarations are unchanged.",
+      "remaining": "The source pilot still needs attributed observations and consumer checks. External proof execution, semantic review and empirical applicability have separate criteria."
+    },
+    {
+      "at": "2026-12-26T12:43:04+00:00",
+      "task": "lh-245-security",
+      "status": "synthetic_cleanup_in_progress",
+      "baseline_commit": "1723a4f5e9fc814dfd7cd924a0d4804078368afc",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8093237800",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/245",
+      "evidence": "Existing recovery tests check several unresolved operations. Collect seven simulated cleanup decisions with their fresh-evaluation and retention outcomes. Exercise a separate clean control on POSIX.",
+      "remaining": "Keep all holds in place. A synthetic control gives no evidence of live cleanup, settlement, reclamation, containment or eligibility to use private data."
     }
   ]
 }

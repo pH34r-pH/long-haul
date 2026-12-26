@@ -28,6 +28,8 @@ jobs:
         with:
           node-version: '24.22.3'
       - run: python -m pip install -e '.[dev]'
+      - name: Check synthetic cleanup holds and fresh-run refusals
+        run: python -m pytest -q -s tests/test_repository_recovery.py::test_synthetic_cleanup_qualification
       - name: Acquire and verify exact Pi package without lifecycle scripts
         run: python scripts/prepare_pi_runtime.py "$RUNNER_TEMP/pi-runtime"
       - name: Qualify existing read-only evaluator containment prerequisite
