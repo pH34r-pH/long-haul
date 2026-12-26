@@ -48,6 +48,14 @@ Runtime code uses the Pydantic projection in `long_haul.resource_policy`. `profi
 `import_policy_jsonld(data, expected_fingerprint=reviewed_fingerprint)` accepts the compact form offline against a fingerprint supplied by independently reviewed control. It checks the canonical record, including its context, type, identifier, and nested fields. Whitespace and key order may vary. A valid import is evidence of content identity. Existing authenticated admission and the evaluator govern actual use.
 
 The SHACL record shape checks the graph structure of the compact record.
+The [RDF consumer fixture](../tests/test_resource_policy_rdf_consumer.py)
+uses RDFLib to read synthetic JSON-LD, write N-Triples, and read the graph
+back. It reconstructs the authoring fields and fingerprint from the RDF
+values. Reordered actions or lineage and a changed consent flag break the
+binding even when the record still carries the old digest. This check
+uses only the fixed synthetic graph. The runtime importer continues to
+require the compact form and a separately reviewed fingerprint.
+
 The [Croissant dataset projection](resource-policy-croissant.md) describes
 reviewed dataset metadata. Independent enforcement in a consuming system
 remains a separate qualification under [#248](https://github.com/pH34r-pH/long-haul/issues/248).
