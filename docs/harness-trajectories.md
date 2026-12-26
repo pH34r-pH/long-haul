@@ -250,3 +250,19 @@ native run. For the offline source and profile checks, run
 `python -m pytest -q tests/test_historical_guard.py`. Ordinary shallow
 checkouts can skip historical object checks. The required Pi job must have
 the history. Windows also skips the POSIX bare-repository construction.
+
+The separate `historical-guard-timing-v1` record hashes the exact UTF-8
+success summary bytes without the output newline. Monotonic nanosecond offsets
+measure the initial and resumed worker calls, the control evaluation and
+the candidate evaluation with independent readback. The outer interval
+starts before worker setup and ends after the summary is printed or the
+exercise raises. It excludes CI provisioning, fixture teardown and the
+timing record itself. Subtracting the nonoverlapping phase durations from
+`outer_elapsed_ns` gives `other_elapsed_ns`, including setup and assertions.
+
+Each evaluator reports its own disposition. A phase that raises retains its
+elapsed time. Later phases stay unmeasured and the summary digest stays null
+on failure. The record omits exception text and leaves tokens, GPU use,
+energy and monetary cost null. These observations cover the deterministic
+development case only. Run `python -m pytest -q tests/test_historical_guard_timing.py`
+for the portable clock and failure cases.
