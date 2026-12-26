@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .resource_policy_models import (
     RESOURCE_POLICY_PROFILE_ID,
+    AuthorityClass,
     ResourcePolicyProfile,
     canonical_json,
 )
@@ -104,3 +106,54 @@ def import_policy_jsonld(
     if canonical_json(document) != export_policy_jsonld(profile):
         raise ValueError("resource policy JSON-LD does not match the canonical record")
     return profile
+
+
+_MEDIA_TOKEN = r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*"
+
+
+def import_evidence_policy(
+    data: str | bytes,
+    *,
+    expected_fingerprint: str,
+    resource_id: str,
+    content_digest: str,
+    media_type: str,
+    activity_id: str,
+) -> ResourcePolicyProfile:
+    """Bind an evaluator artifact to a reviewed policy without granting use.
+
+    Supply the independently observed byte digest and reviewed capture pins.
+    No artifact is read or fetched. The evaluator still needs the source policies.
+    """
+    profile = import_policy_jsonld(data, expected_fingerprint=expected_fingerprint)
+    if profile.authority_class is not AuthorityClass.EVALUATOR_EVIDENCE:
+        raise ValueError("expected evaluator evidence")
+    identity = profile.identity
+    if identity.resource_id != resource_id or not resource_id.strip():
+        raise ValueError("evidence resource identifier differs")
+    if identity.content_digest != content_digest or not re.fullmatch(
+        r"sha256:[0-9a-f]{64}", content_digest or ""
+    ):
+        raise ValueError("expected the exact evidence byte digest")
+    if identity.media_type != media_type or not re.fullmatch(
+        f"{_MEDIA_TOKEN}/{_MEDIA_TOKEN}", media_type or ""
+    ):
+        raise ValueError("expected the exact evidence media type")
+    _check_generation(profile, activity_id)
+    return profile
+
+
+def _check_generation(profile: ResourcePolicyProfile, activity_id: str) -> None:
+    matches = [a for a in profile.provenance if a.activity_id == activity_id]
+    if len(matches) != 1 or not activity_id.strip():
+        raise ValueError("expected one reviewed evidence activity")
+    activity = matches[0]
+    resource_id = profile.identity.resource_id
+    generators = [a for a in profile.provenance if resource_id in a.generated]
+    if generators != matches or resource_id in activity.used:
+        raise ValueError("one reviewed activity must generate the evidence without consuming itself")
+    parents = set(profile.derived_from)
+    if profile.redacted_from is not None:
+        parents.add(profile.redacted_from)
+    if not all(p.strip() for p in parents) or parents != set(activity.used):
+        raise ValueError("evidence activity inputs must match the declared sources")
