@@ -1,6 +1,7 @@
 """Synthetic fixture setup; only the strict gVisor tests qualify real isolation."""
 import json
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from long_haul.work import WorkContract
@@ -80,9 +81,21 @@ def profile(sandbox_identity):
                                          implementation=evaluator_implementation_reference(), sandbox=sandbox_identity)
 
 
-def contract(root, base, evaluator):
+@dataclass(frozen=True)
+class Repair:
+    repository_id: str = "fixture/repository"
+    contract_id: str = "fixture-contract"
+    mission_id: str = "fixture-mission"
+    objective: str = "Repair addition"
+    path: str = "program.py"
+
+
+ARITHMETIC = Repair()
+
+
+def contract(root, base, evaluator, repair=ARITHMETIC):
     extension = RepositoryWorkExtensionV1(
-        source=git_repository_identity(root, repository_id="fixture/repository", commit=base),
+        source=git_repository_identity(root, repository_id=repair.repository_id, commit=base),
         task=evaluator.task, environment=reference("worker-environment"), toolchain=reference("toolchain"),
         context_manifest=reference("context"), public_evaluation=public_evaluator_reference(evaluator),
         sealed_evaluator=DigestReference(reference="urn:long-haul:evaluator:sealed", digest=evaluator.fingerprint),
@@ -91,8 +104,8 @@ def contract(root, base, evaluator):
                    "kind": "test", "evaluator_reference": {
                        "reference": "urn:long-haul:evaluator-requirement:" + c.requirement.predicate_id,
                        "digest": c.fingerprint}} for c in evaluator.checks]
-    return WorkContract(contract_id="fixture-contract", mission_id="fixture-mission", objective="Repair addition",
-                        allowed_paths=["program.py"], capabilities=["read", "edit"], budget={"wall_seconds": 60},
+    return WorkContract(contract_id=repair.contract_id, mission_id=repair.mission_id, objective=repair.objective,
+                        allowed_paths=[repair.path], capabilities=["read", "edit"], budget={"wall_seconds": 60},
                         success_predicates=predicates, repository_work=extension)
 
 

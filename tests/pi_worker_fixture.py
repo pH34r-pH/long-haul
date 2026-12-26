@@ -73,7 +73,13 @@ def installed_assets():
                            DigestReference(reference="artifact:pi-acquisition", digest=content_digest(receipt_path.read_bytes())))
 
 
-def worker_setup(tmp_path, plan, *, seconds=20, select_base=False):
+def _arithmetic_task(tmp_path, sandbox_identity):
+    root, base = repository(tmp_path)
+    evaluator = profile(sandbox_identity)
+    return root, base, evaluator, contract(root, base, evaluator)
+
+
+def worker_setup(tmp_path, plan, *, seconds=20, select_base=False, task=_arithmetic_task):
     assets = installed_assets()
     inherited = environment().model_dump()
     for key in ("image", "candidate_access", "toolchain"):
@@ -81,9 +87,8 @@ def worker_setup(tmp_path, plan, *, seconds=20, select_base=False):
     inherited["limits"]["wall_seconds"] = seconds
     inherited["limits"]["max_output_bytes"] = 262144
     worker = DockerGVisorPiWorker(PiWorkerEnvironment(**inherited), Path(os.environ["LONG_HAUL_RUNSC"]), assets)
-    root, base = repository(tmp_path)
-    evaluator = profile(DockerGVisorSandbox.implementation_reference())
-    work = contract(root, base, evaluator)
+    root, base, evaluator, work = task(tmp_path, DockerGVisorSandbox.implementation_reference())
+    path, = work.allowed_paths
     work.budget.max_attempts = 2
     work.repository_work = work.repository_work.model_copy(update={
         "environment": DigestReference(reference="urn:fixture:pi-environment", digest=worker.environment.fingerprint),
@@ -93,9 +98,12 @@ def worker_setup(tmp_path, plan, *, seconds=20, select_base=False):
     view, grants = None, None
     if select_base:
         source = GitContextProvider(root, work.repository_work.source)
-        view, grants = select_fixture_context(source, work, session, ("program.py",))
-        assert "a - b" in view.excerpts[0] and "a + b" not in view.excerpts[0]
+        view, grants = select_fixture_context(source, work, session, (path,))
     snapshot = freeze_repository_candidate(root, base, work)
+    if view is not None:
+        assert view.excerpts == (snapshot.contents[path].decode(),)
+        if task is _arithmetic_task:
+            assert "a - b" in view.excerpts[0] and "a + b" not in view.excerpts[0]
     attempt = harness_attempt(work, session, worker.harness_identity(plan), "real-pi-fixture")
     now = datetime.now(UTC)
     trace = ResourcePolicyProfile(
@@ -109,7 +117,7 @@ def worker_setup(tmp_path, plan, *, seconds=20, select_base=False):
         mission_id=work.mission_id, contract_id=work.contract_id, repository_id=attempt.repository_id, now=now)
     normalizer = TraceNormalizer(work, attempt, TraceNormalizationPolicy(key_reference=reference("external-key")),
         b"synthetic-public-qualification-only-key-256-bits", TraceUseAdmission(trace, trace.fingerprint, request))
-    digest = content_digest(snapshot.contents["program.py"])
+    digest = content_digest(snapshot.contents[path])
     resource = ResourcePolicyProfile(
         identity=ResourceIdentity(resource_id="urn:fixture:program", resource_type="repository-file", content_digest=digest),
         authority_class="repository-reference", lifecycle="active", policy_id="urn:fixture:file-policy",
@@ -122,7 +130,7 @@ def worker_setup(tmp_path, plan, *, seconds=20, select_base=False):
         policy_assigner="urn:fixture:operator", permissions=[PolicyRule(rule_id="output", actions=["read", "ai-augment", "derive"],
             purposes=["repository-work"], crew_ids=[session.crew_id], contract_ids=[work.contract_id])],
     )
-    registry = {"program.py": WorkerResourceAdmission(resource, resource.fingerprint, digest,
+    registry = {path: WorkerResourceAdmission(resource, resource.fingerprint, digest,
         output_policy=WorkerPolicyBinding(output, output.fingerprint))}
     def prompt(current):
         return pi_prompt(work, repository_context=view, session=session,

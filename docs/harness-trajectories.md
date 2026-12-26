@@ -220,3 +220,33 @@ synthetic** evaluator fixture, plus denial, provider failure, deadline and
 cancellation. This qualifies subprocess/tool/protocol mechanics only. It is not
 LLM competence, private held-out evaluation, or a successful #64 model benchmark.
 Private evaluator commitments/export policy remain the separate #245 gate.
+
+### Historical documentation guard replay (#64)
+
+The Pi job also reconstructs all 144 files from Long Haul commit
+`a99b3242c01ba51e9b526f6afbc98b80fd8f3eb2` and adds one public stdin
+driver in a temporary Git repository. The resulting commit has its own
+identity. Only `scripts/check_documentation_artifacts.py` enters the worker
+projection. Its original contents match the parent of the public change in
+`7eb143e16f60854ec0bf0b55fb928b6f35be1be1`. The synthetic provider supplies
+only that file's two edit hunks from the change. The rest of the later commit
+stays out of the candidate. No historical program runs on the host.
+
+The worker must read and edit the admitted file, stop and freeze the result.
+A new native session reads the derived file and must preserve the frozen
+candidate. After both sessions finish, separate evaluator invocations check
+the unchanged base and the resumed candidate. Both behavioral checks must
+reject the original and pass on the repair. Scope and driver checks must
+pass on both. The worker never receives the expected outputs.
+
+The job emits a `historical-guard-development-v1` summary with source,
+partition, attempt, trace, candidate and evaluator identities and both
+outcomes. The public answer is known in advance. Use this case only for
+workflow development. It cannot support a held-out score, comparison of
+models, training permission or private evaluator qualification.
+
+Use a full checkout and the existing Pi worker qualification job for the
+native run. For the offline source and profile checks, run
+`python -m pytest -q tests/test_historical_guard.py`. Ordinary shallow
+checkouts can skip historical object checks. The required Pi job must have
+the history. Windows also skips the POSIX bare-repository construction.

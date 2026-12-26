@@ -1,4 +1,4 @@
-"""Join only the public arithmetic fixtures' context, replay and independent evaluation."""
+"""Select pinned public fixture context and read back the arithmetic fixture."""
 
 from dataclasses import replace
 
@@ -37,7 +37,8 @@ def select_fixture_context(source, work, session, paths):
     permissions = {}
     for lookup in spec.lookups:
         grant = admission(source.read(lookup.path))
-        permissions[lookup.path] = replace(grant, request=grant.request.model_copy(update=use))
+        request = grant.request.model_copy(update={**use, "repository_id": source.source.repository_id})
+        permissions[lookup.path] = replace(grant, request=request)
     view = select_repository_context(source, spec, permissions)
     assert verify_repository_context(source, view.manifest, permissions) == view
     work.repository_work = extension.model_copy(update={
