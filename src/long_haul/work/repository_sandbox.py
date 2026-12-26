@@ -170,13 +170,17 @@ class DockerGVisorSandbox:
         actual = (host["Runtime"], host["NetworkMode"], host["ReadonlyRootfs"], info["Config"]["User"],
                   host["Memory"], host["MemorySwap"], host["PidsLimit"], host["NanoCpus"], info["Image"],
                   "ALL" in [cap.upper() for cap in host.get("CapDrop", [])],
-                  any(s.startswith("no-new-privileges") for s in host.get("SecurityOpt", [])),
+                  host.get("SecurityOpt") in (["no-new-privileges"], ["no-new-privileges:true"]),
                   host.get("Tmpfs", {}), host.get("Privileged", False), host.get("PidMode", ""),
                   info["Config"]["AttachStdout"], info["Config"]["AttachStderr"], info["Config"]["OpenStdin"])
         expected = (self.environment.runtime, "none", True, "65534:65534", limits.memory_mib * 1048576,
                     limits.memory_mib * 1048576, limits.pids, int(limits.cpus * 1000000000), self.image_id,
                     True, True, self._expected_tmpfs(), False, "", True, True, True)
-        if actual != expected:
+        # Docker reports defaults as empty modes or explicit private namespaces.
+        # Reject shared, host and unrecognized modes before attaching either client.
+        if (actual != expected or host.get("CapAdd") not in (None, [])
+                or host.get("IpcMode", "") not in ("", "private", "none")
+                or any(host.get(key, "") not in ("", "private") for key in ("UTSMode", "UsernsMode", "CgroupnsMode"))):
             raise ValueError("candidate containment configuration mismatch")
         self._verify_environment(info["Config"].get("Env", []))
         self._verify_mounts(mounts, candidate)
