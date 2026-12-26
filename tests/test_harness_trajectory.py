@@ -48,7 +48,7 @@ from long_haul.work.harness import (
     semantic_trace_bytes,
     verify_semantic_trace,
 )
-from long_haul.work.progress import ProgressPolicy
+from long_haul.work.progress import ProgressKind, ProgressPolicy
 from long_haul.work.repository_models import DigestReference, content_digest
 from long_haul.work.trace_replay import replay_trajectory
 
@@ -197,6 +197,32 @@ def test_replay_report_retains_observed_failures_for_both_policies():
     assert baseline == replay_trajectory(result_bytes, trace, **settings)
     rendered = json.dumps(baseline)
     assert all(text not in rendered for text in ("fixture/code.py", "private canary", "hmac-sha256:", KEY.decode()))
+
+
+def test_replay_preserves_credited_checks_and_flags_only_uncredited_repetitions():
+    _, _, attempt, normalizer = core()
+    projector = PiTrajectoryProjector(normalizer)
+    records = [record for i in range(4) for record in (start(str(i)), end(str(i)))]
+    # A fixture classifies the readbacks as verification. The Pi observer alone cannot infer that.
+    events = tuple(
+        event.model_copy(update={"progress": ProgressKind.VERIFICATION}) if event.phase == "end" else event
+        for event in feed(projector, [*records, {"type": "agent_settled", "aborted": False}])
+    )
+    result = projector.state.finish(events, cleanup(attempt))
+    raw, trace = result.model_dump_json().encode(), semantic_trace_bytes(events)
+    settings = {"expected_result_fingerprint": result.fingerprint, "max_bytes": len(raw) + len(trace)}
+    strict = ProgressPolicy(consecutive_limit=2, repeated_call_limit=2, max_no_progress_steps=2)
+    report = replay_trajectory(raw, trace, **settings, policy=strict)
+    assert report["replay"]["progress_kinds"] == {"verification": 4}
+    assert report["replay"]["outcomes"] == {"success": 4}
+    assert [(s["sequence"], s["reason"]) for s in report["replay"]["signals"]] == [
+        (8, "consecutive_repeated_action"),
+    ]
+    assert report["replay"]["first_termination_signal"] == 8
+    alternate = replay_trajectory(raw, trace, **settings, policy=strict.model_copy(update={"verification_allowance": 3}))
+    assert alternate["replay"]["signals"] == []
+    assert report["result_fingerprint"] == alternate["result_fingerprint"] == result.fingerprint
+    assert report["acceptance"] == alternate["acceptance"] == "not_evaluated"
 
 
 def test_replay_rejects_mixed_normalization_even_for_exact_trace_bytes():

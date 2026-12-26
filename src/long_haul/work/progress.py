@@ -109,6 +109,19 @@ class ProgressMonitor:
         self.state = ProgressState()
 
     def observe(self, step: AttemptStep) -> ProgressIntervention | None:
+        progress = step.progress
+        if self.state.verification_credit is None:
+            self.state.verification_credit = self.policy.verification_allowance
+        if progress is ProgressKind.VERIFICATION and step.outcome is StepOutcome.SUCCESS:
+            if self.state.verification_credit > 0:
+                # Keep credited checks in the trace, outside the loop counters.
+                self.state.verification_credit -= 1
+                self.state.no_progress_steps = 0
+                self.state.last_signature = None
+                self.state.consecutive_count = 0
+                return None
+            progress = ProgressKind.NO_PROGRESS
+
         signature = stable_signature(step.action, step.arguments)
         recent = self.state.signatures[-self.policy.recent_window :]
         recent_count = recent.count(signature) + 1
@@ -119,21 +132,9 @@ class ProgressMonitor:
         self.state.last_signature = signature
         self.state.consecutive_count = consecutive
 
-        progress = step.progress
-        if self.state.verification_credit is None:
-            self.state.verification_credit = self.policy.verification_allowance
         if progress in {ProgressKind.STATE_CHANGE, ProgressKind.RECOVERY}:
             self.state.no_progress_steps = 0
             self.state.verification_credit = self.policy.verification_allowance
-        elif progress is ProgressKind.VERIFICATION and step.outcome is StepOutcome.SUCCESS:
-            if self.state.verification_credit > 0:
-                # Re-verification is legitimate evidence and should not be treated as an idle loop ...
-                self.state.verification_credit -= 1
-                self.state.no_progress_steps = 0
-            else:
-                # ... but only a bounded number of times without a state change: the allowance is spent, so this is idle.
-                progress = ProgressKind.NO_PROGRESS
-                self.state.no_progress_steps += 1
         else:
             self.state.no_progress_steps += 1
 
