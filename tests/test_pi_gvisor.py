@@ -6,6 +6,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from historical_guard_fixture import BASE_COMMIT, BASE_TREE, DRIVER, GUARD
+from historical_guard_fixture import PLAN as GUARD_PLAN
+from historical_guard_profile import PARTITION, REPAIR, guard_task
 from pi_worker_fixture import PLAN, admit_prompt, worker_setup
 from repository_evaluator_fixture import PROGRAM, environment, evaluator_recovery_root
 from repository_qualification_fixture import public_fixture_readback
@@ -24,7 +27,9 @@ from long_haul.work.harness import (
 from long_haul.work.repository_attempt import readback_repository_attempt
 from long_haul.work.repository_evaluation_models import RepositoryEvidencePacketV1
 from long_haul.work.repository_evaluator import RepositoryEvaluationRunner
+from long_haul.work.repository_models import content_digest
 from long_haul.work.repository_sandbox import DockerGVisorSandbox
+from long_haul.work.trace_replay import replay_trajectory
 
 pytestmark = pytest.mark.skipif(os.environ.get("LONG_HAUL_REQUIRE_PI_GVISOR") != "1",
                                 reason="actual Pi/gVisor qualification is mandatory in its hosted CI job")
@@ -60,7 +65,7 @@ def test_actual_pi_repair_freezes_after_cleanup_then_independent_evaluator(tmp_p
     print(line)
 
 
-def _evaluate_and_read_back(contract, profile, sandbox, snapshot, result, events, result_pin):
+def _evaluate_binding(contract, profile, sandbox, snapshot, result, events, result_pin):
     retained, _ = verify_semantic_trace(
         result.model_dump_json().encode(), semantic_trace_bytes(events),
         expected_result_fingerprint=result_pin, max_bytes=64 * 1024,
@@ -84,9 +89,14 @@ def _evaluate_and_read_back(contract, profile, sandbox, snapshot, result, events
             expected_result_fingerprint=result_pin, expected_packet_fingerprint=mismatched.fingerprint,
         )
     binding = RepositoryEvidenceBinding(contract, profile, retained, restored, result_pin, packet_pin)
+    return binding, evaluation.disposition.value
+
+
+def _evaluate_and_read_back(contract, profile, sandbox, snapshot, result, events, result_pin):
+    binding, disposition = _evaluate_binding(contract, profile, sandbox, snapshot, result, events, result_pin)
     summary = public_fixture_readback(binding, snapshot, events)
-    assert summary["sealed_disposition"] == evaluation.disposition.value
-    return restored, summary
+    assert summary["sealed_disposition"] == disposition
+    return binding.packet, summary
 
 
 def test_actual_pi_write_read_edit_keeps_derived_policy_and_operation_identity(tmp_path):
@@ -146,19 +156,19 @@ def test_revoked_projection_is_denied_before_worker_launch(tmp_path):
     assert worker.lease_releasable and worker.pending_recovery is None
 
 
-def test_actual_pi_resume_starts_fresh_native_session_and_retains_candidate_history(tmp_path):
-    worker, request, profile = worker_setup(tmp_path, PLAN, select_base=True)
+def _resume_after_edit(tmp_path, worker, request):
     store = EventStore(tmp_path / "history.jsonl")
     previous, events, snapshot = worker.run(replace(request, event_store=store))
     first_native = worker.last_native_session_tag
     assert previous.terminal == "settled" and snapshot is not None
+    path, = request.registry
     old = previous.attempt
     session = WorkSession(session_id=old.session_id, crew_id=old.crew_id, contract_id=old.contract_id)
     checkpoint = WorkCheckpoint(contract_id=old.contract_id, through_event_id=events[-1].event().id)
     digest = render_digest(checkpoint)
     contract = request.normalizer.contract
     digest.context_manifest = contract.repository_work.context_manifest
-    plan = {"mode": "success", "actions": [{"tool": "read", "args": {"path": "program.py"}}]}
+    plan = {"mode": "success", "actions": [{"tool": "read", "args": {"path": path}}]}
     attempt, fresh = resume_harness_attempt(previous, session, checkpoint, digest, contract,
                                             worker.harness_identity(plan), "resumed-real-pi")
     trace = request.normalizer.admission
@@ -166,31 +176,96 @@ def test_actual_pi_resume_starts_fresh_native_session_and_retains_candidate_hist
                                                                   "now": datetime.now(UTC)}))
     normalizer = TraceNormalizer(contract, attempt, request.normalizer.policy,
                                  b"synthetic-public-qualification-only-key-256-bits", trace)
-    resource = request.registry["program.py"]
-    registry = {"program.py": replace(resource, derived=worker.last_derived_bindings["program.py"])}
+    resource = request.registry[path]
+    registry = {path: replace(resource, derived=worker.last_derived_bindings[path])}
     prompt = lambda now: pi_prompt(contract, digest, session=fresh, evaluation_time=now)
     resumed, new_events, candidate = worker.run(replace(request, base=snapshot, normalizer=normalizer,
         registry=registry, prompt=prompt, synthetic=plan, event_store=store,
         prompt_admission=admit_prompt(normalizer, prompt(datetime.now(UTC)))))
-    evidence(resumed, new_events)
     assert resumed.terminal == "settled" and candidate.candidate == snapshot.candidate
     assert resumed.attempt.session_id != old.session_id and worker.last_native_session_tag != first_native
     assert resumed.attempt.previous_attempt.digest == previous.fingerprint and resumed.attempt.checkpoint
     assert len(store.events()) == len(events) + len(new_events) + len(previous.inputs) + len(resumed.inputs) + 1
-    assert "a + b" not in store.export_jsonl()
-
-    # The tree did not change, but only a new evaluation can speak for this attempt.
     assert resumed.attempt.attempt_number == contract.budget.max_attempts == 2
     assert resumed.acceptance == "not_evaluated"
+    assert previous.acceptance == "not_evaluated"
+    assert previous.cleanup.process_tree_stopped and resumed.cleanup.process_tree_stopped
+    return previous, events, resumed, new_events, candidate, store
+
+
+def test_actual_pi_resume_starts_fresh_native_session_and_retains_candidate_history(tmp_path):
+    worker, request, profile = worker_setup(tmp_path, PLAN, select_base=True)
+    previous, _, resumed, new_events, candidate, store = _resume_after_edit(tmp_path, worker, request)
+    contract = request.normalizer.contract
+    evidence(resumed, new_events)
+    assert "a + b" not in store.export_jsonl()
+    # The tree did not change, but only a new evaluation can speak for this attempt.
     sandbox = DockerGVisorSandbox(environment(), Path(os.environ["LONG_HAUL_RUNSC"]),
                                  recovery_root=evaluator_recovery_root(tmp_path))
     packet, summary = _evaluate_and_read_back(
         contract, profile, sandbox, candidate, resumed, new_events, resumed.fingerprint,
     )
-    assert packet.evidence.attempt_id == resumed.attempt.attempt_id != old.attempt_id
+    assert packet.evidence.attempt_id == resumed.attempt.attempt_id != previous.attempt.attempt_id
     assert summary["observed_events"] == 3 and summary["progress"]["completed_actions"] == 1
     with pytest.raises(ValueError, match="different attempt or candidate"):
         readback_repository_attempt(
             contract, profile, previous, packet,
             expected_result_fingerprint=previous.fingerprint, expected_packet_fingerprint=packet.fingerprint,
         )
+
+
+def _guard_replay(result, events, actions):
+    raw = result.model_dump_json().encode()
+    trace = semantic_trace_bytes(events)
+    report = replay_trajectory(raw, trace, expected_result_fingerprint=result.fingerprint, max_bytes=65536)
+    assert report["replay"]["completed_actions"] == actions
+    assert all(event.execution_admission is not None for event in events if event.phase == "end")
+    return {"result": result.fingerprint, "trace": content_digest(trace), "progress": report["replay"]}
+
+
+def test_actual_pi_historical_guard_known_answer_and_fresh_evaluation(tmp_path):
+    worker, request, profile = worker_setup(tmp_path, GUARD_PLAN, select_base=True, task=guard_task)
+    contract = request.normalizer.contract
+    task = contract.repository_work
+    assert task.partition_references == (PARTITION,) and task.source.repository_id == REPAIR.repository_id
+    assert task.source.visibility == task.source.data_class == "public"
+    assert set(request.registry) == {GUARD} and not contract.permits_path(DRIVER)
+    assert content_digest(request.base.contents[GUARD]) == (
+        "sha256:5a852ba20053a25c22eb015cdf0c9267b2ee8294421feaa8099db9245ef4462c"
+    )
+    first, edits, resumed, reads, candidate, store = _resume_after_edit(tmp_path, worker, request)
+    assert [event.tool for event in edits if event.phase == "end"] == ["read", "edit"]
+    assert [event.tool for event in reads if event.phase == "end"] == ["read"]
+    assert candidate.candidate.changed_paths == (GUARD,)
+    assert content_digest(candidate.contents[GUARD]) == (
+        "sha256:d358d2662e259241c9b8056a8e19be2a1b9bffaec08ba9935c0a3aa32aa054ed"
+    )
+    assert "SPEC_BUILD" not in store.export_jsonl()
+    # Run controls after both worker sessions. No oracle feedback can select another edit.
+    sandbox = DockerGVisorSandbox(environment(), Path(os.environ["LONG_HAUL_RUNSC"]),
+                                 recovery_root=evaluator_recovery_root(tmp_path))
+    control, rejected = RepositoryEvaluationRunner(sandbox).evaluate(
+        contract, request.base, profile, attempt_id="historical-base-control", packet_id="unchanged-base",
+    )
+    assert control.validity == "valid" and rejected.disposition.value == "REJECTED"
+    assert [c.outcome for c in control.checks] == ["fail", "fail", "pass", "pass"]
+    binding, disposition = _evaluate_binding(contract, profile, sandbox, candidate, resumed, reads, resumed.fingerprint)
+    packet = binding.packet
+    assert packet.evidence.attempt_id == resumed.attempt.attempt_id != first.attempt.attempt_id
+    assert packet.candidate == candidate.candidate
+    assert [c.outcome for c in packet.checks] == ["pass"] * 4
+    # Publish only fixed public identities and measured outcomes, never source, prompts or commands.
+    print(json.dumps({
+        "qualification": "historical-guard-development-v1", "real_model": False, "known_answer": True,
+        "historical_commit": BASE_COMMIT, "historical_tree": BASE_TREE, "partition": PARTITION.digest,
+        "task": task.fingerprint, "base": task.source.model_dump(mode="json"),
+        "policy_context": task.context_manifest.digest, "contract": packet.contract_fingerprint,
+        "worker_acceptance": resumed.acceptance, "first": _guard_replay(first, edits, 2),
+        "resumed": _guard_replay(resumed, reads, 1),
+        "control": {"fingerprint": control.fingerprint, "disposition": rejected.disposition.value,
+                    "outcomes": [c.outcome for c in control.checks]},
+        "candidate": candidate.candidate.fingerprint, "commit": candidate.candidate.source.commit,
+        "tree": candidate.candidate.source.tree, "file": content_digest(candidate.contents[GUARD]),
+        "evaluator": profile.fingerprint, "packet": packet.fingerprint,
+        "outcomes": [c.outcome for c in packet.checks], "disposition": disposition,
+    }))

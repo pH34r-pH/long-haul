@@ -6,17 +6,17 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T09:57:30+00:00",
+    "updated_at": "2026-12-26T10:21:52+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
-        "task": "lh-245-security",
-        "state": "aggregate_evaluator_deadline_and_cleanup"
+        "task": "lh-64-pilot",
+        "state": "historical_guard_known_answer_pi_replay"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
         "task": "fleet-1612",
-        "state": "portfolio_historical_admission_reconciliation"
+        "state": "portfolio_ci_and_workflow_index_reconciliation"
       },
       {
         "repository": "pH34r-pH/domain-scaling-lab",
@@ -24,9 +24,9 @@
         "state": "cpu_regression_ci_and_retained_evidence_checks"
       },
       {
-        "repository": "pH34r-pH/blue-swallow-wardriver",
-        "task": "wardriver-548",
-        "state": "outbox_replay_and_emulator_evidence"
+        "repository": "pH34r-pH/experiment-compiler",
+        "task": "compiler-150",
+        "state": "synthetic_campaign_attempt_accounting"
       }
     ]
   },
@@ -3179,6 +3179,18 @@
       "checks_evidence": "https://github.com/pH34r-pH/domain-scaling-lab/issues/842#issuecomment-8089856390",
       "evidence": "Six DSL tests and four Compiler tests passed. All four primary pairs were measured and none met the validation rule.",
       "remaining": "Screening bytes are unavailable. The later control supplement and separate optimizer studies retain their own chronology."
+    },
+    {
+      "at": "2026-12-26T10:21:52+00:00",
+      "task": "lh-245-security",
+      "status": "evaluator_deadline_merged",
+      "pull_request": 459,
+      "head": "a2c3d641416dd96fda0025beb730c4f34e5f0ab7",
+      "merge_commit": "1d5e81939dd88f5340ed7bd7569b4c5b8e92a6ce",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8090673781",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/245#issuecomment-8090668381",
+      "evidence": "All six main workflows passed. The aggregate deadline covers binding, setup, commands and readback. Checks stop at expiry and unresolved cleanup retains the evaluation hold.",
+      "remaining": "Limits are per evaluator call. Whole-run costs, independent review and private admission remain open."
     }
   ]
 }
