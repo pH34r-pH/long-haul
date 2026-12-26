@@ -55,7 +55,11 @@ from .progress import (
     failure_pair_signature,
     stable_signature,
 )
-from .repository_models import RepositoryContextManifestV1, RepositoryWorkExtensionV1
+from .repository_models import (
+    RepositoryContextManifestV1,
+    RepositoryContextManifestV2,
+    RepositoryWorkExtensionV1,
+)
 from .supervisor import (
     HAZARD_REJECTION_REASONS,
     SUPERVISOR_MAX_DIAGNOSIS_CHARS,
@@ -140,6 +144,7 @@ __all__ = [
     "QualificationSuite",
     "QualificationSummary",
     "RepositoryContextManifestV1",
+    "RepositoryContextManifestV2",
     "RepositoryWorkExtensionV1",
     "StepOutcome",
     "SupervisorAction",

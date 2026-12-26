@@ -5,7 +5,7 @@ import hashlib
 import json
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -145,6 +145,32 @@ class ContextItem(FrozenProjection):
         return self
 
 
+class ContextAllowedUse(FrozenProjection):
+    """Identity of a successful evaluation, never an authorization token."""
+
+    action: Literal["ai-augment", "search"]
+    request_fingerprint: str = Field(pattern=r"^resource-use-v1:[0-9a-f]{64}$")
+    policy_fingerprint: str = Field(pattern=r"^resource-policy-v1:[0-9a-f]{64}$")
+    evaluator_implementation: str = Field(pattern=r"^resource-policy-evaluator-v1:sha256:[0-9a-f]{64}$")
+
+
+class ContextItemV2(ContextItem):
+    allowed_uses: tuple[ContextAllowedUse, ...] = Field(min_length=1, max_length=2)
+
+    @model_validator(mode="after")
+    def exact_operations(self):
+        expected = ("ai-augment", "search") if self.lookup.kind == "lexical" else ("ai-augment",)
+        first = self.allowed_uses[0]
+        if (tuple(use.action for use in self.allowed_uses) != expected
+                or first.request_fingerprint != self.request_fingerprint
+                or len({use.request_fingerprint for use in self.allowed_uses}) != len(expected)
+                or any(use.policy_fingerprint != self.policy_fingerprint
+                       or use.evaluator_implementation != first.evaluator_implementation
+                       for use in self.allowed_uses)):
+            raise ValueError("context item lacks exact allowed-use identities")
+        return self
+
+
 class ContextOmission(FrozenProjection):
     lookup: ContextLookup
     reason: Literal["byte_budget", "item_budget", "token_budget_unavailable", "policy_denied",
@@ -206,13 +232,16 @@ class RepositoryDocument(FrozenProjection):
         return self
 
 
-class RepositoryContextManifestV1(FrozenProjection):
-    schema_version: Literal[1] = 1
-    profile: Literal["repository-context-v1"] = "repository-context-v1"
+_Item = TypeVar("_Item", bound=ContextItem)
+
+
+class _ContextManifest(FrozenProjection, Generic[_Item]):
+    schema_version: int
+    profile: str
     source: RepositoryIdentity
     selection: ContextSelection
     provider: ContextProviderIdentity
-    items: tuple[ContextItem, ...] = Field(default=(), max_length=1000)
+    items: tuple[_Item, ...] = Field(default=(), max_length=1000)
     omissions: tuple[ContextOmission, ...] = Field(default=(), max_length=256)
 
     @model_validator(mode="after")
@@ -229,8 +258,18 @@ class RepositoryContextManifestV1(FrozenProjection):
             raise ValueError("stale or mismatched repository/task/environment/context identity")
 
 
+class RepositoryContextManifestV1(_ContextManifest[ContextItem]):
+    schema_version: Literal[1] = 1
+    profile: Literal["repository-context-v1"] = "repository-context-v1"
+
+
+class RepositoryContextManifestV2(_ContextManifest[ContextItemV2]):
+    schema_version: Literal[2] = 2
+    profile: Literal["repository-context-v2"] = "repository-context-v2"
+
+
 class RepositoryContextView(FrozenProjection):
-    manifest: RepositoryContextManifestV1
+    manifest: RepositoryContextManifestV2 | RepositoryContextManifestV1
     excerpts: tuple[str, ...]
 
     @model_validator(mode="after")
