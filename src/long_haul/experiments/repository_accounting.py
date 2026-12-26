@@ -172,11 +172,18 @@ def _matched_roster(assignments, observations):
     return by_id
 
 
-def _state(contract, profile, observation):
+def _class_result(packet, classification):
+    outcomes = {check.outcome for check in packet.checks if check.classification == classification}
+    if not outcomes:
+        return None
+    return "pass" if outcomes == {"pass"} else "fail"
+
+
+def _verified_outcome(contract, profile, observation):
     if observation.result is None:
         if any(value is not None for value in (observation.packet, observation.result_pin, observation.packet_pin)):
             raise ValueError("missing result cannot have retained evidence or pins")
-        return "missing"
+        return "missing", None
     if not isinstance(observation.result, HarnessResult):
         raise TypeError("expected a retained harness result")
     result = HarnessResult.model_validate(observation.result.model_dump())
@@ -186,7 +193,7 @@ def _state(contract, profile, observation):
     if observation.packet is None:
         if observation.packet_pin is not None:
             raise ValueError("missing evaluator packet cannot have a packet pin")
-        return "incomplete" if result.terminal == "settled" else "failed"
+        return ("incomplete" if result.terminal == "settled" else "failed"), None
     if not isinstance(observation.packet, RepositoryEvidencePacketV1):
         raise TypeError("expected a retained repository evidence packet")
     packet = RepositoryEvidencePacketV1.model_validate(observation.packet.model_dump())
@@ -196,7 +203,12 @@ def _state(contract, profile, observation):
         contract, profile, result, packet, expected_result_fingerprint=observation.result_pin,
         expected_packet_fingerprint=observation.packet_pin,
     )
-    return "invalid" if packet.validity == "invalid" else evaluation.disposition.value.lower()
+    if packet.validity == "invalid":
+        return "invalid", None
+    state = evaluation.disposition.value.lower()
+    if state not in {"accepted", "rejected"}:
+        return state, None
+    return state, (_class_result(packet, "PUBLIC"), _class_result(packet, "SEALED"))
 
 
 def _cost(value):
@@ -213,11 +225,13 @@ def _cost(value):
 def _account(contract, profile, assignment, observation):
     if assignment.arm != "E" and observation.coordination_cost is not None:
         raise ValueError("only E can have a separate coordination cost")
-    return AccountedAttempt(
-        assignment.replicate, assignment.arm, assignment.attempt_id, _state(contract, profile, observation),
+    state, verdicts = _verified_outcome(contract, profile, observation)
+    row = AccountedAttempt(
+        assignment.replicate, assignment.arm, assignment.attempt_id, state,
         observation.result.terminal if observation.result is not None else None,
         observation.result_pin, observation.packet_pin, _cost(observation.cost), _cost(observation.coordination_cost),
     )
+    return row, verdicts
 
 
 def _arm_total(arm, rows):
@@ -261,17 +275,69 @@ def account_repository_attempts(
     corresponding evidence pins. Costs are supplied in units of one acceptance.
     Missing or unusable outcomes prevent comparison without removing their costs.
     """
+    accounting, _ = _read_accounting(contract, profile, assignments, observations, expected_roster_fingerprint)
+    return accounting
+
+
+def _read_accounting(contract, profile, assignments, observations, expected_roster_fingerprint):
     _require_task(contract, profile)
     roster = tuple(assignments)
     roster_pin = roster_fingerprint(roster)
     if roster_pin != expected_roster_fingerprint:
         raise ValueError("assignment roster differs from the retained plan")
     by_id = _matched_roster(roster, observations)
-    rows = tuple(_account(contract, profile, item, by_id[item.attempt_id]) for item in roster)
+    checked = tuple(_account(contract, profile, item, by_id[item.attempt_id]) for item in roster)
+    rows = tuple(row for row, _ in checked)
     task = work_contract_fingerprint(contract)
     try:
         arms = tuple(_arm_total(arm, rows) for arm in _ARMS)
         net = _paired_value(task, arms)
     except OverflowError:
         raise ValueError("aggregate repository cost or value overflow") from None
-    return RepositoryAccounting(task, profile.fingerprint, roster_pin, rows, arms, net)
+    accounting = RepositoryAccounting(task, profile.fingerprint, roster_pin, rows, arms, net)
+    return accounting, {row.attempt_id: pair for row, pair in checked}
+
+
+def _verification_counts(arm, verdicts, public_configured):
+    public_passed = 0
+    counts = Counter()
+    for row in arm.rows:
+        pair = verdicts[row.attempt_id]
+        if pair is None:
+            continue
+        public, sealed = pair
+        public_passed += public == "pass"
+        if public is not None and sealed is not None:
+            counts[public, sealed, row.state] += 1
+    return {
+        "assigned": arm.assigned,
+        "settled": sum(row.terminal == "settled" for row in arm.rows),
+        "outcomes": arm.states,
+        "public_passed": public_passed if public_configured else None,
+        "comparable": sum(counts.values()),
+        "paired": [
+            {"public": public, "sealed": sealed, "accepted": counts[public, sealed, "accepted"],
+             "rejected": counts[public, sealed, "rejected"]}
+            for public, sealed in sorted({(p, s) for p, s, _ in counts})
+        ],
+    }
+
+
+def summarize_repository_verification(
+    contract: WorkContract,
+    profile: RepositoryEvaluationProfileV1,
+    assignments: Iterable[Assignment],
+    observations: Iterable[AttemptEvidence],
+    *,
+    expected_roster_fingerprint: str,
+) -> dict:
+    """Control-only counts after selection and final evaluation. Never supply these as worker feedback."""
+    accounting, verdicts = _read_accounting(contract, profile, assignments, observations, expected_roster_fingerprint)
+    classes = {check.requirement.classification for check in profile.checks}
+    return {
+        "scope": "post-run-repository-verification-v1",
+        "public_configured": "PUBLIC" in classes,
+        "sealed_configured": "SEALED" in classes,
+        "paired_value_available": accounting.paired_net_value is not None,
+        "arms": {arm.arm: _verification_counts(arm, verdicts, "PUBLIC" in classes) for arm in accounting.arms},
+    }

@@ -136,6 +136,37 @@ estimate or held-out performance claim. Multi-attempt campaigns, actual
 resource measurements, ablations and independent workload admission
 remain separate requirements.
 
+### Compare public and independent checks after the run
+
+After final selection and evaluation, trusted control can call
+`summarize_repository_verification` with the same frozen inputs as
+`account_repository_attempts`. Use fresh iterators if the first call
+consumed them. Retain this summary privately beside the pinned accounting
+record. A small cell can identify an individual outcome. Never feed these
+counts to a worker or use them to select a candidate, retry or tune a run.
+
+For each arm, keep `assigned` as the completion denominator. A settled
+worker can lack a usable evaluation. `outcomes` retains missing, failed,
+incomplete and invalid assignments, including a timeout after settlement.
+Only a valid final acceptance or rejection contributes check results.
+`public_passed` counts candidates passing every configured public check.
+When the evaluator has no public checks that field is null.
+
+The `paired` table compares public and sealed results on the same frozen
+candidate. Each class passes only if all its checks pass. A row counts
+candidates once, split by the independent decision. A policy or inspection
+failure can reject a candidate even when both classes pass. If either
+class is absent, its configuration flag is false, the table is empty and
+no assignment is comparable. Report `comparable` alongside assignment
+counts. Never treat an unavailable comparison as zero disagreement.
+
+For example, if two workers settle, one passes public checks but fails
+sealed evaluation and the other returns no packet, there are two
+assignments, one comparable rejection and one incomplete result. An
+unknown price withholds paired net value without erasing verified outcomes.
+The [synthetic controls](../tests/test_repository_verification_summary.py)
+exercise these distinctions. No publication or measurement claim follows.
+
 ## Held-out transfer evidence boundary
 
 `long_haul.experiments.transfer.freeze_transfer_view` reads explicitly selected observation IDs from the existing benchmark store and returns immutable serialized copies plus a digest. A typed vessel inventory binds every selected resource to a unique owner. Source observations must exclude all resources on the target vessel, including cross-node placements; calibration observations may use any subset of its resources and must fit the declared observation-count budget. Unknown or ambiguous ownership is rejected. Selected observations require bound runtime version/build, artifact revision, profile and exact resource identities. The digest includes the ordered selections, contents, target, ownership map, budget, and a canonical stable-facts projection of vessel class, nominal resource kind/model/architecture/capacity, and in-vessel link endpoints, kind and directness. `stable_facts()` returns a fresh copy for each policy. Names, notes, metadata, measured link rates, latency, paths and lease state are excluded; unknown nominal values remain unknown. These facts are supplied by the trusted inventory and are not proof of measured capability. An offline comparison can check that policies used the same frozen view. Unselected target outcomes are not returned. Fixture provenance is retained; it is not converted into measurement.
