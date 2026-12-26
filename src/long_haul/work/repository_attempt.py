@@ -9,24 +9,7 @@ from .repository_evaluation_models import (
     RepositoryEvidencePacketV1,
     evaluate_repository_packet,
 )
-from .repository_models import DigestReference, content_digest
-
-
-def _check_attempt_binding(contract: WorkContract, result: HarnessResult) -> None:
-    attempt = result.attempt
-    extension = contract.repository_work
-    if extension is None or (
-        attempt.contract_id != contract.contract_id
-        or attempt.mission_id != contract.mission_id
-        or attempt.contract_digest
-        != content_digest(contract.model_dump_json().encode())
-        or attempt.repository_id != extension.source.repository_id
-        or attempt.repository_extension_digest != extension.fingerprint
-        or attempt.context_manifest != extension.context_manifest
-    ):
-        raise ValueError(
-            "retained attempt does not match the frozen repository contract"
-        )
+from .repository_models import DigestReference
 
 
 def readback_repository_attempt(
@@ -53,7 +36,7 @@ def readback_repository_attempt(
         raise ValueError(
             "repository attempt readback differs from the retained evidence pins"
         )
-    _check_attempt_binding(contract, result)
+    result.attempt.check_contract(contract)
     if result.terminal != "settled" or result.candidate_disposition != "frozen":
         raise ValueError(
             "repository evaluation readback requires a settled frozen candidate"

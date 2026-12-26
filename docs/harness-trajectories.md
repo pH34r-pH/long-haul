@@ -183,10 +183,19 @@ frozen successful candidate is explicitly `not_evaluated`.
 Imported results enforce these same cleanup, identity, and candidate-state
 invariants and are revalidated before resume.
 
+The attempt number must be a positive integer within the contract budget.
+Normalization, Pi execution, resume and evaluation readback compare the
+attempt's contract, mission, repository, extension and context reference with
+the caller's contract. A matching serialized contract digest alone cannot
+authorize conflicting fields. A result fingerprint binds bytes and cannot
+establish how many attempts were actually issued.
+
 Resume uses the existing WorkCheckpoint, TaskDigest, and WorkSession functions.
 It requires exact prior identity and cleanup, an unchanged WorkContract, a fresh
 session and attempt, and remaining `max_attempts` budget. The new attempt retains
 the previous result and checkpoint fingerprints without copying conversation.
+A resumed session needs an independent evaluation tied to its new attempt,
+even if the frozen tree is unchanged.
 
 Semantic records append through the existing EventStore as observations.
 Completed actions feed the existing ProgressMonitor, which emits ordinary

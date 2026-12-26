@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T08:17:57+00:00",
+    "updated_at": "2026-12-26T08:47:18+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
-        "task": "lh-64-pilot",
-        "state": "public_pi_context_and_downstream_readback"
+        "task": "lh-245-security",
+        "state": "retained_attempt_identity_and_budget_validation"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -166,7 +166,9 @@
             "main_runtime_receipt_sha256": "4bc264ad666aad9b9a32f33a614bf81a588eed4b2a58f744f2193b7ad368ecf5",
             "provider": "synthetic_loopback_not_a_model",
             "model_competence": false,
-            "issue_244": "open_for_qualified_downstream_consumption"
+            "issue_244": "public_synthetic_consumption_verified",
+            "consumer_evidence": "programs/issue-251/evidence/issue-244-consumer.json",
+            "consumer_checkpoint": "https://github.com/pH34r-pH/long-haul/issues/244#issuecomment-8088986308"
           },
           "checked_head": "dabdf17c447116fbca06464c23e696dd8f667ee4",
           "merge_commit": "6de4e4be835c92e5bdad35e284b81e9f51f92662",
@@ -3060,6 +3062,30 @@
       "checks_evidence": "https://github.com/pH34r-pH/compiled-experiments/issues/7#issuecomment-8088054020",
       "evidence": "All 71 Linux tests and both main workflows passed. A v4 declaration binds exact source-policy decisions to one released ZIP and recipe. Historical rights remain unassessed.",
       "remaining": "Source owner review, provenance verification, scientific qualification and owner publication are separate."
+    },
+    {
+      "at": "2026-12-26T08:47:17+00:00",
+      "task": "lh-244-pi-trace",
+      "status": "public_synthetic_consumer_verified",
+      "pull_request": 456,
+      "head": "d0126998c66318f0406c8e72f09f842fa970c02b",
+      "merge_commit": "c15d8af748738d45ffd53d34800ac84ba086b272",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8088994130",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/244#issuecomment-8088986308",
+      "evidence": "All six main workflows passed. A five-event Pi repair used frozen-base context and independent evaluation. Progress replay matched and Compiler verified an independently reconstructed 4833-byte ZIP. Re-pinned attempt and contract substitutions failed.",
+      "remaining": "No private authority or model claim. Verify new attempt guards and independent evaluation after resume under #245 before a separately admitted #64 task."
+    },
+    {
+      "at": "2026-12-26T08:47:18+00:00",
+      "task": "compiler-150",
+      "status": "synthetic_construction_coverage_merged",
+      "pull_request": 227,
+      "head": "f3148bb82d1fd42bccf384f3922260abb1ca2d4a",
+      "merge_commit": "00cb7f9f6dfc3125fb01c48172ba275076e10caa",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8088994130",
+      "checks_evidence": "https://github.com/pH34r-pH/experiment-compiler/issues/152#issuecomment-8088990024",
+      "evidence": "Ten applicable checks passed. A post-observation amendment preserved the original failed target and the excluded calibration could not own its evidence. The Linux 3.13 job ran 420 tests with five skips.",
+      "remaining": "Source inventories, actual checker evidence, empirical interpretation and publication authority remain separate."
     }
   ]
 }

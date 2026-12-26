@@ -396,6 +396,26 @@ def test_progress_readback_uses_base_context_and_frozen_candidate(monkeypatch, i
     )
     binding = RepositoryEvidenceBinding(work, evaluator, result, packet, result_pin, packet.fingerprint)
     _check_progress_handoff(binding, snapshot, harness.projector.events, expected)
+    _check_imported_budget(binding)
+
+
+def _check_imported_budget(binding):
+    # The unchanged last allowed attempt has already been read back above.
+    work, retained = binding.contract, binding.result
+    assert retained.attempt.attempt_number == work.budget.max_attempts
+    over = retained.attempt.model_copy(update={"attempt_number": work.budget.max_attempts + 1})
+    changed = retained.model_copy(update={"attempt": over})
+    with pytest.raises(ValueError, match="retry budget"):
+        readback_repository_attempt(
+            work, binding.profile, changed, binding.packet,
+            expected_result_fingerprint=changed.fingerprint,
+            expected_packet_fingerprint=binding.expected_packet_fingerprint,
+        )
+    with pytest.raises(ValueError, match="retry budget"):
+        repository_assessment(
+            replace(binding, result=changed, expected_result_fingerprint=changed.fingerprint),
+            objection_id="obj", expected_revision=1, predicate_id=work.success_predicates[0].predicate_id,
+        )
 
 
 def _check_progress_handoff(binding, snapshot, events, expected):
