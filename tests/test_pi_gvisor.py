@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from pi_worker_fixture import PLAN, admit_prompt, worker_setup
-from repository_evaluator_fixture import PROGRAM, environment
+from repository_evaluator_fixture import PROGRAM, environment, evaluator_recovery_root
 
 from long_haul.adapters.harness_trace import TraceAdmissionDenied, TraceNormalizer
 from long_haul.adapters.pi_rpc import pi_prompt
@@ -45,7 +45,8 @@ def test_actual_pi_repair_freezes_after_cleanup_then_independent_evaluator(tmp_p
     assert [event.tool for event in events if event.phase == "end"] == ["read", "edit"]
     assert all(event.execution_admission is not None for event in events if event.phase == "end")
     assert b"a + b" in snapshot.contents["program.py"]
-    sandbox = DockerGVisorSandbox(environment(), Path(os.environ["LONG_HAUL_RUNSC"]))
+    sandbox = DockerGVisorSandbox(environment(), Path(os.environ["LONG_HAUL_RUNSC"]),
+                                 recovery_root=evaluator_recovery_root(tmp_path))
     packet = _evaluate_and_read_back(request.normalizer.contract, profile, sandbox, snapshot, result, events, result_pin)
     print(json.dumps({"qualification": "independent-evaluation-after-actual-pi", "real_model": False,
                       "packet": packet.model_dump(mode="json")}))

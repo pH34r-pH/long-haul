@@ -5,7 +5,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from repository_evaluator_fixture import environment, git, setup
+from repository_evaluator_fixture import (
+    environment,
+    evaluator_recovery_root,
+    git,
+    setup,
+)
 
 from long_haul.work.repository_evaluation_models import CandidateCommand
 from long_haul.work.repository_evaluator import RepositoryEvaluationRunner
@@ -16,12 +21,12 @@ pytest_plugins = ["test_mtls_sessions"]
 
 
 @pytest.fixture
-def sandbox():
+def sandbox(tmp_path):
     required = os.environ.get("LONG_HAUL_REQUIRE_GVISOR") == "1"
     if not required:
         pytest.skip("real gVisor qualification runs in the strict hosted CI job")
     runsc = Path(os.environ["LONG_HAUL_RUNSC"])
-    return DockerGVisorSandbox(environment(), runsc)
+    return DockerGVisorSandbox(environment(), runsc, recovery_root=evaluator_recovery_root(tmp_path))
 
 
 def synthetic_diagnostics(result):
@@ -38,6 +43,7 @@ def test_real_public_sealed_readonly_candidate_and_redacted_packet(tmp_path, san
     runner = RepositoryEvaluationRunner(sandbox)
     packet, result = runner.evaluate(work, snapshot, profile, attempt_id="real-1", packet_id="real-1")
     assert result.disposition.value == "ACCEPTED" and packet.validity == "valid"
+    assert not (sandbox.recovery_root / "evaluation.pending").exists()
     assert "[-5, 2]" not in packet.model_dump_json()
     assert all(check.sandbox_receipt is not None for check in packet.checks if check.classification in {"PUBLIC", "SEALED"})
     print(json.dumps({"qualification": "real-gvisor", "candidate": snapshot.candidate.fingerprint,

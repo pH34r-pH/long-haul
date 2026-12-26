@@ -6,17 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T06:31:00+00:00",
+    "updated_at": "2026-12-26T06:52:53+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
         "task": "lh-245-security",
-        "state": "pre_attach_inspection_and_independent_pi_readback",
-        "parallel_preparation": {
-          "task": "lh-248-interchange",
-          "candidate_prs": [322, 323, 325],
-          "scope": "disjoint standards adapters after merged qualified Compiler lifecycle core"
-        }
+        "state": "durable_evaluator_cleanup_and_restart"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -31,7 +26,7 @@
       {
         "repository": "pH34r-pH/blue-swallow-wardriver",
         "task": "wardriver-548",
-        "state": "scan_persistence_and_replay_validation"
+        "state": "outbox_replay_and_emulator_evidence"
       }
     ]
   },
@@ -189,8 +184,18 @@
           ],
           "acceptance": "Repository worker profile fails safely under prompt injection, path, dependency, tool-shim, credential, network, and resource attacks.",
           "baseline_commit": "6de4e4be835c92e5bdad35e284b81e9f51f92662",
-          "local_scope": "projection admission and final candidate derivation; full security issue remains open",
+          "local_scope": "Durable local recovery for the evaluator. Private admission and the host trust boundary remain separate.",
           "last_merged_slice": {
+            "pull_request": 454,
+            "checked_head": "7d467ac94b7860f4e5c84a9519c73ffa7e40ac7b",
+            "merge_commit": "a62f459df14c6d9e52b9eda76aad9fda65f6e3f5",
+            "pi_gvisor_run": 51909362850,
+            "evaluator_run": 51909362745,
+            "main_checks": "CI 51909362890, Pi, evaluator, governance, requirements and Azure passed",
+            "review_rule": "owner_authorized_admin_bypass",
+            "issue": "open"
+          },
+          "previous_merged_slice": {
             "pull_request": 263,
             "checked_head": "580c3ba48393b8eabf560f83f1529b629684c48c",
             "merge_commit": "077015094f71f1e9eb4ec103934d5c32b4223c42",
@@ -201,6 +206,12 @@
             "issue": "open"
           },
           "current_draft": {
+            "pull_request": 265,
+            "head": "e53aa887cc279bbd320e10af917b2fcf1e753b7c",
+            "status": "draft",
+            "remaining": "Diverged from main. Review disjoint changes on current source. Preserve negative quota and timeout evidence."
+          },
+          "historical_draft_checkpoint": {
             "pull_request": 265,
             "head": "9b9184f0d7c93e5769d542315411c5d6e66b2c1a",
             "status": "draft",
@@ -286,14 +297,17 @@
           "id": "fleet-1612",
           "repository": "pH34r-pH/long-haul-fleet",
           "issue": 1612,
-          "status": "queued",
+          "status": "in_progress",
+          "source_only": "PR #1823 binds an ordinary request to one job. PR #1825 repairs an independent inventory mismatch. No host change.",
           "depends_on": [
             "lh-243-evaluator",
             "lh-245-security"
           ],
           "acceptance": "Reusable privileged workflows and common candidate, deployment, probe, rollback, revocation, and cleanup receipts are implemented.",
           "execution_prerequisites": {
-            "ci_status": "blocked_unassigned_x64_runner",
+            "ci_status": "x64_jobs_executing_with_queue_delays",
+            "current_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/51907704777/job/160488971496",
+            "prior_ci_status": "blocked_unassigned_x64_runner",
             "baseline_commit": "b175250083f41c2bd39f2f2600b60986ba7ffed1",
             "preserve_policy": "Private CI remains on admitted Fleet-managed self-hosted workers; no hosted fallback",
             "known_checks": "Kestrel ARM64 smoke and hosted governance passed; x64 source jobs queued",
@@ -399,15 +413,36 @@
               "checked_head": "721b6cb86eb679a951322d2a7664c0492327ca3f",
               "merge_commit": "17d689ab7f33ee921143ad007ebd378198268007",
               "scope": "observed policy implementation identity and Pi/Nacre request binding"
+            },
+            {
+              "pull_request": 323,
+              "checked_head": "91b904ea26ada5d22ec03295db39683de958e4b0",
+              "merge_commit": "df26fad024e49ed6e6f42f58c67b57971d51ff4a",
+              "scope": "ODRL rule projection with SHACL"
+            },
+            {
+              "pull_request": 322,
+              "checked_head": "3d5f3385bde2b38f85b5c924100a42f3832af3e8",
+              "merge_commit": "56549e5c7a97a12c07ad36340f09220f17c36388",
+              "scope": "SPDX 3.0.1 BOM with pinned validation"
+            },
+            {
+              "pull_request": 325,
+              "checked_head": "68d297af6d0e77e9398a7b3333fb867682d83832",
+              "merge_commit": "125112da375a6c2979271bdbb7cdf68dfe846bf7",
+              "scope": "DCAT published distribution with shared ancestry checks"
             }
           ],
-          "remaining_current": "Authenticated context and absence, compatibility for purpose-free callers including deletion, trusted expected evaluator identity, source authority, independent ODRL consumer safety and complete standards/interoperability acceptance remain open."
+          "combined_tree": "4288da84d07ef4b57b08831c7a1f44ec2b0f6d48",
+          "evidence": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8086993332",
+          "remaining_current": "Confirm authenticated context, absence and purpose-free callers, trusted evaluator and source authority, Nacre consumption, and independent enforcement. Projection does not grant use."
         },
         {
           "id": "dsl-842",
           "repository": "pH34r-pH/domain-scaling-lab",
           "issue": 842,
-          "status": "queued",
+          "status": "in_progress",
+          "source_only": "PR #998 checks a CPU attention fixture and TL-001 UTF-8 readback. No GPU or scientific acceptance.",
           "depends_on": [
             "compiler-150"
           ],
@@ -447,7 +482,10 @@
           "id": "notes-31",
           "repository": "pH34r-pH/research-notes",
           "issue": 31,
-          "status": "queued",
+          "status": "completed",
+          "implementation_prs": [33, 34, 35, 36],
+          "merge_commit": "3d056fe88088d15fce17a31f23245e3325be08d9",
+          "qualification": "Source checks, 28 tests and 18 pages on main run 45931039337. Scientific interpretation and downstream publication are separate.",
           "depends_on": [
             "compiler-150",
             "knowledge-42",
@@ -517,7 +555,10 @@
           "id": "wardriver-548",
           "repository": "pH34r-pH/blue-swallow-wardriver",
           "issue": 548,
-          "status": "queued",
+          "status": "in_progress",
+          "source_only": "PR #880 merged. Replay and device evidence work is independent of protected Fleet rollout.",
+          "merge_commit": "f143a0270e1a7d7002309ba9fa2904ca5ca6d717",
+          "evidence": "https://github.com/pH34r-pH/blue-swallow-wardriver/issues/548#issuecomment-8086879049",
           "depends_on": [
             "fleet-1612",
             "lh-243-evaluator"
@@ -2906,6 +2947,21 @@
       "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/245#issuecomment-8086628900",
       "evidence": "All 14 applicable head checks passed, including both hosted gVisor jobs. The owner authorized the review bypass. The synthetic-provider check reads back the independent verdict against the retained worker attempt.",
       "remaining": "Unresolved cleanup must survive interruption. Host and service identity, private evaluator custody, and a real admitted task require separate evidence."
+    },
+    {
+      "at": "2026-12-26T06:52:53+00:00",
+      "task": "lh-248-interchange",
+      "status": "three_projections_merged",
+      "pull_requests": [
+        323,
+        322,
+        325
+      ],
+      "merge_commit": "125112da375a6c2979271bdbb7cdf68dfe846bf7",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8086993591",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8086993332",
+      "evidence": "14 applicable checks passed per head. The three-way integration and main have the same tree. The policy suite passed 114 cases with pinned SPDX assets. The full Windows run passed 1676 with 252 skips.",
+      "remaining": "Verify independent consumption. Retain the device and host gates. Reconciled the prior Research Notes closure and Wardriver source merge without promoting scientific or device evidence."
     }
   ]
 }

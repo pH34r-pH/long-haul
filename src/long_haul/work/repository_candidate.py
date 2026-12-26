@@ -1,6 +1,8 @@
 """Freeze exact Git content outside the worker's mutable workspace."""
 from __future__ import annotations
 
+import os
+import shutil
 import tempfile
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -18,16 +20,32 @@ from .repository_git import _GitObjects, git_repository_identity
 from .repository_models import content_digest, repository_path
 
 
+@contextmanager
+def _candidate_directory(hold):
+    prefix = "long-haul-evaluator-"
+    if hold is None:
+        with tempfile.TemporaryDirectory(prefix=prefix) as temporary:
+            yield Path(temporary)
+        return
+    hold.assert_current()
+    root = Path(tempfile.mkdtemp(prefix=prefix, dir=hold.directory))
+    identity = root.lstat()
+    yield root  # On interruption or unknown cleanup leave the candidate for trusted inspection.
+    hold.assert_current()
+    if not os.path.samestat(root.lstat(), identity):
+        raise OSError("candidate directory changed during evaluation")
+    shutil.rmtree(root)
+
+
 @dataclass(frozen=True)
 class CandidateSnapshot:
     candidate: FrozenRepositoryCandidate
     contents: Mapping[str, bytes]
 
     @contextmanager
-    def materialize(self):
+    def materialize(self, *, hold=None):
         """Create a fresh executor-owned tree; no worker path is mounted."""
-        with tempfile.TemporaryDirectory(prefix="long-haul-evaluator-") as temporary:
-            root = Path(temporary)
+        with _candidate_directory(hold) as root:
             for item in self.candidate.files:
                 data = self.contents[item.path]
                 if content_digest(data) != item.digest or len(data) != item.size_bytes:
