@@ -44,4 +44,4 @@ jobs:
           export LONG_HAUL_PI_RUNTIME="$RUNNER_TEMP/pi-runtime"
           export LONG_HAUL_PI_RECEIPT="$RUNNER_TEMP/pi-acquisition-receipt.json"
           export LONG_HAUL_REQUIRE_PI_GVISOR=1
-          python -m pytest -q -s tests/test_historical_guard.py tests/test_pi_gvisor.py
+          python -m pytest -q -s tests/test_historical_guard.py tests/test_pi_gvisor.py tests/test_pi_retry_gvisor.py
