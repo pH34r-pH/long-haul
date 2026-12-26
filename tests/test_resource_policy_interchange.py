@@ -113,9 +113,28 @@ def test_import_preserves_consent_and_final_policy_decision(policy):
     assert blocked == evaluator.evaluate(policy, request)
     assert blocked.status is PolicyDecisionStatus.REQUIRE_CONSENT
     consented = request.model_copy(update={"fulfilled_duties": ["current-consent"]})
-    allowed = evaluator.evaluate(received, consented)
-    assert allowed == evaluator.evaluate(policy, consented)
+    incomplete = evaluator.evaluate(received, consented)
+    assert incomplete == evaluator.evaluate(policy, consented)
+    assert incomplete.status is PolicyDecisionStatus.UNKNOWN
+
+    # Consent for the imported memory cannot stand in for either source policy.
+    sources = []
+    for source_id in policy.derived_from:
+        source = policy.model_copy(deep=True)
+        source.identity.resource_id = source_id
+        source.policy_id = source_id + ":policy"
+        source.derived_from = []
+        sources.append(source)
+
+    def use(resource_id):
+        return consented.model_copy(update={"resource_id": resource_id})
+
+    allowed = evaluator.evaluate_all([received, *sources], use)
+    assert allowed == evaluator.evaluate_all([policy, *sources], use)
     assert allowed.status is PolicyDecisionStatus.ALLOW
+    assert evaluator.evaluate_all([received, sources[0]], use).status is PolicyDecisionStatus.UNKNOWN
+    sources[1].privacy.retention_until = request.now
+    assert evaluator.evaluate_all([received, *sources], use).status is PolicyDecisionStatus.EXPIRED
 
 
 @pytest.mark.parametrize(

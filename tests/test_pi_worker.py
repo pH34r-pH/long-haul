@@ -95,6 +95,19 @@ def test_worker_projection_admits_current_read_and_model_policy(tmp_path):
     assert (projected / "fixture/code.py").read_bytes() == b"before\n"
 
 
+def test_worker_projection_refuses_missing_source_before_copy(tmp_path):
+    _, _, normalizer, _root, registry, _ = setup_guard(tmp_path)
+    binding = registry["fixture/code.py"]
+    binding.profile.derived_from = ["urn:test:unreviewed-source"]
+    registry["fixture/code.py"] = replace(binding, expected_policy_fingerprint=binding.profile.fingerprint)
+    projected = tmp_path / "projected"
+    projected.mkdir()
+    base = SimpleNamespace(contents={"fixture/code.py": b"before\n"})
+    with pytest.raises(TraceAdmissionDenied):
+        DockerGVisorPiWorker._project(projected, base, registry, normalizer, NOW)
+    assert list(projected.iterdir()) == []
+
+
 def test_worker_projection_denies_unresolved_audience_prohibition(tmp_path):
     _, _, normalizer, _root, registry, _ = setup_guard(tmp_path)
     binding = registry["fixture/code.py"]

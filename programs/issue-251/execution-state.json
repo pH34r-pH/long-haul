@@ -6,17 +6,17 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T08:47:18+00:00",
+    "updated_at": "2026-12-26T09:18:22+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
-        "task": "lh-245-security",
-        "state": "retained_attempt_identity_and_budget_validation"
+        "task": "lh-248-interchange",
+        "state": "shared_source_policy_intersection_and_consumer_tests"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
         "task": "fleet-1612",
-        "state": "offline_ordinary_reservation_and_recovery"
+        "state": "historical_receipt_verification_and_closed_admission"
       },
       {
         "repository": "pH34r-pH/domain-scaling-lab",
@@ -166,7 +166,9 @@
             "main_runtime_receipt_sha256": "4bc264ad666aad9b9a32f33a614bf81a588eed4b2a58f744f2193b7ad368ecf5",
             "provider": "synthetic_loopback_not_a_model",
             "model_competence": false,
-            "issue_244": "public_synthetic_consumption_verified",
+            "issue_244": "closed_after_public_synthetic_consumption",
+            "consumer_evidence_sha256": "2cd81a50b335ec6e13989c28e8b600a60df3376e7fb899e88ba4a96f98251b7c",
+            "consumer_evidence_commit": "ae265a6071d2f0415f0f007eea9dba8d0e28b042",
             "consumer_evidence": "programs/issue-251/evidence/issue-244-consumer.json",
             "consumer_checkpoint": "https://github.com/pH34r-pH/long-haul/issues/244#issuecomment-8088986308"
           },
@@ -186,8 +188,18 @@
           ],
           "acceptance": "Repository worker profile fails safely under prompt injection, path, dependency, tool-shim, credential, network, and resource attacks.",
           "baseline_commit": "6de4e4be835c92e5bdad35e284b81e9f51f92662",
-          "local_scope": "Durable local recovery for the evaluator. Private admission and the host trust boundary remain separate.",
+          "local_scope": "Local recovery and bounded attempt identity. Aggregate wall deadlines, private admission and independent host safety remain open.",
           "last_merged_slice": {
+            "pull_request": 457,
+            "checked_head": "a1225c083699bd4f46d0604bab3cc696f4e30964",
+            "merge_commit": "ae265a6071d2f0415f0f007eea9dba8d0e28b042",
+            "pi_gvisor_run": 51925152951,
+            "evaluator_run": 51925152949,
+            "main_checks": "CI 51925152990, Pi, evaluator, governance, requirements and Azure passed",
+            "review_rule": "owner_authorized_admin_bypass",
+            "issue": "open"
+          },
+          "previous_merged_slice": {
             "pull_request": 455,
             "checked_head": "71adb9831475cbb260d06193f65b6639a5781762",
             "merge_commit": "5a9e9d21e1c454c05657514d056f19cc85340367",
@@ -197,7 +209,7 @@
             "review_rule": "owner_authorized_admin_bypass",
             "issue": "open"
           },
-          "previous_merged_slice": {
+          "candidate_join_slice": {
             "pull_request": 454,
             "checked_head": "7d467ac94b7860f4e5c84a9519c73ffa7e40ac7b",
             "merge_commit": "a62f459df14c6d9e52b9eda76aad9fda65f6e3f5",
@@ -312,7 +324,7 @@
           "repository": "pH34r-pH/long-haul-fleet",
           "issue": 1612,
           "status": "in_progress",
-          "source_only": "PR #1823 binds an ordinary request to one job. PR #1825 repairs an independent inventory mismatch. No host change.",
+          "source_only": "PR #1823 binds an ordinary request to one job. PR #1825 repairs an independent inventory mismatch. PR #1826 holds the lease for verified recovery. Live assignment and archive proof remain open.",
           "depends_on": [
             "lh-243-evaluator",
             "lh-245-security"
@@ -572,8 +584,8 @@
           "repository": "pH34r-pH/blue-swallow-wardriver",
           "issue": 548,
           "status": "in_progress",
-          "source_only": "PR #880 merged. Replay and device evidence work is independent of protected Fleet rollout.",
-          "merge_commit": "f143a0270e1a7d7002309ba9fa2904ca5ca6d717",
+          "source_only": "PR #880 covers the writer queue. PR #881 covers encrypted outbox replay. Device qualification and protected Fleet rollout remain independent.",
+          "merge_commit": "74ccf4ca17971dc99e19901e19bae46020c71287",
           "evidence": "https://github.com/pH34r-pH/blue-swallow-wardriver/issues/548#issuecomment-8086879049",
           "depends_on": [
             "fleet-1612",
@@ -3086,6 +3098,54 @@
       "checks_evidence": "https://github.com/pH34r-pH/experiment-compiler/issues/152#issuecomment-8088990024",
       "evidence": "Ten applicable checks passed. A post-observation amendment preserved the original failed target and the excluded calibration could not own its evidence. The Linux 3.13 job ran 420 tests with five skips.",
       "remaining": "Source inventories, actual checker evidence, empirical interpretation and publication authority remain separate."
+    },
+    {
+      "at": "2026-12-26T09:18:19+00:00",
+      "task": "lh-245-security",
+      "status": "attempt_binding_merged",
+      "pull_request": 457,
+      "head": "a1225c083699bd4f46d0604bab3cc696f4e30964",
+      "merge_commit": "ae265a6071d2f0415f0f007eea9dba8d0e28b042",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8089543957",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/245#issuecomment-8089534176",
+      "evidence": "All six main workflows passed. Eight evaluator and ten native Pi cases include fresh independent evaluation after resume and rejection of the earlier attempt packet.",
+      "remaining": "Public aggregate deadlines and wider independent safety qualification remain open."
+    },
+    {
+      "at": "2026-12-26T09:18:20+00:00",
+      "task": "lh-244-pi-trace",
+      "status": "completed",
+      "pull_request": 457,
+      "head": "a1225c083699bd4f46d0604bab3cc696f4e30964",
+      "merge_commit": "ae265a6071d2f0415f0f007eea9dba8d0e28b042",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8089543957",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/244#issuecomment-8088986308",
+      "evidence": "Consumer qualification verified. Issue closed as completed. The fresh 4825-byte Compiler ZIP independently matched SHA-256 4853aedfdf00817aece75a9bb3e92e9ee25bc36fef10bd526beb6b9939d5d7f4.",
+      "remaining": "Synthetic loopback only. Real tasks, controlled trial coverage and rights are separate."
+    },
+    {
+      "at": "2026-12-26T09:18:21+00:00",
+      "task": "fleet-1612",
+      "status": "ordinary_recovery_source_merged",
+      "pull_request": 1826,
+      "head": "0dd4f4433a419fc80007907f181775bd169f7ae8",
+      "merge_commit": "ec2a6116ff1ce67c20825ba7d3369001cbc943cc",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8089543957",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/issues/1532#issuecomment-8089207202",
+      "evidence": "All six main workflows passed after one lost governance runner. Recovery retains a lease pending two terminal run views and verified archives.",
+      "remaining": "Shared registration labels cannot bind a job. No gate reopened and no installed state changed."
+    },
+    {
+      "at": "2026-12-26T09:18:22+00:00",
+      "task": "wardriver-548",
+      "status": "encrypted_outbox_replay_merged",
+      "pull_request": 881,
+      "head": "41a8520657f85f324eba28b6573837d870ddce61",
+      "merge_commit": "74ccf4ca17971dc99e19901e19bae46020c71287",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8089543957",
+      "checks_evidence": "https://github.com/pH34r-pH/blue-swallow-wardriver/issues/548#issuecomment-8086879049",
+      "evidence": "Seven applicable PR checks passed. The combined merge tree matched the tested source. All 340 legacy JVM tests passed.",
+      "remaining": "No Android process, KeyStore, pressure, recovery, physical device or production qualification."
     }
   ]
 }

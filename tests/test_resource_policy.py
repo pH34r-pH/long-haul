@@ -274,3 +274,78 @@ def test_derived_use_rejects_mixed_requests_and_binds_source_policies():
 
     with pytest.raises(ValueError, match="same use"):
         evaluator.evaluate_all([first, second], mixed)
+
+
+@pytest.mark.parametrize("relationship", ["derived", "redacted"])
+def test_single_profile_cannot_authorize_a_derivative_without_its_sources(relationship):
+    policy = profile(permissions=[
+        PolicyRule(rule_id="augment", actions=[ResourceAction.AI_AUGMENT], purposes=["mission-assistance"]),
+        PolicyRule(rule_id="cleanup", actions=[ResourceAction.DELETE]),
+    ])
+    if relationship == "derived":
+        policy.derived_from = ["urn:test:missing"]
+    else:
+        policy.redacted_from = "urn:test:missing"
+    evaluator = ResourcePolicyEvaluator()
+    assert evaluator.evaluate(policy, request()).status is PolicyDecisionStatus.UNKNOWN
+    policy.privacy.retention_until = NOW
+    assert evaluator.evaluate(policy, request()).status is PolicyDecisionStatus.EXPIRED
+    cleanup = request(ResourceAction.DELETE, known_absent_context=["purpose"])
+    assert evaluator.evaluate(policy, cleanup).status is PolicyDecisionStatus.ALLOW
+    policy.permissions = []
+    assert evaluator.evaluate(policy, cleanup).status is not PolicyDecisionStatus.ALLOW
+
+
+def test_derived_use_requires_transitive_sources_and_rechecks_current_retention():
+    evaluator = ResourcePolicyEvaluator()
+    original = profile(permissions=[
+        PolicyRule(rule_id="augment", actions=[ResourceAction.AI_AUGMENT], purposes=["mission-assistance"])
+    ])
+    intermediate = original.model_copy(deep=True)
+    intermediate.identity.resource_id = "urn:test:intermediate"
+    intermediate.derived_from = [original.identity.resource_id]
+    redacted = original.model_copy(deep=True)
+    redacted.identity.resource_id = "urn:test:redacted"
+    redacted.redacted_from = intermediate.identity.resource_id
+    original.privacy.retention_until = NOW + timedelta(seconds=1)
+
+    def use(sources, now=NOW):
+        return evaluator.evaluate_all(sources, lambda resource_id: request().model_copy(
+            update={"resource_id": resource_id, "now": now},
+        ))
+
+    sources = [redacted, intermediate, original]
+    allowed = use(sources)
+    assert allowed.status is PolicyDecisionStatus.ALLOW
+    assert allowed == use(reversed(sources))
+    assert allowed.source_policy_fingerprints == {s.identity.resource_id: s.fingerprint for s in sources}
+    assert use(sources, original.privacy.retention_until).status is PolicyDecisionStatus.EXPIRED
+    original.lifecycle = ResourceLifecycle.RETRACTED
+    assert use(sources).status is PolicyDecisionStatus.RETRACTED
+    assert use([redacted, original]).status is PolicyDecisionStatus.RETRACTED
+    for subset in ([redacted], [redacted, intermediate]):
+        incomplete = use(subset)
+        assert incomplete.status is PolicyDecisionStatus.UNKNOWN
+        assert incomplete.source_policy_fingerprints == {s.identity.resource_id: s.fingerprint for s in subset}
+
+
+def test_closed_cycle_of_permissive_sources_cannot_grant_derived_use():
+    first = profile(permissions=[
+        PolicyRule(rule_id="augment", actions=[ResourceAction.AI_AUGMENT], purposes=["mission-assistance"])
+    ])
+    second = first.model_copy(deep=True)
+    second.identity.resource_id = "urn:test:memory:2"
+    first.derived_from = [second.identity.resource_id]
+    second.redacted_from = first.identity.resource_id
+    decision = ResourcePolicyEvaluator().evaluate_all(
+        [first, second], lambda resource_id: request().model_copy(update={"resource_id": resource_id}),
+    )
+    assert decision.status is PolicyDecisionStatus.UNKNOWN
+
+
+def test_mismatched_source_request_cannot_overwrite_a_withdrawn_source_binding():
+    active = profile()
+    withdrawn = profile(lifecycle=ResourceLifecycle.RETRACTED)
+    withdrawn.identity.resource_id = "urn:test:memory:2"
+    with pytest.raises(ValueError, match="resource"):
+        ResourcePolicyEvaluator().evaluate_all([withdrawn, active], lambda _: request())

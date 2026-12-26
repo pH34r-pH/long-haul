@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import platform
 from collections.abc import Callable, Iterable
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
@@ -279,6 +280,22 @@ def _blocked_decisions(decisions: list[PolicyDecision]) -> list[PolicyDecision] 
     return None
 
 
+def _unresolved_ancestry(records: list[ResourcePolicyProfile]) -> str | None:
+    graph = {}
+    for record in records:
+        parents = set(record.derived_from)
+        if record.redacted_from is not None:
+            parents.add(record.redacted_from)
+        graph[record.identity.resource_id] = parents
+    if any(parent not in graph for parents in graph.values() for parent in parents):
+        return "derived use lacks a declared source policy"
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError:
+        return "derived use has cyclic source policies"
+    return None
+
+
 def _derived_decision(
     decisions: list[PolicyDecision],
     blocked: list[PolicyDecision] | None,
@@ -321,6 +338,18 @@ class ResourcePolicyEvaluator:
         profile: ResourcePolicyProfile,
         request: ResourceUseRequest,
     ) -> PolicyDecision:
+        """A single policy cannot establish a derivative's source permissions."""
+        decision = self._evaluate_source(profile, request)
+        if (decision.status is PolicyDecisionStatus.ALLOW and request.action is not ResourceAction.DELETE
+                and (profile.derived_from or profile.redacted_from is not None)):
+            return decision.model_copy(update={
+                "status": PolicyDecisionStatus.UNKNOWN,
+                "reason": "derived use lacks a declared source policy",
+            })
+        return decision
+
+    @staticmethod
+    def _evaluate_source(profile: ResourcePolicyProfile, request: ResourceUseRequest) -> PolicyDecision:
         request = ResourceUseRequest.model_validate(request.model_dump())
         common = _decision_fields(profile, request)
         preflight = _preflight_decision(profile, request, common)
@@ -344,13 +373,18 @@ class ResourcePolicyEvaluator:
     ) -> PolicyDecision:
         records = list(profiles)
         requests = [request_factory(profile.identity.resource_id) for profile in records]
+        if any(request.resource_id != record.identity.resource_id for record, request in zip(records, requests)):
+            raise ValueError("each source request must identify its corresponding resource")
         bindings = {canonical_json(request.model_dump(mode="json", exclude={"resource_id"}))
                     for request in requests}
         if len(bindings) > 1:
             raise ValueError("all source requests must describe the same use")
         if len({record.identity.resource_id for record in records}) != len(records):
             raise ValueError("derived source resource ids must be unique")
-        decisions = [self.evaluate(profile, request) for profile, request in zip(records, requests)]
+        decisions = [self._evaluate_source(profile, request) for profile, request in zip(records, requests)]
         if not decisions:
             raise ValueError("at least one source policy is required")
-        return _derived_decision(decisions, _blocked_decisions(decisions))
+        decision = _derived_decision(decisions, _blocked_decisions(decisions))
+        if decision.status is PolicyDecisionStatus.ALLOW and (reason := _unresolved_ancestry(records)):
+            return decision.model_copy(update={"status": PolicyDecisionStatus.UNKNOWN, "reason": reason})
+        return decision
