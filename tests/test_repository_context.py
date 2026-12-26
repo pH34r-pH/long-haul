@@ -249,6 +249,19 @@ def test_private_external_and_self_asserted_policy_fail_closed(repository):
     assert not absent.excerpts
 
 
+def test_context_omits_a_pinned_derivative_with_unreviewed_sources(repository):
+    source = provider(repository)
+    spec = selection(ContextLookup(path="code.py"))
+    binding = admission(source.read("code.py"))
+    binding.profile.redacted_from = "urn:test:missing-source"
+    reviewed = ContextAdmission(
+        profile=binding.profile, expected_policy_fingerprint=binding.profile.fingerprint, request=binding.request,
+    )
+    view = select_repository_context(source, spec, {"code.py": reviewed})
+    assert not view.excerpts
+    assert view.manifest.omissions[0].reason == "policy_denied"
+
+
 def test_source_candidate_material_or_policy_change_invalidates_context(repository):
     source = provider(repository)
     view, admissions = context(source, selection(ContextLookup(path="code.py")))
