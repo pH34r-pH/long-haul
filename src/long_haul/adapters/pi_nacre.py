@@ -25,6 +25,7 @@ from pydantic import (
 from ..resource_policy import (
     RESOURCE_POLICY_PROFILE_ID,
     PolicyDecision,
+    PolicyDecisionStatus,
     ResourceAction,
     ResourceUseRequest,
 )
@@ -61,6 +62,7 @@ class PiNacrePolicyReceipt(BaseModel):
     crew_id: _Identity | None = None
     mission_id: _Identity | None = None
     contract_id: _Identity | None = None
+    repository_id: _Reference | None = None
     reason: str = ""
     evaluator_implementation: str | None = Field(default=None, pattern=r"^resource-policy-evaluator-v1:sha256:[0-9a-f]{64}$")
     request_fingerprint: str | None = Field(default=None, pattern=r"^resource-use-v1:[0-9a-f]{64}$")
@@ -75,7 +77,7 @@ class PiNacrePolicyReceipt(BaseModel):
     @model_serializer(mode="wrap")
     def serialize_legacy(self, handler):
         result = handler(self)
-        for field in ("evaluator_implementation", "request_fingerprint"):
+        for field in ("evaluator_implementation", "request_fingerprint", "repository_id"):
             if getattr(self, field) is None:
                 result.pop(field, None)
         return result
@@ -125,6 +127,24 @@ class PiNacreLaunchContext(BaseModel):
         return self
 
 
+def _validate_grant(request: ResourceUseRequest, decision: PolicyDecision) -> None:
+    if decision.status is not PolicyDecisionStatus.ALLOW:
+        return
+    if not decision.matched_permissions or decision.matched_prohibitions or decision.unsatisfied_duties:
+        raise ValueError("Nacre grant lacks an unopposed, fulfilled permission")
+    if request.audience_id is not None or request.known_absent_context:
+        raise ValueError("Nacre v1 cannot preserve an audience or an explicit context absence")
+    # The wire reader trims text. Never turn a different evaluated identifier
+    # into the identity of this launch by normalizing it after the decision.
+    for value in (
+        request.resource_id, request.purpose, request.caller_id, request.crew_id,
+        request.mission_id, request.contract_id, request.repository_id,
+        decision.policy_id, decision.policy_fingerprint,
+    ):
+        if value is not None and value != value.strip():
+            raise ValueError("Nacre projection would change a reviewed identifier")
+
+
 def nacre_policy_receipt(
     request: ResourceUseRequest,
     decision: PolicyDecision,
@@ -142,6 +162,9 @@ def nacre_policy_receipt(
         raise ValueError("Nacre recall requires an explicit purpose")
     if not decision.policy_id or not decision.policy_fingerprint:
         raise ValueError("resource-policy decision lacks policy identity")
+    if request.now != decision.evaluated_at:
+        raise ValueError("resource-policy evaluation time differs from the request")
+    _validate_grant(request, decision)
     return PiNacrePolicyReceipt(
         resource_id=request.resource_id,
         policy_id=decision.policy_id,
@@ -154,10 +177,29 @@ def nacre_policy_receipt(
         crew_id=request.crew_id,
         mission_id=request.mission_id,
         contract_id=request.contract_id,
+        repository_id=request.repository_id,
         reason=decision.reason,
         evaluator_implementation=decision.evaluator_implementation,
         request_fingerprint=decision.request_fingerprint,
     )
+
+
+def _verify_launch_grants(context: PiNacreLaunchContext) -> None:
+    """Check the producer's grants without changing wire-level no-context queries."""
+    caller = context.caller_context
+    for grant in context.policy_decisions:
+        if grant.status != PolicyDecisionStatus.ALLOW.value:
+            continue
+        if grant.action not in (ResourceAction.AI_AUGMENT.value, ResourceAction.INDEX.value):
+            raise ValueError("Nacre grant action is outside recall and inventory")
+        if grant.purpose != context.purpose:
+            raise ValueError("Nacre grant purpose differs from the launch")
+        if grant.caller_id != caller.caller_id:
+            raise ValueError("Nacre grant caller_id differs from the launch")
+        for field in ("crew_id", "mission_id", "contract_id", "repository_id"):
+            bound = getattr(grant, field)
+            if bound is not None and bound != getattr(caller, field):
+                raise ValueError(f"Nacre grant {field} differs from the launch")
 
 
 def build_pi_nacre_context(
@@ -171,7 +213,7 @@ def build_pi_nacre_context(
         raise ValueError("Pi session and WorkContract ids do not match")
     if not session.crew_id:
         raise ValueError("authenticated Pi/Nacre launch requires a crew id")
-    return PiNacreLaunchContext(
+    context = PiNacreLaunchContext(
         caller_context=PiNacreCallerContext(
             caller_id=session.session_id,
             profile_id=options.profile_id,
@@ -184,6 +226,8 @@ def build_pi_nacre_context(
         ),
         **options.model_dump(exclude={"profile_id", "evidence_ref", "repository_id"}),
     )
+    _verify_launch_grants(context)
+    return context
 
 
 def _assert_safe_output_path(path: Path) -> Path:
@@ -204,6 +248,7 @@ def _assert_safe_output_path(path: Path) -> Path:
 def write_pi_nacre_context(path: Path, context: PiNacreLaunchContext) -> Path:
     """Atomically write an owner-only context document for one Pi process."""
     context = PiNacreLaunchContext.model_validate(context.model_dump())
+    _verify_launch_grants(context)
     payload = (
         json.dumps(
             context.model_dump(mode="json", exclude_none=True),

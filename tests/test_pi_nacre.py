@@ -99,7 +99,7 @@ def session(*, crew_id: str | None = "crew-1") -> WorkSession:
     )
 
 
-def policy_receipt():
+def augmentation_grant(**bindings):
     profile = ResourcePolicyProfile(
         identity=ResourceIdentity(
             resource_id="urn:nacre:claim:*",
@@ -132,9 +132,15 @@ def policy_receipt():
         mission_id="mission-1",
         contract_id="contract-1",
         now=NOW,
+        **bindings,
     )
     decision = ResourcePolicyEvaluator().evaluate(profile, request)
     assert decision.status is PolicyDecisionStatus.ALLOW
+    return request, decision
+
+
+def policy_receipt():
+    request, decision = augmentation_grant()
     receipt = nacre_policy_receipt(request, decision)
     assert receipt.request_fingerprint == request.fingerprint
     return receipt
@@ -192,7 +198,78 @@ def test_policy_receipt_preserves_legacy_unversioned_serialization():
     legacy = policy_receipt().model_copy(update={"evaluator_implementation": None, "request_fingerprint": None})
     assert "evaluator_implementation" not in json.loads(legacy.model_dump_json())
     assert "request_fingerprint" not in json.loads(legacy.model_dump_json())
+    assert "repository_id" not in json.loads(legacy.model_dump_json())
     assert "evaluator_implementation" in json.loads(policy_receipt().model_dump_json())
+
+
+def test_policy_receipt_preserves_repository_at_launch_and_write(tmp_path):
+    request, decision = augmentation_grant(repository_id="pH34r-pH/long-haul")
+    context = launch_context()
+    context.policy_decisions = [nacre_policy_receipt(request, decision)]
+    target = tmp_path / "private" / "context.json"
+    write_pi_nacre_context(target, context)
+    original = target.read_bytes()
+    [receipt] = json.loads(original)["policy_decisions"]
+    assert receipt["repository_id"] == request.repository_id
+    assert receipt["request_fingerprint"] == request.fingerprint
+    for repository in (None, "pH34r-pH/other"):
+        context.caller_context.repository_id = repository
+        with pytest.raises(ValueError, match="repository_id"):
+            write_pi_nacre_context(target, context)
+        assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("field", [
+    "caller_id", "crew_id", "mission_id", "contract_id", "purpose", "repository_id", "action",
+])
+def test_launch_rejects_mismatched_grants_even_after_mutation(tmp_path, field):
+    context = launch_context()
+    receipt = context.policy_decisions[0].model_copy(update={field: "other"})
+    options = PiNacreLaunchOptions(
+        profile_id="crew-profile-1", evidence_ref="event:caller-admitted-1",
+        scopes=context.scopes, policy_decisions=[receipt],
+    )
+    with pytest.raises(ValueError, match=field):
+        build_pi_nacre_context(session=session(), contract=contract(), options=options)
+    context.policy_decisions.append(receipt)
+    target = tmp_path / "private" / "context.json"
+    with pytest.raises(ValueError, match=field):
+        write_pi_nacre_context(target, context)
+    assert not target.exists()
+
+
+def test_launch_keeps_a_denial_and_an_independent_index_grant(tmp_path):
+    context = launch_context()
+    grant = context.policy_decisions[0]
+    context.policy_decisions = [
+        grant.model_copy(update={"status": "DENY", "caller_id": None}),
+        grant.model_copy(update={"action": "index", "request_fingerprint": None}),
+    ]
+    path = write_pi_nacre_context(tmp_path / "private" / "launch.json", context)
+    denied, index = json.loads(path.read_bytes())["policy_decisions"]
+    assert denied["status"] == "DENY"
+    assert index["action"] == "index"
+
+
+@pytest.mark.parametrize("bindings", [
+    {"audience_id": "selected-audience"}, {"known_absent_context": ("repository_id",)},
+    {"repository_id": " repo-1 "},
+])
+def test_allow_cannot_lose_an_unrepresentable_request_binding(bindings):
+    request, decision = augmentation_grant(**bindings)
+    with pytest.raises(ValueError):
+        nacre_policy_receipt(request, decision)
+
+
+@pytest.mark.parametrize("change", [
+    {"evaluated_at": datetime(2026, 11, 12, tzinfo=UTC)},
+    {"unsatisfied_duties": ["consent"]}, {"matched_prohibitions": ["withdrawal"]},
+    {"matched_permissions": []},
+])
+def test_projection_rejects_inconsistent_allows(change):
+    request, decision = augmentation_grant()
+    with pytest.raises(ValueError):
+        nacre_policy_receipt(request, decision.model_copy(update=change))
 
 
 def test_context_rejects_missing_crew_or_contract_mismatch():
