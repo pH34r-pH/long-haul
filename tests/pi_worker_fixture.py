@@ -11,6 +11,7 @@ from repository_evaluator_fixture import (
     reference,
     repository,
 )
+from repository_qualification_fixture import select_fixture_context
 
 from long_haul.adapters.harness_trace import (
     TraceNormalizationPolicy,
@@ -38,6 +39,7 @@ from long_haul.resource_policy import (
 from long_haul.work import WorkSession
 from long_haul.work.harness import harness_attempt
 from long_haul.work.repository_candidate import freeze_repository_candidate
+from long_haul.work.repository_git import GitContextProvider
 from long_haul.work.repository_models import DigestReference, content_digest
 from long_haul.work.repository_sandbox import DockerGVisorSandbox
 
@@ -71,7 +73,7 @@ def installed_assets():
                            DigestReference(reference="artifact:pi-acquisition", digest=content_digest(receipt_path.read_bytes())))
 
 
-def worker_setup(tmp_path, plan, *, seconds=20):
+def worker_setup(tmp_path, plan, *, seconds=20, select_base=False):
     assets = installed_assets()
     inherited = environment().model_dump()
     for key in ("image", "candidate_access", "toolchain"):
@@ -87,8 +89,13 @@ def worker_setup(tmp_path, plan, *, seconds=20):
         "environment": DigestReference(reference="urn:fixture:pi-environment", digest=worker.environment.fingerprint),
         "toolchain": assets.toolchain_reference(),
     })
-    snapshot = freeze_repository_candidate(root, base, work)
     session = WorkSession(contract_id=work.contract_id, crew_id="fixture-crew", session_id="fixture-session")
+    view, grants = None, None
+    if select_base:
+        source = GitContextProvider(root, work.repository_work.source)
+        view, grants = select_fixture_context(source, work, session, ("program.py",))
+        assert "a - b" in view.excerpts[0] and "a + b" not in view.excerpts[0]
+    snapshot = freeze_repository_candidate(root, base, work)
     attempt = harness_attempt(work, session, worker.harness_identity(plan), "real-pi-fixture")
     now = datetime.now(UTC)
     trace = ResourcePolicyProfile(
@@ -117,7 +124,10 @@ def worker_setup(tmp_path, plan, *, seconds=20):
     )
     registry = {"program.py": WorkerResourceAdmission(resource, resource.fingerprint, digest,
         output_policy=WorkerPolicyBinding(output, output.fingerprint))}
-    prompt = lambda current: pi_prompt(work, session=session, evaluation_time=current)
+    def prompt(current):
+        return pi_prompt(work, repository_context=view, session=session,
+                         context_admissions=grants, evaluation_time=current)
+
     template = DigestReference(reference="urn:long-haul:pi-prompt-renderer-v1",
                                digest=content_digest(Path("src/long_haul/adapters/pi_rpc.py").read_bytes()))
     return worker, PiWorkerRequest(root, snapshot, normalizer, registry, prompt, plan, template,

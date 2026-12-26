@@ -8,9 +8,11 @@ from pathlib import Path
 import pytest
 from pi_worker_fixture import PLAN, admit_prompt, worker_setup
 from repository_evaluator_fixture import PROGRAM, environment, evaluator_recovery_root
+from repository_qualification_fixture import public_fixture_readback
 
 from long_haul.adapters.harness_trace import TraceAdmissionDenied, TraceNormalizer
 from long_haul.adapters.pi_rpc import pi_prompt
+from long_haul.decisions.repository_evidence import RepositoryEvidenceBinding
 from long_haul.events.store import EventStore
 from long_haul.resource_policy import ResourceAction, ResourceLifecycle
 from long_haul.work import WorkCheckpoint, WorkSession, render_digest
@@ -35,7 +37,7 @@ def evidence(result, events):
 
 
 def test_actual_pi_repair_freezes_after_cleanup_then_independent_evaluator(tmp_path):
-    worker, request, profile = worker_setup(tmp_path, PLAN)
+    worker, request, profile = worker_setup(tmp_path, PLAN, select_base=True)
     result, events, snapshot = worker.run(request)
     result_pin = result.fingerprint
     evidence(result, events)
@@ -47,9 +49,15 @@ def test_actual_pi_repair_freezes_after_cleanup_then_independent_evaluator(tmp_p
     assert b"a + b" in snapshot.contents["program.py"]
     sandbox = DockerGVisorSandbox(environment(), Path(os.environ["LONG_HAUL_RUNSC"]),
                                  recovery_root=evaluator_recovery_root(tmp_path))
-    packet = _evaluate_and_read_back(request.normalizer.contract, profile, sandbox, snapshot, result, events, result_pin)
+    packet, summary = _evaluate_and_read_back(
+        request.normalizer.contract, profile, sandbox, snapshot, result, events, result_pin,
+    )
     print(json.dumps({"qualification": "independent-evaluation-after-actual-pi", "real_model": False,
                       "packet": packet.model_dump(mode="json")}))
+    assert summary["observed_events"] == 5 and summary["progress"]["completed_actions"] == 2
+    line = json.dumps({"qualification": "actual-pi-synthetic-provider-readback-v1", "real_model": False, **summary})
+    assert len(line.encode()) < 8192
+    print(line)
 
 
 def _evaluate_and_read_back(contract, profile, sandbox, snapshot, result, events, result_pin):
@@ -75,7 +83,10 @@ def _evaluate_and_read_back(contract, profile, sandbox, snapshot, result, events
             contract, profile, retained, mismatched,
             expected_result_fingerprint=result_pin, expected_packet_fingerprint=mismatched.fingerprint,
         )
-    return restored
+    binding = RepositoryEvidenceBinding(contract, profile, retained, restored, result_pin, packet_pin)
+    summary = public_fixture_readback(binding, snapshot, events)
+    assert summary["sealed_disposition"] == evaluation.disposition.value
+    return restored, summary
 
 
 def test_actual_pi_write_read_edit_keeps_derived_policy_and_operation_identity(tmp_path):

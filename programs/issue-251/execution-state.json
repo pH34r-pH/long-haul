@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T06:52:53+00:00",
+    "updated_at": "2026-12-26T08:17:57+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
-        "task": "lh-245-security",
-        "state": "durable_evaluator_cleanup_and_restart"
+        "task": "lh-64-pilot",
+        "state": "public_pi_context_and_downstream_readback"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -186,6 +186,16 @@
           "baseline_commit": "6de4e4be835c92e5bdad35e284b81e9f51f92662",
           "local_scope": "Durable local recovery for the evaluator. Private admission and the host trust boundary remain separate.",
           "last_merged_slice": {
+            "pull_request": 455,
+            "checked_head": "71adb9831475cbb260d06193f65b6639a5781762",
+            "merge_commit": "5a9e9d21e1c454c05657514d056f19cc85340367",
+            "pi_gvisor_run": 51912868673,
+            "evaluator_run": 51912868667,
+            "main_checks": "CI 51912868741, Pi, evaluator, governance, requirements and Azure passed",
+            "review_rule": "owner_authorized_admin_bypass",
+            "issue": "open"
+          },
+          "previous_merged_slice": {
             "pull_request": 454,
             "checked_head": "7d467ac94b7860f4e5c84a9519c73ffa7e40ac7b",
             "merge_commit": "a62f459df14c6d9e52b9eda76aad9fda65f6e3f5",
@@ -195,7 +205,7 @@
             "review_rule": "owner_authorized_admin_bypass",
             "issue": "open"
           },
-          "previous_merged_slice": {
+          "initial_merged_slice": {
             "pull_request": 263,
             "checked_head": "580c3ba48393b8eabf560f83f1529b629684c48c",
             "merge_commit": "077015094f71f1e9eb4ec103934d5c32b4223c42",
@@ -280,7 +290,7 @@
           "id": "compiler-150",
           "repository": "pH34r-pH/experiment-compiler",
           "issue": 150,
-          "status": "queued",
+          "status": "in_progress",
           "depends_on": [
             "compiler-150-lifecycle-core",
             "lh-244-pi-trace",
@@ -290,7 +300,9 @@
           "acceptance": "Reusable lifecycle components and repository-task, evaluator, trajectory, and corpus profiles are implemented without changing evidence semantics.",
           "baseline_commit": "4b0816e6b10d7d92d8c69ae47f1910ff41a5bfdb",
           "upstream_contract_commit": "458bc2f1ec669392963b7fe29e4c252e2e70776c",
-          "remaining": "Implement actual upstream semantic-trajectory and governed-corpus profiles with guarded private-evaluator disclosure. Exact inert references alone do not satisfy #150.",
+          "offline_verification": "PR #225 enforces evaluator attempt and contract binding. The semantic trajectory and governed corpus readers verify integrity separately from acceptance or source-use authority.",
+          "rebuild_readback": "PR #226 validates both ZIPs, the recipe and compiler across rebuild, and scope before native attestation. All ten applicable checks and both main workflows passed.",
+          "remaining": "Keep protected signing, independent review, upstream security, controlled trajectory, disclosure, rights, partition and contamination gates open.",
           "core_merge_commit": "a471d390a81193324098abb1fc85324c7f0f894c"
         },
         {
@@ -364,7 +376,9 @@
           "id": "compiled-7",
           "repository": "pH34r-pH/compiled-experiments",
           "issue": 7,
-          "status": "queued",
+          "status": "in_progress",
+          "source_only": "PRs #20 and #21 require matching rebuild evidence and eight independent source-use decisions through publication preflight. The historical package remains unassessed for rights.",
+          "remaining": "Authentic source rights, separate independent qualification, producer attestation and protected owner dispatch still govern a real release.",
           "depends_on": [
             "compiler-150"
           ],
@@ -2962,6 +2976,90 @@
       "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8086993332",
       "evidence": "14 applicable checks passed per head. The three-way integration and main have the same tree. The policy suite passed 114 cases with pinned SPDX assets. The full Windows run passed 1676 with 252 skips.",
       "remaining": "Verify independent consumption. Retain the device and host gates. Reconciled the prior Research Notes closure and Wardriver source merge without promoting scientific or device evidence."
+    },
+    {
+      "at": "2026-12-26T07:23:30+00:00",
+      "task": "lh-245-security",
+      "status": "durable_cleanup_intent_merged",
+      "pull_request": 455,
+      "head": "71adb9831475cbb260d06193f65b6639a5781762",
+      "merge_commit": "5a9e9d21e1c454c05657514d056f19cc85340367",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8087535111",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/245#issuecomment-8087211638",
+      "evidence": "14 applicable PR checks and six main workflows passed. Evaluator interruption retains a pending slot until confirmed cleanup. Verification used synthetic workloads.",
+      "remaining": "Qualify host and service identity, private evaluator custody, external attachment fencing and one admitted task independently."
+    },
+    {
+      "at": "2026-12-26T07:23:31+00:00",
+      "task": "compiler-150",
+      "status": "evaluator_attempt_binding_merged",
+      "pull_request": 225,
+      "head": "67be929aa279e002c678c82a6694489930c084b1",
+      "merge_commit": "001b001b7bb1ecefd32c9c8bfebdabf021d68b0f",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8087535111",
+      "checks_evidence": "https://github.com/pH34r-pH/experiment-compiler/issues/150#issuecomment-8087530971",
+      "evidence": "10 applicable PR checks passed. The pinned five-event projector verified a synthetic frozen candidate. Four mismatched joins failed. Hosted Python 3.13 ran 417 tests with five skips.",
+      "remaining": "Recheck clean rebuild and attestation. No real trajectory, evaluator acceptance, corpus rights, training or publication claim."
+    },
+    {
+      "at": "2026-12-26T07:53:52+00:00",
+      "task": "compiler-150",
+      "status": "clean_rebuild_readback_merged",
+      "pull_request": 226,
+      "head": "98b906a5fbb9d75872afd91be3451f7c468c361a",
+      "merge_commit": "53eecc63066d5324dcfb0e6001125bad80d4049c",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8088062272",
+      "checks_evidence": "https://github.com/pH34r-pH/experiment-compiler/issues/150#issuecomment-8088053798",
+      "evidence": "10 applicable PR checks and both main workflows passed. Absent or substituted rebuilt ZIPs, recipes and compiler identities fail. Linux ran 419 tests with five skips.",
+      "remaining": "Protected signing and real task, evidence disclosure and rights qualification remain separate."
+    },
+    {
+      "at": "2026-12-26T07:53:53+00:00",
+      "task": "compiled-7",
+      "status": "reviewed_rebuild_intake_merged",
+      "pull_request": 20,
+      "head": "58769891f1dd9a8add53c0606f1a7c7c4b244f78",
+      "merge_commit": "2dc45c392666b7bb44fdb5ae3812af59a94b69d3",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8088062272",
+      "checks_evidence": "https://github.com/pH34r-pH/compiled-experiments/issues/7#issuecomment-8088054020",
+      "evidence": "Both PR checks and both main workflows passed. All 60 Linux tests passed including the frozen Muon rebuild. Version 3 intake follows exact receipt bytes through preflight. Historical bytes unchanged.",
+      "remaining": "Require source rights, preserve older unaudited scopes and separate owner publication."
+    },
+    {
+      "at": "2026-12-26T08:17:55+00:00",
+      "task": "fleet-1612",
+      "status": "workflow_inventory_reconciled",
+      "pull_request": 1825,
+      "head": "491297822d4c2e33e822293e8f31b52fbb893add",
+      "merge_commit": "cc6bd7ecad90c1e1cce77104d19c86df9f615099",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8088485951",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/51910395918/job/160507195375",
+      "evidence": "Four already-merged workflow boundaries reconciled. Ten applicable checks and all five main workflows passed.",
+      "remaining": "Keep the inventory check enforced. No new authority, host operation or deployment."
+    },
+    {
+      "at": "2026-12-26T08:17:56+00:00",
+      "task": "fleet-1612",
+      "status": "ordinary_reservation_and_consume_merged",
+      "pull_request": 1823,
+      "head": "267415ebc321bb6f96e032f6cee45edcdaf33096",
+      "merge_commit": "f7e348dc769f1a2ffc6faec468dde238206639a2",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8088485951",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/issues/1530#issuecomment-8088110188",
+      "evidence": "The ordinary source binds queue observation, reservation, exact attempt and one-time assignment. 119 local tests, ten PR checks and all five main workflows passed.",
+      "remaining": "Separate compute-stop and workflow completion before recovery. Protected enrollment, gate behavior and physical qualification remain separate."
+    },
+    {
+      "at": "2026-12-26T08:17:57+00:00",
+      "task": "compiled-7",
+      "status": "source_use_declarations_merged",
+      "pull_request": 21,
+      "head": "14495221e5446f14bd59300ff274c8d2fe1b220b",
+      "merge_commit": "36cf015a6af7b75a0c09cd8506928673bebee47c",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8088485951",
+      "checks_evidence": "https://github.com/pH34r-pH/compiled-experiments/issues/7#issuecomment-8088054020",
+      "evidence": "All 71 Linux tests and both main workflows passed. A v4 declaration binds exact source-policy decisions to one released ZIP and recipe. Historical rights remain unassessed.",
+      "remaining": "Source owner review, provenance verification, scientific qualification and owner publication are separate."
     }
   ]
 }

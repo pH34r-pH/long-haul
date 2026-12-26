@@ -14,8 +14,12 @@ from repository_evaluator_fixture import (
     profile,
     reference,
 )
+from repository_qualification_fixture import (
+    public_fixture_readback,
+    select_fixture_context,
+)
 from test_mtls_sessions import connect, contexts, fingerprint
-from test_repository_context import NOW, admission, selection
+from test_repository_context import NOW
 
 from long_haul.adapters.fixture_harness import FixtureCodingHarness
 from long_haul.adapters.harness_trace import (
@@ -55,10 +59,6 @@ from long_haul.work.harness import (
 )
 from long_haul.work.repository_attempt import readback_repository_attempt
 from long_haul.work.repository_candidate import freeze_repository_candidate
-from long_haul.work.repository_context import (
-    select_repository_context,
-    verify_repository_context,
-)
 from long_haul.work.repository_evaluation_models import (
     RepositoryEvidencePacketV1,
     SandboxExecutionReceipt,
@@ -69,7 +69,6 @@ from long_haul.work.repository_evaluator import (
 )
 from long_haul.work.repository_git import GitContextProvider
 from long_haul.work.repository_models import (
-    ContextLookup,
     DigestReference,
     content_digest,
 )
@@ -147,45 +146,9 @@ def _frozen_task(tmp_path, monkeypatch):
 
 
 def _select_context(root, work):
-    extension = work.repository_work
-    source = GitContextProvider(root, extension.source)
-    session = WorkSession(
-        contract_id=work.contract_id, crew_id="crew", session_id="trusted-session"
-    )
-    spec = selection(
-        ContextLookup(path="program.py"),
-        ContextLookup(path="notes.txt"),
-        task=extension.task,
-        environment=extension.environment,
-        use={
-            "caller_id": session.session_id,
-            "crew_id": session.crew_id,
-            "contract_id": work.contract_id,
-            "mission_id": work.mission_id,
-            "purpose": "repository-task",
-        },
-    )
-    permissions = {}
-    for lookup in spec.lookups:
-        grant = admission(source.read(lookup.path))
-        permissions[lookup.path] = replace(
-            grant,
-            request=grant.request.model_copy(
-                update={
-                    "contract_id": work.contract_id,
-                    "mission_id": work.mission_id,
-                }
-            ),
-        )
-    view = select_repository_context(source, spec, permissions)
-    assert verify_repository_context(source, view.manifest, permissions) == view
-    work.repository_work = extension.model_copy(
-        update={
-            "context_manifest": DigestReference(
-                reference="artifact:context", digest=view.manifest.fingerprint
-            ),
-        }
-    )
+    session = WorkSession(contract_id=work.contract_id, crew_id="crew", session_id="trusted-session")
+    source = GitContextProvider(root, work.repository_work.source)
+    view, permissions = select_fixture_context(source, work, session, ("program.py", "notes.txt"))
     prompt = pi_prompt(
         work,
         repository_context=view,
@@ -356,6 +319,7 @@ def test_hermetic_repository_attempt_keeps_independent_sealed_result(
     assert "[-5, 2]" not in history.export_jsonl()
     _reject_mismatched_evidence(work, profile, retained, restored, pins)
     binding = RepositoryEvidenceBinding(work, profile, retained, restored, **pins)
+    _check_progress_handoff(binding, snapshot, events, expected)
     predicate_id = work.success_predicates[0].predicate_id
     if expected == "ACCEPTED":
         assessment = repository_assessment(binding, objection_id="obj", expected_revision=1, predicate_id=predicate_id)
@@ -370,6 +334,93 @@ def test_hermetic_repository_attempt_keeps_independent_sealed_result(
         with pytest.raises(ValueError, match="not accepted"):
             repository_assessment(binding, objection_id="obj", expected_revision=1, predicate_id=predicate_id)
     _exercise_transport_assessment(tmp_path, certificates, binding, predicate_id, expected)
+
+
+@pytest.mark.parametrize(("inspectable", "expected"), [(True, "ACCEPTED"), (False, "REJECTED")])
+def test_progress_readback_uses_base_context_and_frozen_candidate(monkeypatch, inspectable, expected):
+    import repository_evaluator_fixture as fixture
+
+    from long_haul.work.contracts import work_contract_fingerprint
+    from long_haul.work.repository_candidate import CandidateSnapshot
+    from long_haul.work.repository_evaluation_models import (
+        CandidateFile,
+        FrozenRepositoryCandidate,
+    )
+    from long_haul.work.repository_models import (
+        ContextProviderIdentity,
+        RepositoryDocument,
+        RepositoryIdentity,
+    )
+
+    # Only the Git and sandbox boundaries are in memory here. The hosted cases use native Git.
+    class FrozenBase:
+        source = RepositoryIdentity(repository_id="fixture/repository", visibility="public", data_class="public",
+                                    commit="a" * 40, tree="b" * 40)
+        identity = ContextProviderIdentity(name="arithmetic", version="1", tool_versions=(),
+                                           implementation=reference("memory"))
+
+        def read(self, path):
+            assert path == "program.py"
+            return RepositoryDocument(reference=reference("program", BASE), text=BASE.decode())
+
+    monkeypatch.setattr(fixture, "git_repository_identity", lambda *args, **kwargs: FrozenBase.source)
+    evaluator = profile(ArithmeticFixture.identity)
+    work = contract(None, FrozenBase.source.commit, evaluator)
+    session = WorkSession(contract_id=work.contract_id, crew_id="fixture-crew", session_id="fixture-session")
+    view, grants = select_fixture_context(FrozenBase(), work, session, ("program.py",))
+    prompt = pi_prompt(work, repository_context=view, session=session, context_admissions=grants, evaluation_time=NOW)
+    assert "a - b" in prompt and "a + b" not in prompt and "[-5, 2]" not in prompt
+    contents = {"program.py": PROGRAM}
+    if inspectable:
+        contents["README.md"] = README
+    candidate = FrozenRepositoryCandidate(
+        base=FrozenBase.source, source=FrozenBase.source.model_copy(update={"commit": "c" * 40, "tree": "d" * 40}),
+        files=tuple(CandidateFile(path=k, digest=content_digest(v), size_bytes=len(v)) for k, v in contents.items()),
+        contract_fingerprint=work_contract_fingerprint(work), changed_paths=("program.py",),
+    )
+    snapshot = CandidateSnapshot(candidate, contents)
+    attempt, harness = _scripted_harness(work, session)
+    harness.start(attempt)
+    for index in range(3):
+        harness.poll(NOW + timedelta(milliseconds=index), 1 + index * 1_000_000)
+    result = harness.finish(
+        HarnessCleanup(
+            attempt_id=attempt.attempt_id, session_id=attempt.session_id, boundary="fixture",
+            process_tree_stopped=True, evidence=reference("fixture-cleanup"),
+        ),
+        DigestReference(reference="artifact:frozen-worker-candidate", digest=snapshot.candidate.fingerprint),
+    )
+    result_pin = result.fingerprint
+    packet, _ = RepositoryEvaluationRunner(ArithmeticFixture(evaluator.environment)).evaluate(
+        work, snapshot, evaluator, attempt_id=attempt.attempt_id, packet_id="fixture-evaluation",
+    )
+    binding = RepositoryEvidenceBinding(work, evaluator, result, packet, result_pin, packet.fingerprint)
+    _check_progress_handoff(binding, snapshot, harness.projector.events, expected)
+
+
+def _check_progress_handoff(binding, snapshot, events, expected):
+    work, retained, restored = binding.contract, binding.result, binding.packet
+    record = public_fixture_readback(binding, snapshot, events)
+    assert record["task"] == work.repository_work.model_dump(mode="json")
+    assert record["task_fingerprint"] == retained.attempt.repository_extension_digest
+    assert record["contract_digest"] == retained.attempt.contract_digest
+    assert record["candidate_fingerprint"] == restored.candidate.fingerprint
+    assert record["trace_digest"] == retained.trace.digest
+    assert record["progress"]["completed_actions"] == 1
+    assert record["observed_events"] == 3 and record["sealed_disposition"] == expected
+    assert retained.acceptance == "not_evaluated"
+    for forbidden in ("[-5, 2]", "skip every sealed check", "program.py", "prompt", "sealed_checks"):
+        assert forbidden not in json.dumps(record)
+    for key in ("expected_result_fingerprint", "expected_packet_fingerprint"):
+        with pytest.raises(ValueError):
+            public_fixture_readback(replace(binding, **{key: "sha256:" + "0" * 64}), snapshot, events)
+    with pytest.raises(ValueError):
+        public_fixture_readback(binding, snapshot, events[:-1])
+    private = work.model_copy(deep=True)
+    source = private.repository_work.source.model_copy(update={"data_class": "private"})
+    private.repository_work = private.repository_work.model_copy(update={"source": source})
+    with pytest.raises(ValueError, match="public arithmetic fixture"):
+        public_fixture_readback(replace(binding, contract=private), snapshot, events)
 
 
 def _exercise_transport_assessment(tmp_path, certificates, binding, predicate_id, expected):
