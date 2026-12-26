@@ -1,6 +1,7 @@
 """Independent public/sealed checks against immutable, read-only candidates."""
 from __future__ import annotations
 
+import math
 import time
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -20,7 +21,27 @@ from .repository_evaluation_models import (
 )
 from .repository_models import DigestReference, content_digest
 from .repository_recovery import hold_evaluation
-from .repository_sandbox import DockerGVisorSandbox, SandboxAdapter, SandboxResult
+from .repository_sandbox import (
+    BudgetExpiredBeforeLaunch,
+    DockerGVisorSandbox,
+    SandboxAdapter,
+    SandboxResult,
+)
+
+_WALL_EXCEEDED = "evaluator exceeded work-contract wall budget"
+
+
+def _wall_deadline(seconds):
+    # A caller can still mutate a validated WorkBudget before handing it to us.
+    if type(seconds) not in (int, float) or seconds <= 0:
+        raise ValueError("work-contract wall budget must be a finite positive number")
+    try:
+        deadline = time.monotonic() + seconds
+    except OverflowError:
+        raise ValueError("work-contract wall budget overflows the clock") from None
+    if not math.isfinite(deadline):
+        raise ValueError("work-contract wall budget is not finite")
+    return deadline
 
 
 def public_evaluator_reference(profile: RepositoryEvaluationProfileV1) -> DigestReference:
@@ -76,7 +97,28 @@ def _sandbox_observation(result):
             "sandbox_execution": result.execution_receipt, "diagnostic": result.diagnostic}
 
 
-def _observe_check(check, snapshot, target, sandbox, scope_valid, hold):
+def _run_command(sandbox, target, command, hold, deadline):
+    if hold is not None:
+        hold.assert_current()
+    if time.monotonic() >= deadline:
+        raise BudgetExpiredBeforeLaunch()
+    options = {"recovery_id": hold.token} if hold is not None else {}
+    execute_before = getattr(sandbox, "execute_before", None)
+    try:
+        if callable(execute_before):
+            result = execute_before(target, command, deadline=deadline, **options)
+        else:
+            result = sandbox.execute(target, command, **options)
+    except (OSError, ValueError, RuntimeError):
+        if hold is not None:
+            raise
+        return SandboxResult("invalid")
+    if hold is not None:
+        hold.confirm(result)
+    return result
+
+
+def _observe_check(check, snapshot, target, sandbox, scope_valid, hold, deadline):
     started = datetime.now(UTC)
     result = None
     if check.kind == "scope":
@@ -88,15 +130,7 @@ def _observe_check(check, snapshot, target, sandbox, scope_valid, hold):
         state, outcome = ((EvidenceState.PASS, "pass") if observed == check.artifact_digest
                           else (EvidenceState.FAIL, "fail"))
     else:
-        if hold is not None:
-            hold.assert_current()
-            result = sandbox.execute(target, check.command, recovery_id=hold.token)
-            hold.confirm(result)
-        else:
-            try:
-                result = sandbox.execute(target, check.command)
-            except (OSError, ValueError, RuntimeError):
-                result = SandboxResult("invalid")
+        result = _run_command(sandbox, target, check.command, hold, deadline)
         state, outcome = _result_state(result, check.command)
     ended = datetime.now(UTC)
     return RepositoryCheckEvidence(
@@ -121,6 +155,25 @@ def _legacy_evidence(contract, snapshot, profile, observations, attempt_id, pack
     )
 
 
+def _observations(sandbox, reservation, snapshot, checks, scope_valid, deadline):
+    observations = []
+    with reservation as hold:
+        if time.monotonic() < deadline:
+            with snapshot.materialize(hold=hold) as target:
+                for check in checks:
+                    if time.monotonic() >= deadline:
+                        break
+                    try:
+                        item = _observe_check(check, snapshot, target, sandbox, scope_valid, hold, deadline)
+                    except BudgetExpiredBeforeLaunch:
+                        break
+                    observations.append(item)
+    # Raise only after normal reservation exit. Unconfirmed cleanup retains the hold.
+    if len(observations) != len(checks):
+        raise TimeoutError(_WALL_EXCEEDED)
+    return tuple(observations)
+
+
 class RepositoryEvaluationRunner:
     """Sealed definitions remain here; untrusted code receives only current SUT inputs."""
 
@@ -129,20 +182,20 @@ class RepositoryEvaluationRunner:
 
     def evaluate(self, contract: WorkContract, snapshot: CandidateSnapshot,
                  profile: RepositoryEvaluationProfileV1, *, attempt_id: str, packet_id: str):
+        deadline = _wall_deadline(contract.budget.wall_seconds)
         _validate_binding(contract, snapshot, profile, self.sandbox)
-        started = time.monotonic()
         scope_valid = all(contract.permits_path(path) for path in snapshot.candidate.changed_paths)
+        if time.monotonic() >= deadline:
+            raise TimeoutError(_WALL_EXCEEDED)
         reservation = (hold_evaluation(self.sandbox.recovery_root, snapshot.candidate, profile, attempt_id)
                        if isinstance(self.sandbox, DockerGVisorSandbox) else nullcontext())
-        with reservation as hold, snapshot.materialize(hold=hold) as target:
-            observations = tuple(_observe_check(check, snapshot, target, self.sandbox, scope_valid, hold)
-                                 for check in profile.checks)
+        observations = _observations(self.sandbox, reservation, snapshot, profile.checks, scope_valid, deadline)
         invalid = tuple(check.predicate_id + ":" + check.outcome + (":" + check.diagnostic if check.diagnostic else "") for check in observations
                         if check.outcome not in {"pass", "fail"})
         if not scope_valid:
             invalid += ("candidate scope violation",)
-        if time.monotonic() - started > contract.budget.wall_seconds:
-            invalid += ("evaluator exceeded work-contract wall budget",)
+        if time.monotonic() >= deadline:
+            invalid += (_WALL_EXCEEDED,)
         evidence = _legacy_evidence(contract, snapshot, profile, observations, attempt_id, packet_id)
         packet = RepositoryEvidencePacketV1(
             evidence=evidence, candidate=snapshot.candidate, task=profile.task,
@@ -153,7 +206,11 @@ class RepositoryEvaluationRunner:
             sandbox_implementation=self.sandbox.identity, contract_fingerprint=work_contract_fingerprint(contract),
             checks=observations, validity="invalid" if invalid else "valid", invalid_reasons=invalid,
         )
-        return packet, evaluate_repository_packet(contract, packet, snapshot.candidate, profile)
+        result = evaluate_repository_packet(contract, packet, snapshot.candidate, profile)
+        if _WALL_EXCEEDED not in invalid and time.monotonic() >= deadline:
+            packet = packet.model_copy(update={"validity": "invalid", "invalid_reasons": (*invalid, _WALL_EXCEEDED)})
+            result = evaluate_repository_packet(contract, packet, snapshot.candidate, profile)
+        return packet, result
 
 
 def repository_evidence_event(packet: RepositoryEvidencePacketV1) -> Event:
