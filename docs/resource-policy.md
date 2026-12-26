@@ -179,6 +179,34 @@ resource profile + requested action/purpose
 
 Do not implement separate ODRL/DPV interpretations in each tool or adapter. Repository context, Nacre Recall, trajectory corpora, publication, and private-data products consume the same normalized evaluator.
 
+### Authenticated repository resource decisions
+
+Use [evaluate_repository_use](../src/long_haul/mcp/resource_facts.py)
+inside the trusted host to prepare caller-policy inputs. For each action
+the host supplies one independent `RepositoryUsePins` binding for the
+repository path, content digest, exact work contract, original use request,
+reviewed policy and admitted evaluator. Resolve the path and source bytes
+against the contract's frozen repository before review. This function
+checks those assertions together. It does not read the file, establish
+the source of the pins or accept them from MCP arguments. Recheck current
+rights, duty evidence and revocations before supplying the binding.
+
+The existing mutual TLS registry rechecks the live session and crew.
+The request caller is the session ID, as in the Pi worker. The evaluator
+runs again at server time. Its result keeps each status distinct. A
+mismatch fails without producing facts. Retain the original admission,
+current session evidence and policy in the trusted store. To replay,
+substitute the recorded evaluation time in the reviewed request and
+compare the effective request fingerprint and canonical decision digest.
+The projection omits the raw identities, path, text and rule details.
+Keep even these digests internal.
+
+The facts are one input to a separate caller policy. An `ALLOW` for one
+action is neither a grant to dispatch nor evidence for another action.
+For lexical model context, check both search and augmentation through the
+existing repository delivery path. The MCP catalog and invocation remain
+deny-only. No Cedar authorizer, live capability or publication is enabled.
+
 ## Initial consumers
 
 - repository context manifests and sealed evaluator inputs;
