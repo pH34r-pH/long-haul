@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from datetime import date
-from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -21,12 +20,11 @@ from pydantic import (
 
 from .resource_policy import (
     PolicyDecision,
-    PolicyDecisionStatus,
     ResourceAction,
-    ResourcePolicyEvaluator,
     ResourcePolicyProfile,
     ResourceUseRequest,
 )
+from .resource_policy_metadata import require_metadata_derivation
 from .resource_policy_models import canonical_json
 
 CROISSANT_VERSION = "http://mlcommons.org/croissant/1.1"
@@ -178,32 +176,6 @@ def _snapshot_metadata(release: DatasetRelease, policy: ResourcePolicyProfile) -
     }
 
 
-def _source_policies(
-    policy: ResourcePolicyProfile,
-    sources: tuple[ResourcePolicyProfile, ...],
-    expected: Mapping[str, str],
-) -> tuple[ResourcePolicyProfile, ...]:
-    root = policy.identity.resource_id
-    fingerprints = {source.identity.resource_id: source.fingerprint for source in sources}
-    if len(fingerprints) != len(sources) or root in fingerprints or fingerprints != expected:
-        raise ValueError("Croissant source policies differ from the reviewed fingerprint set")
-
-    graph = {}
-    for record in (policy, *sources):
-        parents = set(record.derived_from)
-        if record.redacted_from:
-            parents.add(record.redacted_from)
-        graph[record.identity.resource_id] = parents
-    parents = set().union(*graph.values())
-    if parents != set(fingerprints):
-        raise ValueError("Croissant requires the exact available source policy closure")
-    try:
-        TopologicalSorter(graph).prepare()
-    except CycleError as exc:
-        raise ValueError("Croissant source policy closure contains a cycle") from exc
-    return tuple(sorted(sources, key=lambda source: source.identity.resource_id))
-
-
 def export_croissant(
     release: DatasetRelease,
     policy: ResourcePolicyProfile,
@@ -226,17 +198,9 @@ def export_croissant(
         raise ValueError("Croissant export requires a derive request for Croissant metadata")
     if request.resource_id != identity.resource_id:
         raise ValueError("Croissant request must identify the reviewed dataset")
-    reviewed_sources = tuple(source.model_copy(deep=True) for source in source_policies)
-    sources = _source_policies(policy, reviewed_sources, expected_source_fingerprints or {})
-    evaluator = ResourcePolicyEvaluator()
-    if sources:
-        decision = evaluator.evaluate_all(
-            (policy, *sources), lambda resource_id: request.model_copy(update={"resource_id": resource_id}),
-        )
-    else:
-        decision = evaluator.evaluate(policy, request)
-    if decision.status is not PolicyDecisionStatus.ALLOW:
-        raise ValueError(f"Croissant metadata derivation denied: {decision.status.value}")
+    decision = require_metadata_derivation(
+        "Croissant", policy, request, source_policies, expected_source_fingerprints,
+    )
     if release.date_published > request.now.date():
         raise ValueError("Croissant publication date cannot be after the evaluation date")
 

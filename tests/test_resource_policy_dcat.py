@@ -234,12 +234,23 @@ def test_redaction_uses_exact_transitive_policies_without_serializing_them(
     }
     assert b"urn:private:" not in metadata
     assert b"odrl:permission" not in metadata
+    reversed_metadata, reversed_decision = export_dcat_distribution(
+        distribution, policy, request_to_derive,
+        source_policies=(parent, root), expected_source_fingerprints=source_pins, **pins,
+    )
+    assert reversed_metadata == metadata
+    assert reversed_decision == decision
+    with pytest.raises(ValueError, match="reviewed fingerprint set"):
+        export_dcat_distribution(
+            distribution, policy, request_to_derive,
+            source_policies=(parent, root, root), expected_source_fingerprints=source_pins, **pins,
+        )
     with pytest.raises(ValueError, match="reviewed fingerprint set"):
         export_dcat_distribution(
             distribution, policy, request_to_derive,
             source_policies=(parent,), expected_source_fingerprints=source_pins, **pins,
         )
-    with pytest.raises(ValueError, match="exact derivation"):
+    with pytest.raises(ValueError, match="exact available source policy closure"):
         export_dcat_distribution(
             distribution, policy, request_to_derive,
             source_policies=(parent,), expected_source_fingerprints={parent.identity.resource_id: parent.fingerprint},

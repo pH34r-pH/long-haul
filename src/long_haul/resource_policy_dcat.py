@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Any
 
 from pydantic import (
@@ -20,12 +19,11 @@ from pydantic import (
 
 from .resource_policy import (
     PolicyDecision,
-    PolicyDecisionStatus,
     ResourceAction,
-    ResourcePolicyEvaluator,
     ResourcePolicyProfile,
     ResourceUseRequest,
 )
+from .resource_policy_metadata import require_metadata_derivation
 from .resource_policy_models import canonical_json
 
 DCAT_VERSION = "https://www.w3.org/TR/2024/REC-vocab-dcat-3-20240822/"
@@ -86,35 +84,6 @@ class PublishedDistribution(BaseModel):
     def fingerprint(self) -> str:
         payload = self.model_dump(mode="json", exclude_none=True)
         return "sha256:" + hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
-
-
-def _parents(policy: ResourcePolicyProfile) -> set[str]:
-    parents = set(policy.derived_from)
-    if policy.redacted_from:
-        parents.add(policy.redacted_from)
-    return parents
-
-
-def _review_source_policies(
-    policy: ResourcePolicyProfile,
-    sources: tuple[ResourcePolicyProfile, ...],
-    expected: Mapping[str, str],
-) -> tuple[ResourcePolicyProfile, ...]:
-    root = policy.identity.resource_id
-    snapshots = tuple(source.model_copy(deep=True) for source in sources)
-    fingerprints = {source.identity.resource_id: source.fingerprint for source in snapshots}
-    if len(fingerprints) != len(snapshots) or root in fingerprints or fingerprints != expected:
-        raise ValueError("DCAT source policies differ from the reviewed fingerprint set")
-
-    graph = {record.identity.resource_id: _parents(record) for record in (policy, *snapshots)}
-    if set().union(*graph.values()) != set(fingerprints):
-        raise ValueError("DCAT requires the exact derivation and redaction source closure")
-    # Together with the parent-set check, acyclicity gives the distribution as the only root.
-    try:
-        TopologicalSorter(graph).prepare()
-    except CycleError as exc:
-        raise ValueError("DCAT source policy closure contains a cycle") from exc
-    return snapshots
 
 
 def _validate_binding(
@@ -187,16 +156,9 @@ def export_dcat_distribution(
     if policy.fingerprint != expected_policy_fingerprint:
         raise ValueError("DCAT requires the independently reviewed policy fingerprint")
     _validate_binding(publication, policy, request)
-    sources = _review_source_policies(policy, source_policies, expected_source_fingerprints or {})
-    evaluator = ResourcePolicyEvaluator()
-    if sources:
-        decision = evaluator.evaluate_all(
-            (policy, *sources), lambda resource_id: request.model_copy(update={"resource_id": resource_id}),
-        )
-    else:
-        decision = evaluator.evaluate(policy, request)
-    if decision.status is not PolicyDecisionStatus.ALLOW:
-        raise ValueError(f"DCAT metadata derivation denied: {decision.status.value}")
+    decision = require_metadata_derivation(
+        "DCAT", policy, request, source_policies, expected_source_fingerprints,
+    )
 
     metadata = {
         "@context": dict(_CONTEXT),
