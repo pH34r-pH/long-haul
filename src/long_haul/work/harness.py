@@ -39,7 +39,7 @@ class HarnessIdentity(FrozenProjection):
 
 class HarnessAttempt(FrozenProjection):
     attempt_id: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")
-    attempt_number: int = Field(default=1, ge=1)
+    attempt_number: int = Field(default=1, ge=1, strict=True)
     contract_id: str = Field(min_length=1, max_length=256)
     mission_id: str = Field(min_length=1, max_length=256)
     session_id: str = Field(min_length=1, max_length=256)
@@ -53,14 +53,30 @@ class HarnessAttempt(FrozenProjection):
     checkpoint: DigestReference | None = None
     digest: DigestReference | None = None
 
+    def check_contract(self, contract: WorkContract) -> None:
+        """Check imported attempt fields against the caller's frozen contract."""
+        extension = contract.repository_work
+        if (extension is None or self.contract_id != contract.contract_id
+                or self.mission_id != contract.mission_id
+                or self.contract_digest != content_digest(contract.model_dump_json().encode())
+                or self.repository_id != extension.source.repository_id
+                or self.repository_extension_digest != extension.fingerprint
+                or self.context_manifest != extension.context_manifest):
+            raise ValueError("retained attempt does not match the frozen repository contract")
+        _check_attempt_number(contract, self.attempt_number)
+
+
+def _check_attempt_number(contract: WorkContract, number: int) -> None:
+    if type(number) is not int or not 1 <= number <= contract.budget.max_attempts:
+        raise ValueError("work contract retry budget is exhausted")
+
 
 def harness_attempt(contract: WorkContract, session: WorkSession, identity: HarnessIdentity,
                     attempt_id: str, digest: TaskDigest | None = None, *, attempt_number: int = 1) -> HarnessAttempt:
     extension = contract.repository_work
     if extension is None or session.contract_id != contract.contract_id or not session.crew_id:
         raise ValueError("repository harness requires an exact contract and authenticated crew/session")
-    if attempt_number > contract.budget.max_attempts:
-        raise ValueError("work contract retry budget is exhausted")
+    _check_attempt_number(contract, attempt_number)
     if digest is not None and (digest.contract_id != contract.contract_id or digest.context_manifest is None
                               or digest.context_manifest.digest != extension.context_manifest.digest):
         raise ValueError("harness digest belongs to a different contract or context")
@@ -336,10 +352,10 @@ def resume_harness_attempt(previous: HarnessResult, previous_session: WorkSessio
                           identity: HarnessIdentity, attempt_id: str) -> tuple[HarnessAttempt, WorkSession]:
     # Reconstruct nested records: model_copy/model_construct must not bypass imported-result invariants.
     previous = HarnessResult.model_validate_json(previous.model_dump_json())
+    previous.attempt.check_contract(contract)
     if (previous_session.session_id != previous.attempt.session_id
             or previous_session.crew_id != previous.attempt.crew_id
-            or previous_session.contract_id != contract.contract_id or attempt_id == previous.attempt.attempt_id
-            or previous.attempt.contract_digest != content_digest(contract.model_dump_json().encode())):
+            or previous_session.contract_id != contract.contract_id or attempt_id == previous.attempt.attempt_id):
         raise ValueError("resume requires exact previous identity and a fresh attempt")
     if not previous.cleanup.process_tree_stopped:
         raise ValueError("previous cleanup must complete before workspace reuse")

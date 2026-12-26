@@ -101,8 +101,7 @@ class TraceNormalizer:
                  key: bytes, admission: TraceUseAdmission):
         if len(key) < 32:
             raise ValueError("trace fingerprints require at least 256 bits of external key material")
-        if content_digest(contract.model_dump_json().encode()) != attempt.contract_digest:
-            raise ValueError("trace normalizer contract identity mismatch")
+        attempt.check_contract(contract)
         self.contract, self.attempt, self.policy, self.admission = contract, attempt, policy, admission
         self.tools = supported_pi_tools(contract)
         self._key = key

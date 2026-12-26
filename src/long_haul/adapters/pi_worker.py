@@ -181,8 +181,8 @@ class DockerGVisorPiWorker(DockerGVisorSandbox):
         self.assets.verify()
         normalizer, registry = request.normalizer, request.registry
         contract, attempt = normalizer.contract, normalizer.attempt
+        attempt.check_contract(contract)
         if (not set(contract.capabilities) <= {"read", "edit"} or contract.repository_work.source != request.base.candidate.base
-                or content_digest(contract.model_dump_json().encode()) != attempt.contract_digest
                 or contract.budget.max_tokens_per_attempt is not None
                 or contract.repository_work.environment.digest != self.environment.fingerprint
                 or contract.repository_work.toolchain != self.assets.toolchain_reference()

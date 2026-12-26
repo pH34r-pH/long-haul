@@ -147,7 +147,7 @@ def test_revoked_projection_is_denied_before_worker_launch(tmp_path):
 
 
 def test_actual_pi_resume_starts_fresh_native_session_and_retains_candidate_history(tmp_path):
-    worker, request, _ = worker_setup(tmp_path, PLAN)
+    worker, request, profile = worker_setup(tmp_path, PLAN, select_base=True)
     store = EventStore(tmp_path / "history.jsonl")
     previous, events, snapshot = worker.run(replace(request, event_store=store))
     first_native = worker.last_native_session_tag
@@ -178,3 +178,19 @@ def test_actual_pi_resume_starts_fresh_native_session_and_retains_candidate_hist
     assert resumed.attempt.previous_attempt.digest == previous.fingerprint and resumed.attempt.checkpoint
     assert len(store.events()) == len(events) + len(new_events) + len(previous.inputs) + len(resumed.inputs) + 1
     assert "a + b" not in store.export_jsonl()
+
+    # The tree did not change, but only a new evaluation can speak for this attempt.
+    assert resumed.attempt.attempt_number == contract.budget.max_attempts == 2
+    assert resumed.acceptance == "not_evaluated"
+    sandbox = DockerGVisorSandbox(environment(), Path(os.environ["LONG_HAUL_RUNSC"]),
+                                 recovery_root=evaluator_recovery_root(tmp_path))
+    packet, summary = _evaluate_and_read_back(
+        contract, profile, sandbox, candidate, resumed, new_events, resumed.fingerprint,
+    )
+    assert packet.evidence.attempt_id == resumed.attempt.attempt_id != old.attempt_id
+    assert summary["observed_events"] == 3 and summary["progress"]["completed_actions"] == 1
+    with pytest.raises(ValueError, match="different attempt or candidate"):
+        readback_repository_attempt(
+            contract, profile, previous, packet,
+            expected_result_fingerprint=previous.fingerprint, expected_packet_fingerprint=packet.fingerprint,
+        )

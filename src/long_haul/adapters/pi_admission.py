@@ -98,8 +98,10 @@ class PiToolAdmission:
         return self.normalizer.attempt
 
     def _exact_contract(self):
-        if content_digest(self.normalizer.contract.model_dump_json().encode()) != self.attempt.contract_digest:
-            raise TraceAdmissionDenied("work contract changed after attempt admission")
+        try:
+            self.attempt.check_contract(self.normalizer.contract)
+        except ValueError as error:
+            raise TraceAdmissionDenied("work contract changed after attempt admission") from error
 
     def start(self, record: dict):
         self._exact_contract()

@@ -508,6 +508,50 @@ def test_resume_is_fresh_and_retains_checkpoint_and_attempt_provenance():
     assert resumed.checkpoint and resumed.digest and resumed.contract_digest == attempt.contract_digest
 
 
+@pytest.mark.parametrize("change", [
+    {"contract_id": "other-contract"},
+    {"mission_id": "other-mission"},
+    {"repository_id": "other/repository"},
+    {"repository_extension_digest": content_digest(b"other-extension")},
+    {"context_manifest": reference("other-context")},
+    {"context_manifest": DigestReference(reference="artifact:alias", digest=reference("context").digest)},
+])
+def test_resume_rechecks_prior_attempt_against_frozen_contract(change):
+    contract, session, attempt, _ = core()
+    state = HarnessState(attempt)
+    state.settle("provider_failure")
+    previous = state.finish((), cleanup(attempt))
+    changed = previous.model_copy(update={"attempt": attempt.model_copy(update=change)})
+    checkpoint = WorkCheckpoint(contract_id=contract.contract_id)
+    digest = render_digest(checkpoint)
+    digest.context_manifest = contract.repository_work.context_manifest
+    with pytest.raises(ValueError, match="frozen repository contract"):
+        resume_harness_attempt(changed, session, checkpoint, digest, contract, attempt.harness, "attempt-2")
+
+
+@pytest.mark.parametrize("change", [{"attempt_number": 3}, {"repository_id": "other/repository"}])
+def test_reject_inconsistent_attempt_before_normalizing_or_admitting_tools(change):
+    from long_haul.adapters.pi_admission import PiToolAdmission
+
+    contract, _, attempt, normalizer = core(harness="pi")
+    changed = attempt.model_copy(update=change)
+    with pytest.raises(ValueError, match="retry budget|frozen repository contract"):
+        TraceNormalizer(contract, changed, normalizer.policy, KEY, normalizer.admission)
+    guard = PiToolAdmission(normalizer, {})
+    normalizer.attempt = changed
+    with pytest.raises(TraceAdmissionDenied):
+        guard.start(start())
+
+
+@pytest.mark.parametrize("number", [True, 1.0, "1", 0, -1])
+def test_attempt_numbers_must_be_positive_integers_on_launch_and_import(number):
+    contract, session, attempt, _ = core()
+    with pytest.raises(ValueError, match="retry budget"):
+        harness_attempt(contract, session, attempt.harness, "new", attempt_number=number)
+    with pytest.raises(ValidationError):
+        type(attempt).model_validate({**attempt.model_dump(), "attempt_number": number})
+
+
 def test_bounded_streams_and_strict_models_fail_visibly():
     _, _, _, normalizer = core()
     projector = PiTrajectoryProjector(normalizer, max_records=1)
