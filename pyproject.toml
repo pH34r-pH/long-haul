@@ -17,9 +17,11 @@ dependencies = [
 long-haul = "long_haul.__main__:main"
 
 [project.optional-dependencies]
+spdx = ["license-expression==30.4.4"]
 dev = [
   "pytest>=8.0",
   "ruff>=0.6",
+  "license-expression==30.4.4",
   "azure-storage-blob==12.31.0",
   "azure-storage-queue==12.18.0",
   "pyjwt[crypto]>=2.10,<3",
