@@ -6,7 +6,7 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T06:19:10+00:00",
+    "updated_at": "2026-12-26T06:31:00+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
@@ -2894,6 +2894,18 @@
       "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/244#issuecomment-8086400355",
       "evidence": "All 14 applicable head checks passed. The owner authorized the approval bypass. Windows CPU passed 1608 tests with 253 skips. The original bootstrap and timeout failures are retained.",
       "remaining": "The synthetic provider and bounded credit regression do not qualify an admitted real task, independent acceptance, or reuse of real traces."
+    },
+    {
+      "at": "2026-12-26T06:31:00+00:00",
+      "task": "lh-245-security",
+      "status": "pre_attach_inspection_and_attempt_readback_merged",
+      "pull_request": 454,
+      "head": "7d467ac94b7860f4e5c84a9519c73ffa7e40ac7b",
+      "merge_commit": "a62f459df14c6d9e52b9eda76aad9fda65f6e3f5",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8086629184",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/issues/245#issuecomment-8086628900",
+      "evidence": "All 14 applicable head checks passed, including both hosted gVisor jobs. The owner authorized the review bypass. The synthetic-provider check reads back the independent verdict against the retained worker attempt.",
+      "remaining": "Unresolved cleanup must survive interruption. Host and service identity, private evaluator custody, and a real admitted task require separate evidence."
     }
   ]
 }
