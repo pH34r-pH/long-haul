@@ -6,27 +6,27 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T14:04:13+00:00",
+    "updated_at": "2026-12-26T16:00:57+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
-        "task": "lh-248-interchange",
-        "state": "verify_nacre_decision_projection"
+        "task": "lh-64-pilot",
+        "state": "check_matched_synthetic_pilot_controls"
       },
       {
-        "repository": "pH34r-pH/long-haul-fleet",
-        "task": "fleet-1612",
-        "state": "portfolio_ci_and_workflow_index_reconciliation"
+        "repository": "pH34r-pH/longband",
+        "task": "longband-76",
+        "state": "check_distinct_case_ids_in_vector_receipts"
       },
       {
-        "repository": "pH34r-pH/family-tree",
-        "task": "family-44",
-        "state": "verify_private_export_deadlines"
+        "repository": "pH34r-pH/domain-scaling-lab",
+        "task": "dsl-842",
+        "state": "verify_retained_optimizer_evidence"
       },
       {
-        "repository": "pH34r-pH/jam-day",
-        "task": "jam-25",
-        "state": "reconcile_closed_rsvp_and_calendar"
+        "repository": "pH34r-pH/blue-swallow-wardriver",
+        "task": "wardriver-548",
+        "state": "verify_opt_in_restart_fixture"
       }
     ]
   },
@@ -626,7 +626,7 @@
           "id": "society-131",
           "repository": "pH34r-pH/blue-swallow-society",
           "issue": 131,
-          "status": "queued",
+          "status": "in_progress",
           "depends_on": [
             "fleet-1612",
             "wardriver-548"
@@ -645,7 +645,7 @@
           "id": "portfolio-141",
           "repository": "pH34r-pH/Portfolio",
           "issue": 141,
-          "status": "queued",
+          "status": "in_progress",
           "depends_on": [
             "compiler-150"
           ],
@@ -690,7 +690,7 @@
           "id": "socials-19",
           "repository": "pH34r-pH/socials",
           "issue": 19,
-          "status": "queued",
+          "status": "in_progress",
           "depends_on": [
             "knowledge-42"
           ],
@@ -701,7 +701,7 @@
           "id": "arcc-17",
           "repository": "pH34r-pH/agent-readable-calling-card",
           "issue": 17,
-          "status": "queued",
+          "status": "in_progress",
           "depends_on": [
             "compiler-150"
           ],
@@ -711,7 +711,7 @@
           "id": "blackbox-6",
           "repository": "pH34r-pH/blackbox",
           "issue": 6,
-          "status": "queued",
+          "status": "in_progress",
           "depends_on": [
             "compiler-150"
           ],
@@ -729,7 +729,7 @@
           "id": "longband-76",
           "repository": "pH34r-pH/longband",
           "issue": 76,
-          "status": "queued",
+          "status": "in_progress",
           "depends_on": [
             "compiler-150"
           ],
@@ -740,7 +740,7 @@
           "id": "homebot-2",
           "repository": "pH34r-pH/home-bot",
           "issue": 2,
-          "status": "queued",
+          "status": "in_progress",
           "depends_on": [
             "lh-243-evaluator",
             "fleet-1612"
@@ -3520,6 +3520,314 @@
       "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8094853295",
       "evidence": "A code-only checkout reproduced three private candidate failures with synthetic records. A review deadline, a retention deadline and a changed decision file were not rechecked after conversion.",
       "remaining": "Require a private runner check for the exporter change. Owner record decisions, real merges and distribution remain separate. Jam Day #25 is in offline reconciliation."
+    },
+    {
+      "at": "2026-12-26T14:28:26+00:00",
+      "task": "lh-248-interchange",
+      "status": "repo_grants_verified",
+      "pull_request": 466,
+      "head": "f90f6370d6168e593faddd0c66f510561c9bd3fa",
+      "merge_commit": "8a636feb593273b2d724369d5354398e7c569930",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8095335405",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/51959969065/job/160650764262",
+      "evidence": "All six main workflows passed. The real evaluator, launch writer, Pi hooks and Nacre reader preserved a synthetic grant in A, excluded it in B even with another valid launch, and admitted it after restoring A. A failed write preserved the prior file.",
+      "remaining": "Live permissions, real task benefit, capture quality and corpus qualification require independent evidence."
+    },
+    {
+      "at": "2026-12-26T14:28:27+00:00",
+      "task": "family-44",
+      "status": "private_export_deadlines_verified",
+      "pull_request": 128,
+      "head": "c5c407f14225bdd65639642c471312e733feab41",
+      "merge_commit": "7a1b4ee111da36b98b2d94858c626fdac0b5b067",
+      "journal": "https://github.com/pH34r-pH/family-tree/issues/44#issuecomment-8095313432",
+      "checks_evidence": "https://github.com/pH34r-pH/family-tree/actions/runs/51959988814/job/160650826240",
+      "evidence": "Rechecked the policy bytes and both exclusive UTC cutoffs after ZIP close. All 26 local synthetic tests, the private atlas PR job and both main workflows passed. Protected validation ran 20 tests and the archive check.",
+      "remaining": "Owner decisions for an exact audience and selection, actual identity review and any distribution approval remain separate."
+    },
+    {
+      "at": "2026-12-26T14:28:28+00:00",
+      "task": "jam-25",
+      "status": "closed_event_and_calendar_verified",
+      "pull_request": 34,
+      "head": "4c1963e5c642c2293847157b8185f29c265d2d30",
+      "merge_commit": "e05be541f9f45acb64c26f949a2ba1f9cec7b897",
+      "journal": "https://github.com/pH34r-pH/jam-day/issues/25#issuecomment-8095313701",
+      "checks_evidence": "https://github.com/pH34r-pH/jam-day/actions/runs/51960672449/job/160652967077",
+      "evidence": "Rejected 19 previously accepted invalid timestamp cases. All three main workflows passed, including 26 calendar and browser tests and the visual check. Fleet run 51907298475 verified the closed page at an earlier revision.",
+      "remaining": "No deployment of this revision. Keep the organizer login, deadline and time zone, withdrawal, approved copy handling and any cleanup behind the organizer and Fleet gates."
+    },
+    {
+      "at": "2026-12-26T14:29:31+00:00",
+      "task": "society-131",
+      "status": "public_inventory_in_review",
+      "baseline_commit": "c740f1a84cb6b1c4ef179805798c777f644c1e59",
+      "pull_request": 158,
+      "head": "86a5d4dde13865ef00affb4c366b7fb0cdd72913",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8095365260",
+      "evidence": "The protected owner moved to Fleet in the living handoff while the governance profile still attributed it to Wardriver. An offline inventory identified four manual public Azure paths and separated the tagged provenance job. The source check rejected 18 altered fixtures.",
+      "remaining": "Retirement still requires Fleet parity and live paired recovery evidence. No Azure credential check, mutation or protected dispatch occurred."
+    },
+    {
+      "at": "2026-12-26T14:36:50+00:00",
+      "task": "society-131",
+      "status": "workflow_inventory_verified",
+      "pull_request": 158,
+      "head": "86a5d4dde13865ef00affb4c366b7fb0cdd72913",
+      "merge_commit": "13d09d944475c6c85d3848cf98c8969014df4331",
+      "journal": "https://github.com/pH34r-pH/blue-swallow-society/issues/131#issuecomment-8095514551",
+      "checks_evidence": "https://github.com/pH34r-pH/blue-swallow-society/actions/runs/51961707574",
+      "evidence": "All five main workflows passed at the checked tree. Six offline authority tests and 18 temporary negative fixtures covered the four manual public Azure paths and release identity. Documentation issue #148 closed. Disposable viewer, browser and database checks passed.",
+      "remaining": "Exact Fleet parity, protected live readback, post-user recovery and authorized retirement of public workflows, credentials and grants remain separate gates."
+    },
+    {
+      "at": "2026-12-26T15:13:26+00:00",
+      "task": "portfolio-141",
+      "status": "contract_and_candidate_checks_in_review",
+      "baseline_commit": "6102b97b76571d383513b316b39c602cbc0343cc",
+      "pull_request": 184,
+      "head": "cb914e14f6c41077e0d58c73f834258b59fdcb46",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8095593688",
+      "checks_evidence": "https://github.com/pH34r-pH/Portfolio/actions/runs/51939829537/job/160593204578",
+      "evidence": "Reviewed the source policy and original main candidate. The independent ZIP and tree checks covered 64 exports, 14 notebook hashes, 16 articles and three project pages. Each omitted export failed. The first PR scope checkout was cancelled. Eight shallow Git controls verified the replacement, including a missing base and a wrong head.",
+      "remaining": "Verify the changed candidate and its browser evidence at the reviewed source. Publication and protected recovery remain operator decisions."
+    },
+    {
+      "at": "2026-12-26T15:16:17+00:00",
+      "task": "dsl-842",
+      "status": "cpu_attention_comparison_merged",
+      "pull_request": 998,
+      "head": "a1dd9a88e5fe543a85f8b9e9d5cdefbb3673bddc",
+      "merge_commit": "178579f360ecde6cf40669ac56ae1c54c631db3b",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8096326798",
+      "checks_evidence": "https://github.com/pH34r-pH/domain-scaling-lab/actions/runs/51914997315/job/160545074082",
+      "evidence": "Seven PR checks passed with a main-only skip. Fifteen Linux advanced tests passed. The Windows CPU sweep retained the raw gaps and detected a missing causal mask on each of 2,000 inputs.",
+      "remaining": "Read back the main run, retain the historical cancelled run, and keep scientific and held-out conclusions separate."
+    },
+    {
+      "at": "2026-12-26T15:16:19+00:00",
+      "task": "tone-18",
+      "status": "candidate_policy_checks_merged",
+      "pull_request": 37,
+      "head": "0d6b50a5c6e7931377ea0e00fe464f51f1aba2c2",
+      "merge_commit": "0a12be1d2eeac0ad336aff2b8edd51ecc24fabd5",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8096326798",
+      "checks_evidence": "https://github.com/pH34r-pH/tone/actions/runs/51944372603/job/160601925058",
+      "evidence": "The private PR job passed 153 tests. The candidate binds chronological partitions, reviewed policy, contamination and withdrawal records for the declared human writing.",
+      "remaining": "Read back main. Actual source rights, complete history and a fresh independently frozen candidate require private owner review."
+    },
+    {
+      "at": "2026-12-26T15:16:21+00:00",
+      "task": "dae-37",
+      "status": "receipt_reproduction_merged",
+      "pull_request": 46,
+      "head": "9b2ae461a9da95415ebea819993d05f28bf4319f",
+      "merge_commit": "fb5f2ee4e52ae6c719822c5df52b490040b4250c",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8096326798",
+      "checks_evidence": "https://github.com/pH34r-pH/discursive-affective-epistemology/actions/runs/51951528143/job/160624288750",
+      "evidence": "Eleven routing and 44 synthetic tests passed. Reproduction checks evaluator results, ratings identity and chronology against original evidence.",
+      "remaining": "Read back main, keep proposed specifications separate, and require real source admission, a new holdout freeze and human rater evidence."
+    },
+    {
+      "at": "2026-12-26T15:16:23+00:00",
+      "task": "fleet-1612",
+      "status": "portfolio_recovery_checks_merged",
+      "pull_request": 1829,
+      "head": "1687268099db081857065a667df399aa9f4bec7e",
+      "merge_commit": "6647e90e886f91edc9c65061974ea01529e2d153",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8096326798",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/51929129005/job/160553867842",
+      "evidence": "Thirteen PR checks passed including 32 private diagnostic tests. The offline cases distinguish the uploader from the verifier and reject a reattributed preparation.",
+      "remaining": "Read back main, reconcile the workflow index, and keep protected recovery, credentials and publication with their operators."
+    },
+    {
+      "at": "2026-12-26T15:16:25+00:00",
+      "task": "socials-19",
+      "status": "prior_approval_replay_in_review",
+      "pull_request": 22,
+      "head": "b3f7d4e29030365d430cf0e36874ea1433d74810",
+      "baseline_commit": "4a1a7e36088deba14aaa94a3a4b0b1d0e217c863",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8096326798",
+      "evidence": "Six negative controls previously admitted missing or inconsistent prior publication evidence. The sparse checkout tests use synthetic records only.",
+      "remaining": "Check Linux and main, require separate private owner adoption and human decisions for each actual action."
+    },
+    {
+      "at": "2026-12-26T15:23:32+00:00",
+      "task": "socials-19",
+      "status": "prior_approval_history_verified",
+      "pull_request": 22,
+      "head": "b3f7d4e29030365d430cf0e36874ea1433d74810",
+      "merge_commit": "250041e2b554f0c1f76b429da5c902c713ffafaf",
+      "journal": "https://github.com/pH34r-pH/socials/issues/19#issuecomment-8096396064",
+      "checks_evidence": "https://github.com/pH34r-pH/socials/actions/runs/51966861899/job/160672527945",
+      "evidence": "Nineteen synthetic Linux tests passed on the PR and main. Corrections and deletions require the retained source, draft, policy and approval of every predecessor at the original action time.",
+      "remaining": "Separate identity workspaces, actual source review, account choice and every platform action require the owner. No private drafts or platform operations were used."
+    },
+    {
+      "at": "2026-12-26T15:23:34+00:00",
+      "task": "fleet-1612",
+      "status": "portfolio_recovery_main_verified",
+      "pull_request": 1829,
+      "head": "1687268099db081857065a667df399aa9f4bec7e",
+      "merge_commit": "6647e90e886f91edc9c65061974ea01529e2d153",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8096326798",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/51966304173",
+      "evidence": "All five main workflows passed. The protected deployment workflow was not invoked. The selected Azure workflow index is being checked separately in Fleet PR 1830.",
+      "remaining": "Protected live inventory, recovery and cutover receipts remain external. Preserve the separation between selected source declarations and live authority."
+    },
+    {
+      "at": "2026-12-26T15:43:05+00:00",
+      "task": "dsl-842",
+      "status": "cpu_attention_investigation_closed",
+      "pull_request": 998,
+      "head": "a1dd9a88e5fe543a85f8b9e9d5cdefbb3673bddc",
+      "merge_commit": "178579f360ecde6cf40669ac56ae1c54c631db3b",
+      "journal": "https://github.com/pH34r-pH/domain-scaling-lab/issues/894#issuecomment-8096579257",
+      "checks_evidence": "https://github.com/pH34r-pH/domain-scaling-lab/actions/runs/51965756602/job/160669015313",
+      "evidence": "The locked Linux main suite passed 1,552 tests with 23 skips, one expected failure and 38 passing subtests. All three main workflows passed. The bounded CPU investigation in #894 closed.",
+      "remaining": "Seven legacy claims still lack structured applicability. Keep optimizer identity reconciliation and scientific conclusions separate."
+    },
+    {
+      "at": "2026-12-26T15:43:07+00:00",
+      "task": "tone-18",
+      "status": "candidate_policy_main_verified",
+      "pull_request": 37,
+      "head": "0d6b50a5c6e7931377ea0e00fe464f51f1aba2c2",
+      "merge_commit": "0a12be1d2eeac0ad336aff2b8edd51ecc24fabd5",
+      "journal": "https://github.com/pH34r-pH/tone/issues/18#issuecomment-8096625279",
+      "checks_evidence": "https://github.com/pH34r-pH/tone/actions/runs/51966293659/job/160670688092",
+      "evidence": "Both main workflows passed. The corpus job ran all 153 checks. Documentation ran 11 routing and 97 corpus checks.",
+      "remaining": "Confirm private rights, original authorship and complete withdrawals. A fresh held-out set requires independent owner admission."
+    },
+    {
+      "at": "2026-12-26T15:43:09+00:00",
+      "task": "dae-37",
+      "status": "receipt_reproduction_main_verified",
+      "pull_request": 46,
+      "head": "9b2ae461a9da95415ebea819993d05f28bf4319f",
+      "merge_commit": "fb5f2ee4e52ae6c719822c5df52b490040b4250c",
+      "journal": "https://github.com/pH34r-pH/discursive-affective-epistemology/issues/37#issuecomment-8096616691",
+      "checks_evidence": "https://github.com/pH34r-pH/discursive-affective-epistemology/actions/runs/51966490892/job/160671325519",
+      "evidence": "Main passed 11 routing and 44 evaluation tests. Rehashed metrics and scoring freezes before source review were rejected.",
+      "remaining": "Real-source rights, independently reviewed fresh controls, human ratings and the separate RS-005 proposal remain open."
+    },
+    {
+      "at": "2026-12-26T15:43:10+00:00",
+      "task": "fleet-1612",
+      "status": "workflow_declarations_verified",
+      "pull_request": 1830,
+      "head": "8081a104baf705179fc42e59fbb4fbf23fe5e600",
+      "merge_commit": "87cc3c0c2201e60b24cc898522e4565da0601a25",
+      "journal": "https://github.com/pH34r-pH/long-haul-fleet/issues/1612#issuecomment-8096797919",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/51968193255/job/160677044903",
+      "evidence": "Five main workflows passed. The selected index checks 40 workflows and 78 jobs against local triggers, runner choices, environment declarations and client variables. Broader Windows checks retain baseline failures.",
+      "remaining": "Live grants, protected recovery and the remaining promotion and retirement paths require independent operator evidence."
+    },
+    {
+      "at": "2026-12-26T15:43:12+00:00",
+      "task": "wardriver-548",
+      "status": "emulator_evidence_collector_merged",
+      "pull_request": 882,
+      "head": "513cfea85fbce6853d9ff2fd1451f488a99e544a",
+      "merge_commit": "1a90f16121540219dc947995bcb38e5b58d8de87",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8096814137",
+      "checks_evidence": "https://github.com/pH34r-pH/blue-swallow-wardriver/actions/runs/51926046026/job/160544155125",
+      "evidence": "All seven main workflows passed for #881 including the private development publish and readback. Five PR checks passed for #882 before merge. Local evidence controls passed 40 tests with a Windows link skip.",
+      "remaining": "Check the separate main run for #882. Require independent emulator, physical device and protected release evidence before their respective qualifications."
+    },
+    {
+      "at": "2026-12-26T15:43:14+00:00",
+      "task": "blackbox-6",
+      "status": "independent_manifest_recheck_verified",
+      "pull_request": 10,
+      "head": "1a6ee42c0bb228b3e9a794a84d410014771a361f",
+      "merge_commit": "e9d59dc91f2f8ecf50037da18ee851a3f2e3beed",
+      "journal": "https://github.com/pH34r-pH/blackbox/issues/6#issuecomment-8096743206",
+      "checks_evidence": "https://github.com/pH34r-pH/blackbox/actions/runs/51968815813/job/160678734190",
+      "evidence": "Private synthetic isolation and governance passed on PR and main. The verifier checked 19 cases including exact bytes and consistent replacement inventories against a prior digest.",
+      "remaining": "The owner must select and review an approved batch. No live Notion authority, restoration or new uses were inferred."
+    },
+    {
+      "at": "2026-12-26T15:43:15+00:00",
+      "task": "arcc-17",
+      "status": "staging_verified_public_deployment_held",
+      "pull_request": 29,
+      "head": "0576a5744b21c9028bbc06f6a4b5ee7a3968a4aa",
+      "baseline_commit": "b63f6f29cfb413e7c8b7f89370970241bb688371",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8096814137",
+      "checks_evidence": "https://github.com/pH34r-pH/agent-readable-calling-card/actions/runs/51967752417/job/160675362251",
+      "evidence": "All 52 local and hosted cases passed. The isolated CLI produced an unsigned manifest and rejected four altered inputs. The Pages assets and deployment workflow match the previously deployed Git objects.",
+      "remaining": "Merging republishes the landing page and Studio. Keep approval, signing of a card, protected promotion, live readback and interoperability distinct."
+    },
+    {
+      "at": "2026-12-26T15:48:11+00:00",
+      "task": "homebot-2",
+      "status": "offline_pilot_evidence_verified",
+      "pull_request": 8,
+      "head": "babbe2172952393d7b80fc38c78c09b6eaa0754d",
+      "merge_commit": "b8f5f07b4ad4927c604dd59dcb269104692349de",
+      "journal": "https://github.com/pH34r-pH/home-bot/issues/2#issuecomment-8096987912",
+      "checks_evidence": "https://github.com/pH34r-pH/home-bot/actions/runs/51970450019",
+      "evidence": "All 38 tests passed on each of three Linux and three Windows Python versions. The original valid synthetic pair retained its report. Incorrect receipt and digest claims were rejected.",
+      "remaining": "Fresh aligned simulator observations, calibration, hardware-in-loop and independent physical safety remain open."
+    },
+    {
+      "at": "2026-12-26T15:52:36+00:00",
+      "task": "wardriver-548",
+      "status": "emulator_collector_main_verified",
+      "pull_request": 882,
+      "head": "513cfea85fbce6853d9ff2fd1451f488a99e544a",
+      "merge_commit": "1a90f16121540219dc947995bcb38e5b58d8de87",
+      "journal": "https://github.com/pH34r-pH/blue-swallow-wardriver/issues/548#issuecomment-8097075972",
+      "checks_evidence": "https://github.com/pH34r-pH/blue-swallow-wardriver/actions/runs/51967994527/job/160676130322",
+      "evidence": "All six applicable main workflows passed, including signed package checks, immutable pair publication and readback on the existing private development channel.",
+      "remaining": "No new emulator or physical result. Retain the ordinary Fleet emulator, restart, physical, field soak and production gates."
+    },
+    {
+      "at": "2026-12-26T16:00:50+00:00",
+      "task": "portfolio-141",
+      "status": "publication_contract_merged",
+      "pull_request": 184,
+      "head": "cb914e14f6c41077e0d58c73f834258b59fdcb46",
+      "merge_commit": "3e3df85d283a0fb631aa84193e5ad6525f0a9790",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8097225885",
+      "checks_evidence": "https://github.com/pH34r-pH/Portfolio/actions/runs/51966133330",
+      "evidence": "Nineteen checks passed. A review archive matched the producer and the hosted digest. All 64 individual export omissions were rejected. The two manual jobs were skipped.",
+      "remaining": "Verify the separate main candidate. Keep browser qualification, human review, Pages deployment and protected promotion separate."
+    },
+    {
+      "at": "2026-12-26T16:00:52+00:00",
+      "task": "dsl-842",
+      "status": "historical_optimizer_readback_in_review",
+      "pull_request": 999,
+      "head": "c0f7b040330caba80d70862af5555ea846037564",
+      "baseline_commit": "178579f360ecde6cf40669ac56ae1c54c631db3b",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8097225885",
+      "checks_evidence": "https://github.com/pH34r-pH/domain-scaling-lab/pull/999",
+      "evidence": "The local Windows CPU suite passed 1493 tests with 100 skips and one expected failure. Both the invented prior digest and the absent original disposition control failed on the prior implementation.",
+      "remaining": "Check hosted workflows. Preserve the scientific judgment, the original versus recovery admission discrepancy and seven missing structured scopes."
+    },
+    {
+      "at": "2026-12-26T16:00:54+00:00",
+      "task": "wardriver-548",
+      "status": "restart_fixture_in_review",
+      "pull_request": 883,
+      "head": "464ecc5ba0bfb394fe90289e135533aec9df4e35",
+      "baseline_commit": "1a90f16121540219dc947995bcb38e5b58d8de87",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8097225885",
+      "checks_evidence": "https://github.com/pH34r-pH/blue-swallow-wardriver/pull/883",
+      "evidence": "The opt-in restart test and test contract are the only changes. Both app and instrumentation APKs built in two configurations. All 340 JVM tests passed without skips.",
+      "remaining": "Verify hosted checks. Require the stage and replay observations from separate processes on the same disposable Android profile. Keep physical acceptance separate."
+    },
+    {
+      "at": "2026-12-26T16:00:57+00:00",
+      "task": "longband-76",
+      "status": "case_inventory_reconciled",
+      "baseline_commit": "e916022883cd0f6ce34eb2b3c7ee76a670a92b28",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8097225885",
+      "checks_evidence": "https://github.com/pH34r-pH/longband/blob/e916022883cd0f6ce34eb2b3c7ee76a670a92b28/scripts/protocol_vector_receipt.py",
+      "evidence": "The 14 current cases are distinct. The previous receipt writer projected a synthetic duplicate twice. The local metadata tests check validation before lane filtering.",
+      "remaining": "Check both hosted inventories. Do not infer endpoint qualification, privacy properties or deployment authority."
     }
   ]
 }
