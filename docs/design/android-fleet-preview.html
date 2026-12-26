@@ -1,0 +1,658 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Long Haul for Android · Design preview</title>
+<style>
+  #lh-preview {
+    display: grid;
+    grid-template-columns: minmax(0, 424px) minmax(0, 208px);
+    justify-content: center;
+    align-items: start;
+    gap: 20px;
+    color: var(--foreground, #e7ebee);
+    font: 14px/1.5 system-ui, sans-serif;
+  }
+  #lh-preview *, #lh-preview *::before, #lh-preview *::after { box-sizing: border-box; }
+  #lh-preview [hidden] { display: none !important; }
+  #lh-preview :where(h1, h2, h3, p, ul, ol, dl, dd) { margin: 0; }
+  #lh-preview button, #lh-preview textarea { font: inherit; }
+  #lh-preview button { cursor: pointer; }
+  #lh-preview button:disabled { cursor: default; opacity: .55; }
+  #lh-preview button:focus-visible, #lh-preview a:focus-visible, #lh-preview textarea:focus-visible {
+    outline: 2px solid var(--mint, #6be2c2);
+    outline-offset: 3px;
+  }
+  #lh-preview .preview-options { padding: 58px 0 0; }
+  #lh-preview .preview-options h2 { font-size: 15px; font-weight: 650; margin-bottom: 5px; }
+  #lh-preview .preview-options p { font-size: 12px; color: var(--muted-foreground, #abb5be); }
+  #lh-preview .preview-options .demo-switch { margin: 14px 0; display: grid; gap: 6px; }
+  #lh-preview .preview-options button {
+    text-align: left;
+    background: transparent;
+    color: inherit;
+    border: 1px solid var(--border, #46505a);
+    border-radius: 10px;
+    padding: 8px 10px;
+    min-height: 44px;
+    font-weight: 550;
+  }
+  #lh-preview .preview-options button[aria-pressed="true"] {
+    background: var(--secondary, #25323d);
+    color: var(--secondary-foreground, #e7ebee);
+    border-color: var(--ring, #6a8c98);
+  }
+  #lh-preview .preview-options button small { display: block; font-size: 11px; font-weight: 400; }
+  #lh-preview .phone {
+    color-scheme: light dark;
+    --ink: light-dark(#152936, #f0f4f5);
+    --hint: light-dark(#475e69, #a7b6bf);
+    --base: light-dark(#f6f9f8, #10191f);
+    --panel: light-dark(#ffffff, #17242c);
+    --raised: light-dark(#ecf2f1, #1d2e38);
+    --line: light-dark(#cbd9da, #30414b);
+    --mint: light-dark(#086b57, #7ce5c8);
+    --on-mint: light-dark(#ffffff, #152c27);
+    --mint-wash: light-dark(#dcefe8, #213e38);
+    --amber: light-dark(#865319, #f4ba72);
+    --hero-top: light-dark(#e3f3ee, #203a42);
+    min-width: 0;
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 27px;
+    background: var(--base);
+    color: var(--ink);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    font: 14px/1.43 system-ui, sans-serif;
+  }
+  #lh-preview .phone button { color: inherit; }
+  #lh-preview .phone a { color: var(--mint); text-underline-offset: 3px; }
+  #lh-preview .sysbar, #lh-preview .appbar, #lh-preview .row, #lh-preview .list-copy, #lh-preview .bottom {
+    display: flex;
+    align-items: center;
+  }
+  #lh-preview .sysbar { justify-content: space-between; padding: 9px 21px 2px; font-size: 11px; font-weight: 650; }
+  #lh-preview .system-icons { display: flex; align-items: center; gap: 5px; }
+  #lh-preview .signal { display: inline-block; width: 10px; height: 8px; background: currentColor; clip-path: polygon(0 100%, 100% 0, 100% 100%); }
+  #lh-preview .battery { width: 15px; height: 8px; padding: 1px; border: 1px solid currentColor; border-radius: 2px; }
+  #lh-preview .battery::before { content: ''; display: block; width: 8px; height: 100%; background: currentColor; }
+  #lh-preview .appbar { min-height: 65px; gap: 10px; padding: 0 19px; border-bottom: 1px solid var(--line); }
+  #lh-preview .brandmark { width: 34px; height: 34px; position: relative; border-radius: 10px; background: var(--mint); color: var(--on-mint); }
+  #lh-preview .brandmark::before, #lh-preview .brandmark::after {
+    content: '';
+    position: absolute;
+    top: 9px;
+    left: 12px;
+    width: 9px;
+    height: 16px;
+    border: solid currentColor;
+    border-width: 2px 0 2px 2px;
+    transform: skewX(-26deg);
+  }
+  #lh-preview .brandmark::after { left: 16px; border-width: 2px 2px 2px 0; }
+  #lh-preview .appname { font-size: 17px; font-weight: 700; letter-spacing: -.03em; }
+  #lh-preview .appbar .connection { margin-left: auto; }
+  #lh-preview .connection, #lh-preview .quiet, #lh-preview .action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 44px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--panel);
+    padding: 7px 12px;
+    font-weight: 650;
+  }
+  #lh-preview .connection { border-radius: 24px; font-size: 12px; }
+  #lh-preview .action { border-color: var(--mint); background: var(--mint); color: var(--on-mint) !important; }
+  #lh-preview .wide { width: 100%; }
+  #lh-preview .dot { width: 7px; height: 7px; display: inline-block; flex: 0 0 7px; border-radius: 50%; background: currentColor; }
+  #lh-preview .ok { color: var(--mint); }
+  #lh-preview .warn { color: var(--amber); }
+  #lh-preview .hint { color: var(--hint); }
+  #lh-preview .small { font-size: 12px; }
+  #lh-preview .mono { font: 11px/1.5 ui-monospace, Consolas, monospace; }
+  #lh-preview .caps { font-size: 11px; font-weight: 720; text-transform: uppercase; letter-spacing: .11em; }
+  #lh-preview .page { padding: 20px 19px; flex: 1 0 auto; min-height: 557px; }
+  #lh-preview .heading { margin-bottom: 17px; }
+  #lh-preview h1 { font-size: 32px; letter-spacing: -.055em; line-height: 1.12; font-weight: 720; overflow-wrap: anywhere; }
+  #lh-preview .heading p { margin-top: 5px; }
+  #lh-preview h2 { font-size: 16px; letter-spacing: -.015em; line-height: 1.3; font-weight: 700; }
+  #lh-preview .section-title { margin: 20px 0 9px; }
+  #lh-preview .row { justify-content: space-between; gap: 9px; }
+  #lh-preview .stack { display: grid; gap: 9px; }
+  #lh-preview .box { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 15px; padding: 13px; }
+  #lh-preview .box p + p { margin-top: 8px; }
+  #lh-preview .box h2 + p { margin-top: 5px; }
+  #lh-preview .banner { margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+  #lh-preview .hero {
+    background: radial-gradient(circle at 87% 18%, var(--line) 1px, transparent 1.5px) right top / 13px 13px,
+      linear-gradient(135deg, var(--hero-top), var(--panel) 72%);
+    padding: 16px;
+  }
+  #lh-preview .hero h2 { font-size: 25px; line-height: 1.08; letter-spacing: -.045em; margin: 11px 0 6px; }
+  #lh-preview .vessel { text-align: left; width: 100%; }
+  #lh-preview .glyph { font: 19px/1 system-ui, sans-serif; color: var(--mint); }
+  #lh-preview .vessel { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 9px 11px; }
+  #lh-preview .list-copy { flex: 1; display: grid; min-width: 0; overflow-wrap: anywhere; }
+  #lh-preview .vessel-mark { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 9px; display: grid; place-items: center; background: var(--raised); }
+  #lh-preview .state { font-size: 11px; white-space: nowrap; }
+  #lh-preview .bottom { justify-content: space-around; padding: 5px 5px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  #lh-preview .bottom button { position: relative; flex: 1; border: 0; background: transparent; min-height: 49px; padding: 3px 2px; font-size: 11px; color: var(--hint); display: grid; gap: 2px; justify-items: center; }
+  #lh-preview .bottom .nav-icon { font-size: 19px; line-height: 23px; width: 43px; border-radius: 18px; }
+  #lh-preview .bottom [aria-current="page"] { color: var(--mint); font-weight: 700; }
+  #lh-preview .bottom [aria-current="page"] .nav-icon { background: var(--mint-wash); }
+  #lh-preview .bottom .nav-icon[data-available]::after { content: ''; position: absolute; top: 5px; margin-left: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--mint); }
+  #lh-preview .grab { width: 94px; height: 4px; border-radius: 10px; background: var(--hint); margin: 6px auto 8px; }
+  #lh-preview .back { margin-bottom: 8px; min-height: 44px; border: 0; padding: 0 8px 0 0; background: transparent; font-weight: 650; }
+  #lh-preview textarea { width: 100%; resize: vertical; min-height: 105px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--base); color: var(--ink); font-size: 16px; }
+  #lh-preview label { font-weight: 650; }
+  #lh-preview .work-result { display: grid; gap: 10px; }
+  #lh-preview .work-result p, #lh-preview .work-result a { overflow-wrap: anywhere; }
+  #lh-preview .chat-heading { align-items: start; margin-bottom: 12px; }
+  #lh-preview .provider { margin-top: 7px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  #lh-preview .provider strong { color: var(--mint); }
+  #lh-preview .chat { display: grid; gap: 13px; margin-top: 14px; }
+  #lh-preview .chat-empty { display: grid; place-content: center; min-height: 185px; gap: 5px; text-align: center; }
+  #lh-preview .chat-empty h2 { font-size: 23px; letter-spacing: -.04em; }
+  #lh-preview .message { margin-left: 27px; padding: 10px 13px; background: var(--raised); border: 1px solid var(--line); border-radius: 15px 15px 4px 15px; overflow-wrap: anywhere; }
+  #lh-preview .message p:last-child { margin-top: 2px; white-space: pre-wrap; }
+  #lh-preview .turn { display: grid; gap: 9px; }
+  #lh-preview .composer { margin-top: 15px; }
+  #lh-preview .composer textarea { min-height: 78px; }
+  #lh-preview .composer .row { justify-content: flex-end; }
+  #lh-preview .chat-options, #lh-preview .example-list { display: grid; gap: 5px; margin-top: 7px; }
+  #lh-preview .example-list button, #lh-preview .chat-options button { text-align: left; justify-content: start; overflow-wrap: anywhere; }
+  #lh-preview .chat summary, #lh-preview .composer summary, #lh-preview .conversations summary { min-height: 44px; padding-block: 11px; color: var(--hint); cursor: pointer; }
+  #lh-preview .turn .log { margin-top: 3px; }
+  #lh-preview .work-result pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #lh-preview .log { list-style: none; padding: 0; }
+  #lh-preview .log li { display: grid; grid-template-columns: 10px 1fr auto; gap: 9px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  #lh-preview .log .dot { margin-top: 6px; }
+  #lh-preview .log li:last-child { border-bottom: 0; }
+  #lh-preview .log p { margin: 1px 0 0 !important; }
+  #lh-preview .facts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; font-size: 12px; }
+  #lh-preview .facts dt { color: var(--hint); }
+  #lh-preview .facts dd { text-align: right; }
+  #lh-preview .checklist { padding-left: 19px; }
+  #lh-preview .checklist li + li { margin-top: 5px; }
+  #lh-preview .revision { display: grid; gap: 4px; }
+  #lh-preview .revision pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #lh-preview .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  @media (max-width: 610px) {
+    #lh-preview { grid-template-columns: minmax(0, 424px); gap: 11px; }
+    #lh-preview .preview-options { grid-row: 1; padding: 0; }
+    #lh-preview .preview-options h2 { display: inline; margin-right: 6px; }
+    #lh-preview .preview-options p { display: inline; }
+    #lh-preview .preview-options .demo-switch { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 7px 0 5px; }
+  }
+  @media (max-width: 350px) {
+    #lh-preview .page, #lh-preview .appbar { padding-inline: 13px; }
+    #lh-preview .preview-options button small { display: none; }
+  }
+</style>
+
+<div id="lh-preview">
+  <section class="phone" aria-label="Long Haul Android prototype">
+    <div class="sysbar" aria-hidden="true"><span>9:41</span><span class="system-icons"><span class="signal"></span> 5G <span class="battery"></span></span></div>
+    <header class="appbar">
+      <span class="brandmark" aria-hidden="true"></span>
+      <span class="appname">Long Haul</span>
+      <button type="button" class="connection" data-go="connection"></button>
+    </header>
+    <main class="page" aria-label="App screen"></main>
+    <nav class="bottom" aria-label="Long Haul navigation">
+      <button type="button" data-go="work" hidden><span class="nav-icon" aria-hidden="true">▤</span>Work</button>
+      <button type="button" data-go="fleet"><span class="nav-icon" aria-hidden="true">⌘</span>Fleet</button>
+      <button type="button" data-go="phone"><span class="nav-icon" aria-hidden="true">▯</span>This phone</button>
+      <button type="button" data-go="updates"><span class="nav-icon" aria-hidden="true">↓</span>Updates</button>
+    </nav>
+    <div class="grab" aria-hidden="true"></div>
+    <div class="sr-only" role="status"></div>
+  </section>
+  <aside class="preview-options" aria-label="Prototype options">
+    <h2>Android app concepts</h2>
+    <p>Interactive prototype · simulated fleet</p>
+    <div class="demo-switch" role="group" aria-label="Android app concept">
+      <button type="button" data-concept="admin" aria-pressed="true">Fleet admin<small>Work in T3 Code</small></button>
+      <button type="button" data-concept="chat" aria-pressed="false">Fleet with chat<small>Work in Long Haul</small></button>
+    </div>
+  </aside>
+</div>
+
+<script>
+(() => {
+  const root = document.getElementById('lh-preview');
+  const page = root.querySelector('.page');
+  const status = root.querySelector('[role="status"]');
+  const examples = {
+    research: {
+      prompt: 'Research Attention Is All You Need. Explain the hypothesis, methods, and results with citations.',
+      title: 'Attention Is All You Need',
+      steps: [
+        ['Kestrel', 'Full text retrieved', 'arXiv:1706.03762v7'],
+        ['Anchorage', 'Methods extracted', 'Architecture and translation setup'],
+        ['Kestrel', 'Results checked', 'BLEU values matched to Table 2'],
+        ['Anchorage', 'Brief available', 'Hypothesis, methods, findings, and references'],
+      ],
+    },
+    idea: {
+      prompt: 'Help me design a reconnect experience for live fleet work. Start a Markdown draft.',
+      title: 'Reconnect while watching a run',
+      steps: [
+        ['Anchorage', 'Draft outline prepared', 'Problem, proposed behavior, open question'],
+        ['Kestrel', 'Edge cases reviewed', 'Duplicate events and stale state'],
+        ['Anchorage', 'Markdown draft saved', 'reconnect.md · revision 1'],
+      ],
+    },
+    spec: {
+      prompt: 'Turn the reconnect design into a spec, plan, independent tests, and draft issues for example/long-haul-demo.',
+      title: 'Specify run reconnect',
+      steps: [
+        ['Anchorage', 'Requirements drafted', 'User story and acceptance criteria'],
+        ['Kestrel', 'Plan and independent tests reviewed', 'Resume from cursor and check deduplication'],
+        ['Anchorage', 'Issue drafts ready', 'example/long-haul-demo · awaiting review'],
+      ],
+    },
+    implementation: {
+      prompt: 'Implement example/long-haul-demo#43, run the checks, and open a draft PR.',
+      title: 'Restore the run after reconnect',
+      steps: [
+        ['Fleet dispatcher', 'Issue admitted', 'Repository policy and dependencies verified'],
+        ['Anchorage', 'Patch prepared', 'Resume from the last confirmed event cursor'],
+        ['Anchorage', 'Validation finished', 'Reconnect fixture and duplicate-event test passed'],
+        ['Fleet dispatcher', 'Draft PR available', 'Review requested for demo PR #46'],
+      ],
+    },
+  };
+  const vessels = {
+    anchorage: { name: 'Anchorage', role: 'Workstation', state: 'Busy', icon: '▣', seen: 'Just now', workload: 'Research synthesis', capability: 'Workload validated' },
+    kestrel: { name: 'Kestrel', role: 'ARM64 vessel', state: 'Ready', icon: '◇', seen: 'Just now', workload: 'Available', capability: 'Workload validated' },
+    reference: { name: 'Reference vessel', role: 'Cloud VM', state: 'Offline', icon: '☁', seen: '18 minutes ago', workload: 'Unavailable', capability: 'Unknown' },
+  };
+  const sampleRun = { id: 1, example: 'research', prompt: examples.research.prompt, step: 2, syncedStep: 2 };
+  const state = {
+    concept: 'admin', view: 'fleet', online: true, vessel: 'anchorage',
+    activeChatId: 2, update: 'available', returningTo: 'fleet',
+    phoneChecked: false, phoneQualified: false, phoneJoined: false, contributing: false,
+    chats: [{ id: 1, turns: [sampleRun], input: '' }, { id: 2, turns: [], input: '' }],
+  };
+  let nextRunId = 2;
+  let nextChatId = 3;
+
+  const escape = (value) => String(value).replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[character]);
+  const heading = (title, detail) => `<div class="heading"><h1>${title}</h1>${detail ? `<p class="hint">${detail}</p>` : ''}</div>`;
+  const back = (view, label) => `<button type="button" class="back" data-go="${view}">← ${label}</button>`;
+  const dot = (tone) => `<span class="dot ${tone}" aria-hidden="true"></span>`;
+  const control = (action, label, primary = false, disabled = false) =>
+    `<button type="button" class="${primary ? 'action' : 'quiet'}" data-action="${action}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+  const placeholderSteps = [['Fleet controller', 'Message received', 'Simulated receipt']];
+  const revisionSteps = [['Anchorage', 'Markdown revised', 'Cursor retention added to reconnect.md']];
+  const stepsFor = (run) => examples[run.example]?.steps ?? (run.draft ? revisionSteps : placeholderSteps);
+  const finished = (run) => run.syncedStep === stepsFor(run).length;
+  const activeChat = () => state.chats.find((chat) => chat.id === state.activeChatId);
+  const chatTitle = (chat) => examples[chat.turns[0]?.example]?.title ?? chat.turns[0]?.prompt.slice(0, 64) ?? 'New conversation';
+  const unavailable = () => state.online ? '' : '<p class="banner small warn">Tailnet unreachable. Showing last synced data.</p>';
+
+  function work() {
+    const chat = activeChat();
+    const latest = chat.turns.at(-1);
+    const busy = latest && !finished(latest);
+    const otherChats = state.chats.filter((item) => item.id !== chat.id && (item.turns.length || item.input));
+    const prompts = Object.values(examples).map(({ prompt }) => prompt);
+    if (latest?.draft || latest?.example === 'idea') prompts.unshift(exampleFeedback);
+    return `<div class="row chat-heading"><div><h1>Work</h1><p class="provider small"><span class="hint">Provider</span><strong>Long Haul Fleet</strong></p></div>
+      ${control('new-chat', '+ New chat')}</div>${unavailable()}
+      ${otherChats.length ? `<details class="conversations" data-panel="chats"><summary>Conversations</summary><div class="chat-options">
+        ${otherChats.map((item) => `<button type="button" class="quiet" data-chat="${item.id}">${escape(chatTitle(item))}</button>`).join('')}
+      </div></details>` : ''}
+      ${latest ? `<section class="chat" aria-label="Conversation">
+        ${chat.turns.length > 1 ? `<details data-panel="earlier-${chat.id}"><summary>Earlier messages</summary><div class="stack">${chat.turns.slice(0, -1).map(turn).join('')}</div></details>` : ''}
+        ${turn(latest)}
+      </section>` : '<div class="chat-empty"><h2>What are you working on?</h2></div>'}
+      <form class="box stack composer" data-form="prompt">
+        <label for="lh-prompt" class="sr-only">Message to Fleet</label>
+        <textarea id="lh-prompt" name="prompt" required maxlength="2000" placeholder="Message Fleet…">${escape(chat.input)}</textarea>
+        <div class="row"><button type="submit" class="action" ${state.online && !busy ? '' : 'disabled'}>Send <span aria-hidden="true">↑</span></button></div>
+        <details data-panel="examples"><summary>Example prompts</summary><div class="example-list">
+          ${prompts.map((prompt) => `<button type="button" class="quiet small" data-example="${escape(prompt)}">${escape(prompt)}</button>`).join('')}
+        </div></details>
+      </form>`;
+  }
+
+  function activity(run) {
+    const steps = stepsFor(run);
+    return `<ol class="log" aria-label="Run events">
+      ${steps.slice(0, run.syncedStep).map(([vessel, event, detail], index) => `
+        <li>${dot('ok')}<div><strong>${event}</strong><p class="small hint">${vessel} · ${detail}</p></div><time class="mono hint">9:41:${String(12 + index * 4).padStart(2, '0')}</time></li>`).join('')}
+      ${finished(run) ? '' : `<li>${dot('warn')}<div><strong>Waiting for next event</strong><p class="small hint">${state.online ? 'Following live run' : 'Reconnect to resume'}</p></div></li>`}
+      </ol>`;
+  }
+
+  const initialDraft = '# Reconnect while watching a run\n\nWhen the app reconnects, request events after the last confirmed cursor. Keep the cached run visible with a stale indicator.\n\n## Open question\nHow long should clients retain the cursor?';
+  const retentionQuestion = '## Open question\nHow long should clients retain the cursor?';
+  const retentionAnswer = '## Cursor retention\nKeep the cursor for 24 hours. If it expires, reload the run snapshot before following new events.';
+  const exampleFeedback = 'Add a 24-hour cursor retention window.';
+
+  function draft(run) {
+    const revision = run.draft.at(-1);
+    const history = run.draft.length > 1 ? `<details data-panel="history-${run.id}"><summary>Revision history</summary><div class="stack">
+      ${run.draft.slice(0, -1).map((body, index) => `<div class="revision"><strong>Revision ${index + 1}</strong><pre class="mono">${escape(body)}</pre></div>`).join('')}
+      </div></details>` : '';
+    return `<div class="box stack"><div class="row"><h2>reconnect.md</h2><span class="mono hint">REV ${run.draft.length}</span></div>
+      <details data-panel="draft-${run.id}"><summary>Read Markdown</summary><pre class="mono">${escape(revision)}</pre></details>${history}
+      <details data-panel="edit-${run.id}"><summary>Edit Markdown</summary>
+        <form class="stack" data-form="revision">
+          <label for="lh-revision-${run.id}" class="sr-only">Markdown source</label>
+          <textarea id="lh-revision-${run.id}" name="revision" required maxlength="16000">${escape(run.edit ?? revision)}</textarea>
+          <button class="action" ${state.online ? '' : 'disabled'}>Save new revision</button>
+        </form>
+      </details></div>`;
+  }
+
+  function issueDrafts(run) {
+    return `<div class="box stack">
+      <div><h2>Reconnect live run feeds</h2><p class="small hint">spec.md · example/long-haul-demo</p></div>
+      <p>After a disconnect, the app resumes from the last confirmed event and shows cached work until it catches up.</p>
+      <details><summary>Implementation plan</summary><p class="small hint">Store a confirmed cursor per run. On reconnect, request events after that cursor and reconcile the cached timeline.</p></details>
+      <details><summary>Independent test contract</summary><p class="small hint">Disconnect after event 3 and deliver event 4 twice on reconnect. The timeline shows event 4 once and clears the stale state after catch-up.</p></details>
+    </div>
+    <div class="box stack"><h2>${run.published ? 'Demo issues created' : 'Issue review'}</h2>
+      <ol class="checklist"><li>${run.published ? '#43 · ' : ''}Persist the event cursor</li><li>${run.published ? '#44 · ' : ''}Show stale and restored states <span class="hint">· depends on task 1</span></li><li>${run.published ? '#45 · ' : ''}Test reconnect and deduplication <span class="hint">· depends on tasks 1 and 2</span></li></ol>
+      ${run.published ? '' : control('publish', 'Create 3 demo issues', true, !state.online)}</div>`;
+  }
+
+  function result(run) {
+    if (run.example === 'research' && run.syncedStep >= 2) return `<div class="box stack">
+      <p class="small hint">Vaswani et al. · 2017 preprint · v7</p>
+      <div><h2>Hypothesis</h2><p>An attention-based architecture can match or improve sequence transduction while allowing more parallel training. <a href="https://arxiv.org/html/1706.03762#S1" target="_blank" rel="noopener">§1</a></p></div>
+      <div><h2>Methods</h2><p>The authors trained encoder–decoder Transformers on WMT 2014 English–German and English–French translation. <a href="https://arxiv.org/html/1706.03762#S5" target="_blank" rel="noopener">§5</a></p></div>
+      ${run.syncedStep >= 3 ? '<div><h2>Results</h2><p>Transformer (big) reports 28.4 BLEU for EN→DE and 41.8 for EN→FR. These are the authors’ benchmark results. <a href="https://arxiv.org/html/1706.03762#S6" target="_blank" rel="noopener">§6, Table 2</a></p></div>' : '<p class="small hint">Results are being checked against Table 2.</p>'}
+      ${finished(run) ? '<div><h2>References</h2><p><a href="https://arxiv.org/abs/1706.03762v7" target="_blank" rel="noopener">Paper</a> · <a href="https://arxiv.org/abs/1409.0473" target="_blank" rel="noopener">Bahdanau et al., cited attention work</a></p></div>' : ''}
+    </div>`;
+    if (!finished(run)) return '<p class="small hint">Waiting for a response.</p>';
+    if (run.draft) return draft(run);
+    if (run.example === 'spec') return issueDrafts(run);
+    if (!run.example) return '<p class="small hint">Message received in the demo. Try an example prompt to see a simulated Fleet response.</p>';
+    return `<article class="box stack"><h2>Draft PR #46</h2>
+      <p class="small hint">example/long-haul-demo · issue #43</p>
+      <p>Persist the last confirmed run cursor and resume from it on reconnect. Drop replayed events with known IDs.</p>
+      <ul class="checklist"><li>Reconnect fixture passed</li><li>Duplicate-event test passed</li><li>Maintainer review pending</li></ul>
+      <p class="small hint">Demo result · sample repository</p></article>`;
+  }
+
+  function reply(run) {
+    const progress = finished(run) ? 'Ready' : state.online ? 'Working' : 'Reconnecting';
+    return `<div class="row"><strong>Long Haul Fleet</strong><span class="small ${finished(run) ? 'hint' : 'ok'}">${progress}</span></div>
+      <details class="box" data-panel="activity-${run.id}"><summary>Fleet activity · ${run.syncedStep} ${run.syncedStep === 1 ? 'event' : 'events'}</summary>${activity(run)}</details>
+      <div class="work-result">${result(run)}</div>`;
+  }
+
+  function turn(run) {
+    return `<article class="turn" data-turn="${run.id}">
+      <div class="message"><p class="caps hint">You</p><p>${escape(run.prompt)}</p></div>
+      <div class="reply stack">${reply(run)}</div>
+    </article>`;
+  }
+
+  function currentVessels() {
+    if (!state.phoneJoined) return vessels;
+    return { ...vessels, handset: {
+      name: 'Galaxy S26 Ultra', role: 'This phone', state: state.contributing ? 'Ready' : 'Paused', icon: '▯',
+      seen: 'Just now', workload: state.contributing ? 'Short text tasks' : 'Intake paused', capability: 'Demo workload check passed',
+    } };
+  }
+
+  function fleet() {
+    const items = Object.entries(currentVessels());
+    const reachable = items.filter(([, vessel]) => vessel.state !== 'Offline').length;
+    const rows = items.map(([key, vessel]) => `<button type="button" class="box vessel" data-vessel="${key}">
+      <span class="vessel-mark glyph" aria-hidden="true">${vessel.icon}</span>
+      <span class="list-copy"><strong>${vessel.name}</strong><span class="small hint">${vessel.role}</span></span>
+      <span class="state ${vessel.state === 'Paused' ? 'warn' : vessel.state === 'Offline' ? 'hint' : 'ok'}">${dot('')} ${vessel.state}</span>
+    </button>`).join('');
+    return `${heading('Fleet', 'Vessels in this fleet')}${unavailable()}
+      <article class="box hero">
+        <span class="caps ${state.online ? 'ok' : 'warn'}">${dot(state.online ? 'ok' : 'warn')} ${state.online ? 'Connected to tailnet' : 'Last synced snapshot'}</span>
+        <h2>${reachable} of ${items.length} reachable</h2>
+        <p class="small hint">${items.length - reachable} offline</p>
+      </article>
+      <h2 class="section-title">Vessels</h2><div class="stack">${rows}</div>`;
+  }
+
+  function vesselView() {
+    const vessel = currentVessels()[state.vessel];
+    return `${back('fleet', 'Fleet')}${heading(vessel.name, vessel.role)}${unavailable()}
+      <div class="box stack"><div class="row"><h2>Vessel status</h2><span class="${vessel.state === 'Offline' ? 'hint' : 'ok'}">${vessel.state}</span></div>
+        <dl class="facts"><dt>Last seen</dt><dd>${vessel.seen}</dd><dt>Work</dt><dd>${vessel.workload}</dd><dt>Scheduling evidence</dt><dd>${vessel.capability}</dd></dl>
+      </div>
+      ${state.vessel === 'handset' ? '<button class="quiet section-title" type="button" data-go="phone">Open phone compute</button>' : ''}`;
+  }
+
+  function phone() {
+    const label = state.contributing ? (state.online ? 'Accepting short text tasks' : 'Paused · tailnet unreachable') : 'Compute sharing is paused';
+    const model = state.phoneChecked ? 'Available in demo' : 'Check required';
+    const evidence = state.phoneQualified ? 'Demo check passed' : 'Pending';
+    const next = state.phoneQualified
+      ? control(state.contributing ? 'pause-phone' : 'start-phone', state.contributing ? 'Pause contribution' : 'Start contributing', !state.contributing, !state.contributing && !state.online)
+      : control(state.phoneChecked ? 'qualify-phone' : 'check-phone', state.phoneChecked ? 'Run workload check' : 'Check device', true);
+    return `${heading('This phone', 'Samsung Galaxy S26 Ultra')}${unavailable()}
+      <article class="box hero stack"><span class="caps ${state.contributing && state.online ? 'ok' : 'hint'}">${label}</span>
+        <h2>Contribute compute</h2><p class="hint">Share short text inference while Long Haul is on screen. ${state.concept === 'admin' ? 'Switching to T3 Code on this phone pauses intake.' : 'Leaving the app pauses intake.'}</p>
+        <div>${next}</div>
+      </article>
+      <h2 class="section-title">Device readiness</h2>
+      <div class="box stack"><dl class="facts"><dt>Gemini Nano ⋅ AICore</dt><dd>${model}</dd><dt>Accelerator</dt><dd>Unverified</dd><dt>Short-text workload</dt><dd>${evidence}</dd></dl>
+        ${state.phoneQualified ? '<p class="small hint">A real workload check must validate this model and runtime on the phone before it becomes eligible.</p>' : ''}</div>
+      ${state.contributing ? '<p class="small hint section-title">Intake also pauses if the phone is too warm or Android limits inference.</p>' : ''}`;
+  }
+
+  function updates() {
+    const installed = state.update === 'installed';
+    const active = ['verifying', 'verified', 'confirm'].includes(state.update);
+    const steps = active ? `<ul class="checklist small"><li>${state.update === 'verifying' ? 'Checking package, version, and signer…' : 'Package, newer version, and signer verified'}</li>
+      <li>${state.update === 'verifying' ? 'Verifying APK SHA-256…' : 'APK SHA-256 matched'}</li></ul>` : '';
+    const actions = {
+      available: () => control('verify-update', 'Download and verify', true, !state.online),
+      verifying: () => control('cancel-update', 'Cancel'),
+      verified: () => control('confirm-update', 'Continue to Android', true),
+      confirm: () => `<div class="box stack"><h2>Android install confirmation</h2><p class="small hint">Long Haul · 0.2.0</p><div class="row">${control('cancel-install', 'Later')}${control('install-update', 'Simulate install', true)}</div></div>`,
+      installed: () => '<p class="small ok">You’re on the latest demo release.</p>',
+    };
+    return `${heading('Updates', 'Private release channel')}${unavailable()}
+      <article class="box stack"><div class="row"><h2>${installed ? 'Up to date' : 'Long Haul 0.2.0'}</h2><span class="small ${installed ? 'ok' : 'hint'}">${installed ? 'Installed' : 'Available'}</span></div>
+        <p class="hint small">Installed version ${installed ? '0.2.0' : '0.1.0'} · checked on launch</p>
+        ${installed ? '' : '<p>Improved recovery after a network interruption.</p>'}${steps}<div>${actions[state.update]()}</div>
+      </article>`;
+  }
+
+  function connection() {
+    return `${back(state.returningTo, 'Back')}${heading('Fleet connection', 'Tailscale')}
+      <div class="box stack"><div class="row"><h2>Demo fleet</h2><span class="${state.online ? 'ok' : 'warn'}">${state.online ? 'Connected' : 'Unreachable'}</span></div>
+        <p class="small hint">Fleet access is controlled by your tailnet.</p>
+        <div>${control('connection', state.online ? 'Simulate disconnect' : 'Simulate reconnect', !state.online)}</div>
+      </div>`;
+  }
+
+  const screens = { work, fleet, vessel: vesselView, phone, updates, connection };
+
+  function updateContent(container, html) {
+    const openPanels = new Set(Array.from(container.querySelectorAll('details[open][data-panel]'), (panel) => panel.dataset.panel));
+    container.innerHTML = html;
+    for (const panel of container.querySelectorAll('details[data-panel]')) {
+      panel.open = openPanels.has(panel.dataset.panel);
+    }
+  }
+
+  function render() {
+    const current = root.ownerDocument.activeElement;
+    const focusKey = page.contains(current)
+      ? ['id', 'data-action', 'data-chat', 'data-go'].find((key) => current.hasAttribute(key))
+      : undefined;
+    const focusValue = focusKey ? current.getAttribute(focusKey) : null;
+    const badge = root.querySelector('.connection');
+    badge.innerHTML = `${dot(state.online ? 'ok' : 'warn')} ${state.online ? 'Tailnet' : 'Offline'}`;
+    const updatesButton = root.querySelector('.bottom [data-go="updates"]');
+    const updateAvailable = state.update !== 'installed';
+    updatesButton.setAttribute('aria-label', updateAvailable ? 'Updates, update available' : 'Updates');
+    updatesButton.querySelector('.nav-icon').toggleAttribute('data-available', updateAvailable);
+    const nav = state.view === 'vessel' ? 'fleet' : state.view;
+    for (const button of root.querySelectorAll('.bottom button')) {
+      if (button.dataset.go === 'work') button.hidden = state.concept === 'admin';
+      if (button.dataset.go === nav) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
+    for (const button of root.querySelectorAll('[data-concept]')) {
+      button.setAttribute('aria-pressed', button.dataset.concept === state.concept);
+    }
+    updateContent(page, screens[state.view]());
+    if (focusKey) {
+      const replacement = Array.from(page.querySelectorAll(`[${focusKey}]`)).find((node) => node.getAttribute(focusKey) === focusValue);
+      replacement?.focus({ preventScroll: true });
+    }
+  }
+
+  function setView(view) {
+    if (view === 'connection' && state.view !== 'connection') state.returningTo = state.view;
+    state.view = view;
+    render();
+    if (view === 'work') {
+      const latest = activeChat().turns.at(-1);
+      if (latest) stream(latest);
+    }
+  }
+
+  function stream(run) {
+    if (run.started || finished(run)) return;
+    run.started = true;
+    function advance() {
+      run.step += 1;
+      if (state.online) run.syncedStep = run.step;
+      if (state.online && state.view === 'work' && activeChat().turns.includes(run)) {
+        status.textContent = stepsFor(run)[run.step - 1][1];
+        const turn = page.querySelector(`[data-turn="${run.id}"]`);
+        const panel = turn.querySelector('.reply');
+        const activityFocused = panel.contains(document.activeElement);
+        updateContent(panel, reply(run));
+        if (activityFocused) panel.querySelector('summary').focus({ preventScroll: true });
+        if (finished(run)) page.querySelector('.composer button[type="submit"]').disabled = false;
+      }
+      if (run.step < stepsFor(run).length) setTimeout(advance, 950);
+    }
+    setTimeout(advance, 650);
+  }
+
+  function runFor(element) {
+    const id = Number(element.closest('[data-turn]').dataset.turn);
+    return activeChat().turns.find((run) => run.id === id);
+  }
+
+  function fillComposer(prompt) {
+    const field = page.querySelector('#lh-prompt');
+    activeChat().input = prompt;
+    field.value = prompt;
+    field.focus();
+  }
+
+  const actions = {
+    'new-chat': () => {
+      if (activeChat().turns.length || activeChat().input) {
+        const chat = { id: nextChatId++, turns: [], input: '' };
+        state.chats.push(chat);
+        state.activeChatId = chat.id;
+        setView('work');
+      }
+      page.querySelector('#lh-prompt').focus();
+    },
+    connection: () => {
+      state.online = !state.online;
+      if (state.online) for (const chat of state.chats) for (const run of chat.turns) run.syncedStep = run.step;
+      render();
+    },
+    publish: (button) => { if (state.online) runFor(button).published = true; render(); },
+    'check-phone': () => { state.phoneChecked = true; render(); },
+    'qualify-phone': () => { state.phoneQualified = true; render(); },
+    'start-phone': () => { if (state.online) { state.phoneJoined = true; state.contributing = true; } render(); },
+    'pause-phone': () => { state.contributing = false; render(); },
+    'verify-update': () => {
+      if (!state.online) return;
+      const attempt = Symbol();
+      state.updateAttempt = attempt;
+      state.update = 'verifying';
+      render();
+      setTimeout(() => {
+        if (state.updateAttempt !== attempt) return;
+        state.update = state.online ? 'verified' : 'available';
+        if (state.view === 'updates') render();
+        status.textContent = state.online ? 'Update verified' : 'Update interrupted';
+      }, 1100);
+    },
+    'cancel-update': () => { state.updateAttempt = null; state.update = 'available'; render(); },
+    'confirm-update': () => { state.update = 'confirm'; render(); },
+    'cancel-install': () => { state.update = 'verified'; render(); },
+    'install-update': () => { state.update = 'installed'; state.contributing = false; render(); },
+  };
+
+  root.addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button || button.disabled) return;
+    const { concept, go, example, chat, vessel, action } = button.dataset;
+    if (concept) { state.concept = concept; setView(concept === 'admin' ? 'fleet' : 'work'); }
+    else if (go) setView(go);
+    else if (example) fillComposer(example);
+    else if (chat) {
+      button.closest('details').open = false;
+      state.activeChatId = Number(chat);
+      setView('work');
+    }
+    else if (vessel) { state.vessel = vessel; setView('vessel'); }
+    else if (action) actions[action](button);
+  });
+
+  root.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!state.online) return;
+    const fields = new FormData(event.target);
+    const kind = event.target.dataset.form;
+    if (kind === 'prompt') {
+      const chat = activeChat();
+      const latest = chat.turns.at(-1);
+      if (latest && !finished(latest)) return;
+      const prompt = fields.get('prompt').trim();
+      if (!prompt) return;
+      const paperReferences = ['attention is all you need', 'https://arxiv.org/abs/1706.03762'];
+      const example = paperReferences.includes(prompt.toLowerCase()) ? 'research' : Object.keys(examples).find((name) => examples[name].prompt === prompt);
+      const run = { id: nextRunId++, example, prompt, step: 0, syncedStep: 0 };
+      if (example === 'idea') run.draft = [initialDraft];
+      const previous = chat.turns.findLast((turn) => turn.draft);
+      if (previous && prompt === exampleFeedback) {
+        const body = previous.draft.at(-1);
+        const revised = body.includes(retentionQuestion) ? body.replace(retentionQuestion, retentionAnswer) : `${body}\n\n${retentionAnswer}`;
+        run.draft = body.includes(retentionAnswer) ? [...previous.draft] : [...previous.draft, revised];
+      }
+      chat.input = '';
+      chat.turns.push(run);
+      page.querySelector('[data-panel="examples"]').open = false;
+      setView('work');
+    } else {
+      const revision = fields.get('revision');
+      if (!revision.trim()) return;
+      const run = runFor(event.target);
+      if (revision !== run.draft.at(-1)) run.draft.push(revision);
+      delete run.edit;
+      status.textContent = 'Markdown revision saved';
+      render();
+    }
+  });
+
+  root.addEventListener('input', (event) => {
+    if (event.target.id === 'lh-prompt') activeChat().input = event.target.value;
+    else if (event.target.name === 'revision') runFor(event.target).edit = event.target.value;
+  });
+
+  render();
+})();
+</script>

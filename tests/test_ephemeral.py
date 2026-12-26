@@ -57,13 +57,8 @@ def candidate_profile(profile_id, resource_id):
         artifact=ModelArtifact(foundation="synthetic"),
         participating_resources=[resource_id],
     )
-    validation = ProfileValidation(
-        runtime=RUNTIME,
-        profile_id=profile.id,
-        artifact_key=profile.artifact.key,
-        resources=profile.participating_resources,
-        strategy=profile.strategy,
-        options=profile.options,
+    validation = ProfileValidation.for_profile(
+        profile, runtime=RUNTIME, timestamp=START,
         state="SUPPORTED",
         rationale="synthetic test evidence",
     )

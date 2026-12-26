@@ -4,10 +4,18 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Iterable
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_serializer,
+    model_validator,
+)
 
 from .ephemeral import ResourceLease, VesselLifecycle
 
@@ -30,6 +38,7 @@ class ResourceKind(str, Enum):
 
 class Capacity(BaseModel):
     """A typed amount; capacities of unlike kinds must never be summed implicitly."""
+    model_config = ConfigDict(extra="forbid")
     kind: Literal["memory", "storage", "compute", "power"]
     amount: float = Field(ge=0, allow_inf_nan=False)
     unit: Literal["MiB", "GiB", "bytes", "TOPS", "watts"]
@@ -77,15 +86,58 @@ class Link(BaseModel):
     read_gbps: float | None = Field(default=None, ge=0); write_gbps: float | None = Field(default=None, ge=0)
     throughput_mbps: float | None = Field(default=None, ge=0); path: str | None = None; measured: bool = False; notes: str | None = None
 
+
+ByteCount = Annotated[int, Field(strict=True, ge=0)]
+
+
+class MemoryDomain(BaseModel):
+    """One physical memory store on a vessel and the resources that share it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
+    id: str = Field(pattern=r"\S")
+    resources: tuple[str, ...] = Field(min_length=1)
+    capacity_bytes: ByteCount | None
+    available_bytes: ByteCount | None = None
+    observed_at: AwareDatetime | None = None
+    provenance: Literal["probe", "measured", "simulated"] = "probe"
+
+    @model_validator(mode="after")
+    def consistent_budget(self) -> MemoryDomain:
+        if len(set(self.resources)) != len(self.resources) or any(not key.strip() for key in self.resources):
+            raise ValueError("memory domain requires distinct named resources")
+        if self.available_bytes is not None:
+            if self.observed_at is None:
+                raise ValueError("memory headroom requires an observation time")
+            if self.capacity_bytes is not None and self.available_bytes > self.capacity_bytes:
+                raise ValueError("memory headroom exceeds capacity")
+        return self
+
+
 class Vessel(BaseModel):
     id: str; name: str; class_name: Literal["station", "ship", "light_craft"]; tailscale_name: str | None = None
     resources: list[Resource] = Field(default_factory=list); links: list[Link] = Field(default_factory=list)
     lifecycle: VesselLifecycle = VesselLifecycle.PERSISTENT
     lease: ResourceLease | None = None
+    memory_domains: tuple[MemoryDomain, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _legacy_shape(self, handler):
+        record = handler(self)
+        if not self.memory_domains:
+            record.pop("memory_domains", None)
+        return record
+
     @model_validator(mode="after")
     def resource_references_exist(self) -> Vessel:
         ids = {r.id for r in self.resources}
         if len(ids) != len(self.resources): raise ValueError("resource ids must be unique within a vessel")
+        if len({domain.id for domain in self.memory_domains}) != len(self.memory_domains):
+            raise ValueError("memory domain IDs must be unique within a vessel")
+        assigned: set[str] = set()
+        for domain in self.memory_domains:
+            if not ids.issuperset(domain.resources) or not assigned.isdisjoint(domain.resources):
+                raise ValueError("memory domains require disjoint sets of vessel resources")
+            assigned.update(domain.resources)
         for link in self.links:
             if link.source not in ids or link.target not in ids: raise ValueError("links must reference vessel resources")
         if self.lifecycle is not VesselLifecycle.PERSISTENT and self.lease is None:
@@ -94,8 +146,25 @@ class Vessel(BaseModel):
             raise ValueError("persistent vessels cannot carry an ephemeral resource lease")
         return self
 
+
+def resource_owners(vessels: Iterable[Vessel]) -> dict[str, str]:
+    """Reject ambiguous inventory before building resource or capacity indexes."""
+    owners: dict[str, str] = {}
+    vessel_ids: set[str] = set()
+    for vessel in vessels:
+        if not vessel.id.strip() or vessel.id in vessel_ids:
+            raise ValueError("inventory vessel IDs must be unique and nonempty")
+        vessel_ids.add(vessel.id)
+        for resource in vessel.resources:
+            if not resource.id.strip() or resource.id in owners:
+                raise ValueError("inventory resource ownership must be unambiguous")
+            owners[resource.id] = vessel.id
+    return owners
+
+
 class ModelArtifact(BaseModel):
     """Implementation input, never a crew identity."""
+    model_config = ConfigDict(extra="forbid")
     foundation: str; revision: str | None = None; quantization: str | None = None
     adapters: list[str] = Field(default_factory=list); auxiliary_artifacts: list[str] = Field(default_factory=list)
     @property
@@ -108,13 +177,20 @@ class ModelArtifact(BaseModel):
 
 class InferenceProfile(BaseModel):
     """Runtime strategy is deliberately orthogonal to execution mode."""
+    model_config = ConfigDict(extra="forbid")
     id: str; runtime_id: str; strategy: str; artifact: ModelArtifact
     participating_resources: list[str] = Field(min_length=1); requirements: list[Capacity] = Field(default_factory=list)
-    options: dict[str, Any] = Field(default_factory=dict); schema_version: int = SCHEMA_VERSION
+    options: dict[str, Any] = Field(default_factory=dict)
+    schema_version: int = Field(default=SCHEMA_VERSION, strict=True)
+    synchronous_cross_node: bool | None = Field(default=None, strict=True)
 
     @property
     def identity(self) -> str:
         return canonical_json(self.model_dump())
+
+    @property
+    def fingerprint(self) -> str:
+        return "profile-v2:" + hashlib.sha256(self.identity.encode()).hexdigest()
 
     @model_validator(mode="after")
     def unambiguous_options(self) -> InferenceProfile:
@@ -143,9 +219,25 @@ class Claim(BaseModel):
     content: str; confidence: float | None = Field(default=None, ge=0, le=1); evidence: list[str] = Field(default_factory=list)
 
 class DecisionPosition(BaseModel):
+    model_config = ConfigDict(frozen=True, revalidate_instances="always")
     participant: str; position: Position
     category: Literal["factual", "safety", "resource", "value", "jurisdiction", "preference", "other"] | None = None
-    rationale: str | None = None; evidence: list[str] = Field(default_factory=list)
+    rationale: str | None = None; evidence: tuple[str, ...] = Field(default_factory=tuple)
+    objection_id: str | None = None
+    authority_scope: str | None = None
+    applicability_scope: str | None = None
+    applicability_revision: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_objection_link(self) -> DecisionPosition:
+        if self.position is Position.BLOCK and (not self.rationale or not self.rationale.strip() or self.category in (None, "preference")):
+            raise ValueError("a block needs non-preference typed rationale")
+        if self.objection_id is not None and (
+            self.position not in (Position.OBJECT, Position.BLOCK) or self.category is None
+            or not self.authority_scope or not self.applicability_scope or self.applicability_revision is None
+        ):
+            raise ValueError("an objection link needs a position, category, authority and applicability")
+        return self
 
 class Decision(BaseModel):
     decision_id: str; proposal: str; positions: list[DecisionPosition] = Field(default_factory=list)
