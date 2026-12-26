@@ -97,6 +97,28 @@ def _export(manifest, policies, request):
     )
 
 
+@pytest.mark.parametrize("field", ["created_at", "built_at"])
+def test_export_rejects_fractional_spdx_times_without_rounding(reviewed_bom, field):
+    manifest, policies, request = reviewed_bom
+    data = manifest.model_dump()
+    target = data if field == "created_at" else data["packages"][-1]
+    target[field] = target[field].replace(microsecond=321456)
+    reviewed = SpdxBomManifest.model_validate(data)
+    with pytest.raises(ValueError, match="whole seconds"):
+        _export(reviewed, policies, request)
+
+
+def test_spdx_dates_are_utc_instants_even_for_offset_inputs(reviewed_bom):
+    manifest, policies, request = reviewed_bom
+    data = manifest.model_dump()
+    data["created_at"] = "2026-08-02T05:30:00+05:30"
+    data["packages"][-1]["built_at"] = "2026-07-31T17:00:00-07:00"
+    raw, _ = _export(SpdxBomManifest.model_validate(data), policies, request)
+    graph = json.loads(raw)["@graph"]
+    assert [node["created"] for node in graph if "created" in node] == ["2026-08-02T00:00:00Z"]
+    assert [node["builtTime"] for node in graph if "builtTime" in node] == ["2026-08-01T00:00:00Z"]
+
+
 def test_spdx_export_preserves_hashes_relationships_and_license_disposition(reviewed_bom):
     manifest, policies, request = reviewed_bom
     raw, decision = _export(manifest, policies, request)

@@ -142,7 +142,14 @@ def _json_bytes(document: dict[str, Any]) -> bytes:
 
 
 def _timestamp(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    # SPDX 3.0.1 DateTimeStamp does not admit fractional seconds. Rounding
+    # would change an independently reviewed creation or build timestamp.
+    if value.utcoffset() is None:
+        raise ValueError("SPDX timestamps require a timezone")
+    instant = value.astimezone(UTC)
+    if instant.microsecond:
+        raise ValueError("SPDX timestamps require whole seconds in UTC")
+    return instant.isoformat().replace("+00:00", "Z")
 
 
 def _policy_inventory(

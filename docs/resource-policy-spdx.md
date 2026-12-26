@@ -13,7 +13,9 @@ Install the optional `spdx` extra and use
 resource policies and independently reviewed fingerprints for the packages
 and their full derivation and redaction ancestry. The manifest includes
 the SPDX creator and creation time, a root package, and the facts for
-each package in the root's dependency graph.
+each package in the root's dependency graph. Supply creation and build
+times with a time zone and whole-second precision. The exporter converts
+to UTC and rejects fractional seconds so it never rounds a reviewed fact.
 
 The request uses action `derive`, purpose `spdx-bom`, and the root package
 resource ID. Supply the application’s authenticated caller context and
