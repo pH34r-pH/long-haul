@@ -179,6 +179,53 @@ Rules:
 
 Decisions bind the complete authenticated request fingerprint. Derived decisions require identical action, purpose, caller, context, and time across sources and retain each source policy fingerprint. Unscoped prohibitions apply to every purpose; privacy purpose, invalidation, deletion-required, and retention boundaries cannot be overridden by a permission. Explicit deletion permission permits cleanup of expired or invalidated resources without granting other use.
 
+### Consent and legal basis at the time of use
+
+For a policy with `legal_basis` or `consent_references`, supply one
+`privacy.basis_review` covering every listed reference. Use the latest
+start, earliest deadline and earliest known withdrawal across them.
+All three kinds of reference must be nonempty and free of surrounding
+whitespace. Validation rejects ambiguous references without rewriting them.
+If there is no shared interval, withhold approval. The following
+example uses synthetic references.
+
+```yaml
+privacy:
+  legal_basis: [dpv:Consent]
+  consent_references: [urn:fixture:consent]
+  basis_review:
+    review_reference: urn:fixture:review
+    valid_from: "2026-12-01T00:00:00Z"
+    valid_until: "2027-01-01T00:00:00Z"
+    withdrawn_at: "2026-12-26T00:00:00Z"
+```
+
+The start is inclusive. Expiry returns `EXPIRED` at the deadline.
+Withdrawal returns `DENY` from that instant onward, even when a duty
+was fulfilled earlier. A future start requires review. Omit
+`withdrawn_at` when there is no recorded withdrawal. Use timestamps
+with time zones. Review the current policy and replace its independent
+pin whenever the decision changes. An old pin cannot reveal a later
+withdrawal by itself.
+
+A consent duty requires a consent reference, a current review and
+separately admitted evidence of duty fulfillment. The same reference
+requirement applies to the pinned DPV Consent term. Other basis
+identifiers remain opaque. Missing consent evidence requires consent.
+A missing review for another legal basis requires review. These checks
+also apply to each source of a derivative. A separate deletion permission
+can still authorize cleanup. Any consent duty on that permission remains
+binding.
+
+The complete review is private and covered by the policy fingerprint.
+Older records without the optional field retain their canonical bytes.
+Readers must use an admitted evaluator that enforces this field before
+granting use. Control code verifies the underlying evidence, refreshes
+the pins and supplies the actual invocation time. The evaluator checks
+the resulting record and cannot establish whether consent is lawful.
+
+### Source and request checks
+
 Use `ResourcePolicyEvaluator.evaluate_all` for a derived use. Supply the independently admitted policies for all sources named by `derived_from` and `redacted_from`, including transitive sources. A missing source or cycle changes an otherwise allowed intersection to `UNKNOWN`. Existing blocks, including expiry and retraction, keep their status. Each request must identify its corresponding resource or the evaluator raises `ValueError` to prevent misattributed source fingerprints.
 
 The single-profile `evaluate` entry point also returns `UNKNOWN` when a permitted use requires a source it cannot check. This protects consumers such as repository context and trace annotation that accept one policy. A single-resource request to delete the derivative still follows its own explicit cleanup policy. It confers no permission over its sources.

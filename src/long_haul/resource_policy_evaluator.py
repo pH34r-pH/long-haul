@@ -16,6 +16,8 @@ from .resource_policy_models import (
     PolicyDecisionStatus,
     PolicyDuty,
     PolicyRule,
+    PrivacyBasisReview,
+    PrivacyProfile,
     ResourceAction,
     ResourceLifecycle,
     ResourcePolicyProfile,
@@ -216,9 +218,46 @@ def _unresolved_prohibition(rule: PolicyRule, request: ResourceUseRequest) -> bo
     return unknown
 
 
+def _review_time_restriction(
+    review: PrivacyBasisReview, request: ResourceUseRequest,
+) -> tuple[PolicyDecisionStatus, str] | None:
+    if review.withdrawn_at is not None and request.now >= review.withdrawn_at:
+        return PolicyDecisionStatus.DENY, "reviewed basis withdrawn"
+    if request.now >= review.valid_until:
+        return PolicyDecisionStatus.EXPIRED, "reviewed basis expired"
+    if request.now < review.valid_from:
+        return PolicyDecisionStatus.REQUIRE_REVIEW, "reviewed basis not yet valid"
+    return None
+
+
+def _basis_restriction(
+    privacy: PrivacyProfile,
+    request: ResourceUseRequest,
+    consent_duties: list[str],
+) -> tuple[PolicyDecisionStatus, str] | None:
+    if request.action is ResourceAction.DELETE and not consent_duties:
+        return None  # An independent cleanup permission still has to match.
+    try:
+        privacy = PrivacyProfile.model_validate(privacy.model_dump())
+    except pydantic.ValidationError:
+        return PolicyDecisionStatus.DENY, "invalid privacy evidence"
+    review = privacy.basis_review
+    if review is not None and (restriction := _review_time_restriction(review, request)):
+        return restriction
+    consent_basis = {"dpv:Consent", "https://w3id.org/dpv#Consent"}.intersection(privacy.legal_basis)
+    if (consent_duties or consent_basis) and not privacy.consent_references:
+        return PolicyDecisionStatus.REQUIRE_CONSENT, "missing consent reference"
+    if privacy.consent_references and review is None:
+        return PolicyDecisionStatus.REQUIRE_CONSENT, "missing current consent review"
+    if privacy.legal_basis and review is None:
+        return PolicyDecisionStatus.REQUIRE_REVIEW, "missing current basis review"
+    return None
+
+
 def _resolve_matches(
     permissions: list[PolicyRule],
     prohibitions: list[PolicyRule],
+    privacy: PrivacyProfile,
     request: ResourceUseRequest,
     common: DecisionFields,
 ) -> PolicyDecision:
@@ -244,6 +283,14 @@ def _resolve_matches(
             status=PolicyDecisionStatus.UNKNOWN,
             reason="no explicit permission matched; fail closed",
             **common,
+        )
+    consent = [duty.duty_id for rule in permissions for duty in rule.duties if duty.requires_consent]
+    restriction = _basis_restriction(privacy, request, consent)
+    if restriction:
+        status, reason = restriction
+        return PolicyDecision(
+            status=status, reason=reason, matched_permissions=permission_ids,
+            unsatisfied_duties=consent, **common,
         )
     duties = _unfulfilled_duties(permissions, request)
     if duties:
@@ -364,7 +411,7 @@ class ResourcePolicyEvaluator:
                 matched_permissions=[rule.rule_id for rule in permissions],
                 **common,
             )
-        return _resolve_matches(permissions, prohibitions, request, common)
+        return _resolve_matches(permissions, prohibitions, profile.privacy, request, common)
 
     def evaluate_all(
         self,

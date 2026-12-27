@@ -14,6 +14,7 @@ from long_haul.resource_policy import (
     PolicyDecisionStatus,
     PolicyDuty,
     PolicyRule,
+    PrivacyProfile,
     ResourceAction,
     ResourceLifecycle,
     ResourcePolicyEvaluator,
@@ -192,6 +193,25 @@ def test_preserves_resource_decision_status(peers, status):
         profile.lifecycle = ResourceLifecycle[status.name]
     pins = reviewed(contract, request, profile)
     assert evaluate_repository_use(sessions, a, pins, contract, request, profile).status is status
+
+
+@pytest.mark.parametrize("field, status", [
+    ("withdrawn_at", PolicyDecisionStatus.DENY), ("valid_until", PolicyDecisionStatus.EXPIRED),
+])
+def test_session_rechecks_reviewed_basis_at_invocation(peers, field, status):
+    sessions, a, _ = peers
+    contract, request, profile = example()
+    review = {
+        "review_reference": "urn:private:review",
+        "valid_from": request.now,
+        "valid_until": request.now + timedelta(days=1),
+    }
+    review[field] = request.now + timedelta(milliseconds=1)
+    profile.privacy = PrivacyProfile(consent_references=["urn:private:consent"], basis_review=review)
+    assert ResourcePolicyEvaluator().evaluate(profile, request).status is PolicyDecisionStatus.ALLOW
+    facts = evaluate_repository_use(sessions, a, reviewed(contract, request, profile), contract, request, profile)
+    assert facts.status is status
+    assert "urn:private:" not in facts.model_dump_json()
 
 
 def test_no_backdating_future_review_or_content_asserted_authority(peers):

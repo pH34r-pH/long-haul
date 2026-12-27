@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from long_haul.resource_policy import ResourcePolicyProfile
+from long_haul.resource_policy import PrivacyBasisReview, ResourcePolicyProfile
 from long_haul.resource_policy_interchange import (
     export_policy_jsonld,
     import_policy_jsonld,
@@ -84,6 +84,19 @@ def test_standard_rdf_consumer_preserves_complete_reviewed_policy(reviewed_polic
     assert fields["quality"][-1]["value"] == 0.375
     assert fields["permissions"][0]["actions"] == ["index", "search"]
     assert fields["permissions"][1]["duties"][0]["requires_consent"] is True
+
+
+def test_joint_review_round_trip_preserves_scope_and_withdrawal(reviewed_policy):
+    reviewed_policy.privacy.basis_review = PrivacyBasisReview.model_validate({
+        "review_reference": "urn:fixture:decision",
+        "valid_from": "2026-12-15T00:00:00-08:00",
+        "valid_until": "2027-01-01T00:00:00Z",
+        "withdrawn_at": "2026-12-26T00:00:00Z",
+    })
+    _, fields, claimed, digest = _read_graph(export_policy_jsonld(reviewed_policy))
+    assert fields == reviewed_policy.model_dump(mode="json", exclude_none=True)
+    assert claimed == reviewed_policy.fingerprint == f"resource-policy-v1:{digest}"
+    assert claimed != REVIEWED
 
 
 @pytest.mark.parametrize("field", ["actions", "lineage", "consent"])
