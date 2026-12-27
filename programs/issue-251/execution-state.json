@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-26T17:32:42+00:00",
+    "updated_at": "2026-12-26T19:13:00.270+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
         "task": "lh-248-interchange",
-        "state": "check_decision_facts_at_existing_policy_boundaries"
+        "state": "qualify_native_privacy_quality_and_lineage_facts"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -21,12 +21,12 @@
       {
         "repository": "pH34r-pH/Portfolio",
         "task": "portfolio-141",
-        "state": "verify_retained_browser_evidence"
+        "state": "compare_file_preview_and_staged_browser_evidence"
       },
       {
-        "repository": "pH34r-pH/blue-swallow-wardriver",
-        "task": "wardriver-548",
-        "state": "check_offline_development_candidate_replay"
+        "repository": "pH34r-pH/experiment-compiler",
+        "task": "compiler-150",
+        "state": "check_independent_evaluator_packet_readback"
       }
     ]
   },
@@ -474,7 +474,7 @@
           ],
           "combined_tree": "4288da84d07ef4b57b08831c7a1f44ec2b0f6d48",
           "evidence": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8086993332",
-          "remaining_current": "Confirm authenticated context, absence and purpose-free callers, trusted evaluator and source authority, Nacre consumption, and independent enforcement. Projection does not grant use."
+          "remaining_current": "Qualify native privacy, quality and provenance facts. Reconcile every acceptance item against the evaluator, consumer and enforcement evidence. Require independent trust and source authority for each real use."
         },
         {
           "id": "dsl-842",
@@ -3984,6 +3984,114 @@
       "checks_evidence": "https://github.com/pH34r-pH/Portfolio/actions/runs/51978565002",
       "evidence": "Nineteen PR checks passed. The two skipped jobs were evidence and deployment. The retained four-view receipt was checked against its candidate and all 12 single omitted-file cases failed closed.",
       "remaining": "Rebuild the main candidate and repeat the receipt verification. Keep deployment, protected promotion and human publication separate."
+    },
+    {
+      "at": "2026-12-26T19:04:58.526+00:00",
+      "task": "wardriver-548",
+      "status": "offline_candidate_verifier_merged",
+      "pull_request": 885,
+      "head": "37a5dc4f038d7cd81ef683dc2a86d7cea8974643",
+      "merge_commit": "1475a93144df60f1a8435a28cd0f8aa4a8a94b60",
+      "journal": "https://github.com/pH34r-pH/blue-swallow-wardriver/issues/548#issuecomment-8098852308",
+      "checks_evidence": "https://github.com/pH34r-pH/blue-swallow-wardriver/actions/runs/51981735928",
+      "evidence": "The hosted infrastructure check ran 279 tests including 14 offline candidate cases with synthetic tools. All six main workflows passed. The private development job read back the immutable signed pair.",
+      "remaining": "Replay an independently retained original bundle with the matching review record and real Android tooling. No production promotion."
+    },
+    {
+      "at": "2026-12-26T19:05:00.658+00:00",
+      "task": "portfolio-141",
+      "status": "staging_browser_evidence_qualified",
+      "pull_request": 185,
+      "head": "52911a73fa6d679acbd9e36ded4bfd339bb833fb",
+      "merge_commit": "623a9811706134011d249524df0665a5159172e4",
+      "journal": "https://github.com/pH34r-pH/Portfolio/issues/141#issuecomment-8100919490",
+      "checks_evidence": "https://github.com/pH34r-pH/Portfolio/actions/runs/51982813045",
+      "evidence": "All ten audits and Lighthouse passed. The separate staging readback verified 1,900 files and four views. Pages loaded, but the scanner reported eight stylesheet errors. The first #186 correction failed the direct file preview.",
+      "remaining": "Verify both direct preview and the new hosted candidate together. Preserve independent human signoff and publication gates."
+    },
+    {
+      "at": "2026-12-26T19:05:07.345+00:00",
+      "task": "wardriver-548",
+      "status": "clear_fixture_builds_verified",
+      "pull_request": 886,
+      "head": "624c436fb197f34f9d111c09be1080619379c7f0",
+      "merge_commit": "22e7738bdfc3c3bc15eff8c734f0c3f0feb8c89a",
+      "journal": "https://github.com/pH34r-pH/blue-swallow-wardriver/issues/548#issuecomment-8098852308",
+      "checks_evidence": "https://github.com/pH34r-pH/blue-swallow-wardriver/actions/runs/51985399524",
+      "evidence": "All 398 local host tests passed. Both debug pairs built and their packages, matching signatures and test-only DEX placement were checked. Six main workflows passed including private development pair readback.",
+      "remaining": "Run the clear fixture on a clean authorized API 36 target. Verify physical behavior, receiver and worker timing separately."
+    },
+    {
+      "at": "2026-12-26T19:05:19.511+00:00",
+      "task": "fleet-1612",
+      "status": "runner_preflight_qualification_verified",
+      "pull_request": 1832,
+      "head": "65b2f3cba23ae5e7edbde7b298a3693b8fc41411",
+      "merge_commit": "421a625bf90993cb499f857f4c48c215b795e57d",
+      "journal": "https://github.com/pH34r-pH/long-haul-fleet/issues/1612#issuecomment-8099971925",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/51987564347",
+      "evidence": "The archive now checks the inner preflight against the worker, local probe, profile, service identity and ordered minimum tool versions before writing. Six main workflows passed. Each Linux baseline ran 209 tests with 44 skips, including the now discoverable preflight cases.",
+      "remaining": "Keep actual host and runner resolver measurements, any authorized repair, protected operations and independent receipt replay separate."
+    },
+    {
+      "at": "2026-12-26T19:05:21.775+00:00",
+      "task": "lh-248-interchange",
+      "status": "authenticated_policy_context_verified",
+      "pull_request": 471,
+      "head": "710a4d69b477bc12f98567b9696815713c1eaf0b",
+      "merge_commit": "f3a916870acbbe0773652435242b89a6fa00eef1",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8100154219",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/51987818030",
+      "evidence": "All six main workflows passed with 2,063 Linux tests passing twice. Local mutual TLS and synthetic Compiler and Nacre checks exercised policy decisions at consumer boundaries.",
+      "remaining": "Real source authority and evidence of independent enforcement must accompany any real source. Check provenance, quality and privacy graph mappings."
+    },
+    {
+      "at": "2026-12-26T19:05:23.618+00:00",
+      "task": "lh-248-interchange",
+      "status": "capture_binding_verified",
+      "pull_request": 472,
+      "head": "5cbff45f0a28e83c9608a1c42c8ab26e602ef8ee",
+      "merge_commit": "a4303f35675812d3db80e4c54ddeaf2ba20d1802",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8100715227",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/51991357259",
+      "evidence": "All six main workflows passed. Seventeen capture tests and two Linux passes of 2,080 tests covered source and capture binding.",
+      "remaining": "Preserve exact capture pins and explicit unknowns when verifying native policy decisions. No source permission follows from this result."
+    },
+    {
+      "at": "2026-12-26T19:05:25.471+00:00",
+      "task": "compiler-150",
+      "status": "final_attempt_archive_verified",
+      "pull_request": 230,
+      "head": "b69363448c323720ec4e2538781342227022dfde",
+      "merge_commit": "e8f64b9d6313b7591b007a4b3b1c3ad8f04be263",
+      "journal": "https://github.com/pH34r-pH/experiment-compiler/issues/150#issuecomment-8100691813",
+      "checks_evidence": "https://github.com/pH34r-pH/experiment-compiler/actions/runs/51991376300",
+      "evidence": "Both main workflows passed. PR and main worker archives each bound all 47 members to the final plan and rejected 16 altered cases. The original plan was identical across separately identified attempts.",
+      "remaining": "These synthetic drafts have no scientific disposition. Independently check evaluator profiles and packets while preserving the historical trace verifier."
+    },
+    {
+      "at": "2026-12-26T19:05:27.411+00:00",
+      "task": "arcc-17",
+      "status": "staging_verification_and_same_site_redeployment",
+      "pull_request": 29,
+      "head": "0576a5744b21c9028bbc06f6a4b5ee7a3968a4aa",
+      "merge_commit": "c9d3e505876fe95faf78ea497a9a81ea91393fee",
+      "journal": "https://github.com/pH34r-pH/agent-readable-calling-card/issues/17#issuecomment-8100819299",
+      "checks_evidence": "https://github.com/pH34r-pH/agent-readable-calling-card/actions/runs/51993423181",
+      "evidence": "All 52 main tests and governance passed. Explicit authority covered identical landing page and Studio bytes only. Both Pages artifacts contained the same four files, the workflow was unchanged and deployment 8867432962 succeeded at the same URL.",
+      "remaining": "No card or recipe was published. Release signing, candidate verification, live readback and independent web and assistant observations remain separate."
+    },
+    {
+      "at": "2026-12-26T19:13:00.270+00:00",
+      "task": "lh-248-interchange",
+      "status": "native_consumer_and_context_verified",
+      "pull_request": 473,
+      "head": "e65476d94780ec5c124bde72f976dea9f7934d03",
+      "merge_commit": "9ddfa8c75582c7b1c5de6b5277228920d1ef008c",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/248#issuecomment-8101092421",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/51994032571",
+      "evidence": "Two synthetic native policies agreed with the canonical evaluator. Real local mutual TLS tested purpose-free calls and uncertain audience claims. All six main workflows passed. Linux passed 2,105 tests twice.",
+      "remaining": "Qualify private facts separately and review remaining profile evidence. Neither an informational action reference nor a projection grants data access."
     }
   ]
 }
