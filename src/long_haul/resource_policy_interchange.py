@@ -9,6 +9,7 @@ from typing import Any
 from .resource_policy_models import (
     RESOURCE_POLICY_PROFILE_ID,
     AuthorityClass,
+    ProvenanceActivity,
     ResourcePolicyProfile,
     canonical_json,
 )
@@ -139,11 +140,12 @@ def import_evidence_policy(
         f"{_MEDIA_TOKEN}/{_MEDIA_TOKEN}", media_type or ""
     ):
         raise ValueError("expected the exact evidence media type")
-    _check_generation(profile, activity_id)
+    reviewed_generation(profile, activity_id)
     return profile
 
 
-def _check_generation(profile: ResourcePolicyProfile, activity_id: str) -> None:
+def reviewed_generation(profile: ResourcePolicyProfile, activity_id: str) -> ProvenanceActivity:
+    """Return the unique generator bound to this resource and its exact source set."""
     matches = [a for a in profile.provenance if a.activity_id == activity_id]
     if len(matches) != 1 or not activity_id.strip():
         raise ValueError("expected one reviewed evidence activity")
@@ -157,3 +159,4 @@ def _check_generation(profile: ResourcePolicyProfile, activity_id: str) -> None:
         parents.add(profile.redacted_from)
     if not all(p.strip() for p in parents) or parents != set(activity.used):
         raise ValueError("evidence activity inputs must match the declared sources")
+    return activity
