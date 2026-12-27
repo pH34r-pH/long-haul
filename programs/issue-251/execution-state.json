@@ -6,7 +6,7 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-27T03:25:19.000+00:00",
+    "updated_at": "2026-12-27T06:40:12.000+00:00",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
@@ -24,9 +24,9 @@
         "state": "check_candidate_performance_and_retention"
       },
       {
-        "repository": "pH34r-pH/nacre-recall",
-        "task": "nacre-24",
-        "state": "verify_current_launch_authority_and_recall"
+        "repository": "pH34r-pH/domain-scaling-lab",
+        "task": "dsl-842",
+        "state": "verify_corpus_admission_and_claim_evidence"
       }
     ]
   },
@@ -262,7 +262,7 @@
           "repository": "pH34r-pH/long-haul",
           "issue": 64,
           "status": "in_progress",
-          "scope": "Known-answer timing in #460 and #462. Paired accounting and verification counts in #463 and #468. Interrupted retry in #469. Real-model admission and controlled workloads still depend on #245.",
+          "scope": "Known-answer timing in #460 and #462. Paired accounting and verification counts in #463 and #468. Interrupted retry in #469. Real-model admission and controlled workloads still depend on #245. PR #487 adds ordered synthetic comparison. Real-model use remains gated.",
           "depends_on": [
             "lh-243-evaluator",
             "lh-244-pi-trace",
@@ -335,7 +335,7 @@
           "repository": "pH34r-pH/long-haul-fleet",
           "issue": 1612,
           "status": "in_progress",
-          "source_only": "PRs #1823, #1825 and #1826 cover ordinary admission, inventory and recovery. PRs #1827, #1829 and #1830 cover workflow declarations and recovery identity. Live assignment, grants and recovery proof remain open. The original dispatch checks are offline. PRs #1833 and #1834 verify explicit receipt paths and Kestrel workflow coverage. Service-specific receipt adoption and protected integration remain open.",
+          "source_only": "PRs #1823, #1825 and #1826 cover ordinary admission, inventory and recovery. PRs #1827, #1829 and #1830 cover workflow declarations and recovery identity. Live assignment, grants and recovery proof remain open. The original dispatch checks are offline. PRs #1833 and #1834 verify explicit receipt paths and Kestrel workflow coverage. Service-specific receipt adoption and protected integration remain open. PRs #1835 through #1839 cover Android preflight, Personal Algorithm health, stalled cleanup, MCP package identity and exact verifier attempts. Live proof is still missing.",
           "depends_on": [
             "lh-243-evaluator",
             "lh-245-security"
@@ -484,7 +484,7 @@
           "repository": "pH34r-pH/domain-scaling-lab",
           "issue": 842,
           "status": "in_progress",
-          "source_only": "PR #998 checks a CPU attention fixture and TL-001 UTF-8 readback. PR #999 checks the retained optimizer comparison. The admission discrepancy and incomplete claim scopes remain open.",
+          "source_only": "PR #998 checks a CPU attention fixture and TL-001 UTF-8 readback. PR #999 checks the retained optimizer comparison. The admission discrepancy and incomplete claim scopes remain open. PR #1005 requires reviewed per-source, partition, retention and contamination evidence before registered learning studies. Cross-consumer and promotion qualification remain open.",
           "depends_on": [
             "compiler-150"
           ],
@@ -567,7 +567,7 @@
           "issue": 24,
           "status": "in_progress",
           "baseline_commit": "b4bb4f436f6b5329f8178aea05dd4c960befeb3b",
-          "scope": "PR #36 invalidates recall and capture on a changed launch projection. A host still needs to provide current decisions. The synthetic scorecard does not measure real task contribution.",
+          "scope": "PR #36 invalidates recall and capture on a changed launch projection. A host still needs to provide current decisions. The synthetic scorecard does not measure real task contribution. PR #37 times all treatments and #38 retains exact paired gains and losses. Real task evidence is still required.",
           "depends_on": [
             "compiler-150",
             "lh-64-pilot"
@@ -604,7 +604,7 @@
           "issue": 25,
           "status": "in_progress",
           "baseline_commit": "f52a83a5a565d92d8277587e00759f1c4fbee847",
-          "scope": "Client and Fleet service fixtures cover signup closure, deadlines and organizer expiry. Qualify the disposable service with storage before relying on the complete lifecycle.",
+          "scope": "Client and Fleet service fixtures cover signup closure, deadlines and organizer expiry. Qualify the disposable service with storage before relying on the complete lifecycle. Fleet #1837 also verifies cleanup failure when processing stalls.",
           "depends_on": [
             "fleet-1612"
           ],
@@ -654,7 +654,7 @@
           ],
           "external_gate": "protected_publication",
           "acceptance": "One publication contract governs source, provenance, accessibility, performance, browser evidence, and promotion.",
-          "scope": "PRs #186 and #188 verify stylesheet packaging and the finished browser candidate. Retain release-specific performance and review evidence before promotion."
+          "scope": "PRs #186 and #188 verify stylesheet packaging and the finished browser candidate. Retain release-specific performance and review evidence before promotion. PR #190 measures the finished bundle. Independent replay corroborates the mobile home warning. Retention and human review remain open."
         },
         {
           "id": "book-5",
@@ -4250,6 +4250,160 @@
       "source_review_sha256": "b11dbd6e410ca85e11f7faeef730ac8758c5ac4717e79df9884aef39eb2e5bbc",
       "evidence": "Reviewed all 38 scopes at their default branch revisions. All 24 profiles passed pinned validation. Eleven task scopes are complete, 21 remain in progress and six remain queued. Only #248 changed state.",
       "remaining": "This is an interim checkpoint. Worker, study, data, approval, physical and protected-service gates still apply. Keep the development pause active."
+    },
+    {
+      "at": "2026-12-27T06:40:01.000+00:00",
+      "task": "fleet-1612",
+      "status": "preflight_map_reconciled",
+      "pull_request": 1835,
+      "head": "d0d714f3cb28c33022c27b159b2533c54265be24",
+      "merge_commit": "7536fda65e8e23d4b1a56a29439b0674c09e886b",
+      "tree": "f6ebc945d94378210187ec6162a279ab3f39647d",
+      "journal": "https://github.com/pH34r-pH/long-haul-fleet/issues/1612#issuecomment-8111115689",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/52050993929",
+      "evidence": "The map and tests identify the existing Android preflight workflow. It remains manual and ineligible for installation.",
+      "remaining": "Obtain independent operator and enrolled hardware evidence before installation."
+    },
+    {
+      "at": "2026-12-27T06:40:02.000+00:00",
+      "task": "program-final-reconcile",
+      "status": "review_snapshot_verified",
+      "pull_request": 486,
+      "head": "63b8e208d86c4637e79000f787ab820269db3a80",
+      "merge_commit": "c1db1fac0035fab93dff852eb4bbd8969079b928",
+      "tree": "dccafcf0d9c5e3b1cf54befd7195dfb914481ddf",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8112476938",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/52051718026",
+      "evidence": "Verified 134 transitions, all 122 earlier entries unchanged and all 38 task keys retained. All six main workflows passed.",
+      "remaining": "Keep the remaining owner, rollout, device and study gates open."
+    },
+    {
+      "at": "2026-12-27T06:40:03.000+00:00",
+      "task": "nacre-24",
+      "status": "treatment_timing_verified",
+      "pull_request": 37,
+      "head": "bc2cedad1bfba3c64d8a19b350866fc9cac32bf8",
+      "merge_commit": "8db227ef5103e272c65c45e47e11a010f17ecd5c",
+      "tree": "8c0bcd056084eb9958e2590b0b6d562d5c7e2513",
+      "journal": "https://github.com/pH34r-pH/nacre-recall/issues/24#issuecomment-8111115356",
+      "checks_evidence": "https://github.com/pH34r-pH/nacre-recall/actions/runs/52052081444",
+      "evidence": "Both local Python suites passed 135 cases and ten Pi checks passed. Candidate and merged readbacks agreed on the same 14 source modules and synthetic treatments.",
+      "remaining": "Require independent permissions, genuine task contribution, accepted capture and longitudinal regret evidence."
+    },
+    {
+      "at": "2026-12-27T06:40:04.000+00:00",
+      "task": "fleet-1612",
+      "status": "health_receipts_reconciled",
+      "pull_request": 1836,
+      "head": "3f1afae8ca2c60adcf674bcf3cbd64a2c18c658f",
+      "merge_commit": "59886db3a3d19f879d5b03092055b26b50d4252e",
+      "tree": "ded07f90496b543346240d7ea55e59e5874b57a8",
+      "journal": "https://github.com/pH34r-pH/long-haul-fleet/issues/1612#issuecomment-8111279226",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/52052904669",
+      "evidence": "The writer and archive require the observed healthy status and reject contradictory success. The focused 22 tests passed on Windows, Linux and main.",
+      "remaining": "Separate signed-in health, protected deployment and rollback readback remain outstanding."
+    },
+    {
+      "at": "2026-12-27T06:40:05.000+00:00",
+      "task": "lh-64-pilot",
+      "status": "repository_comparison_verified",
+      "pull_request": 487,
+      "head": "eca0c1e65c1eefddb297a60cf26a882d3e0a1eee",
+      "merge_commit": "68f483df2b3b4c0c621442b571cd10909f788164",
+      "tree": "13225ccd61e288525b2561fcdb45f80e3c83d2a1",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8112258502",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/52057360878",
+      "evidence": "Forty-two focused tests and two main suite runs of 2,375 passes each verified plan and assignment identity, equal task weights and incomplete evidence handling.",
+      "remaining": "Require #245, preregistration and independent review of new assignments. No competence result follows from this check."
+    },
+    {
+      "at": "2026-12-27T06:40:06.000+00:00",
+      "task": "fleet-1612",
+      "status": "disposable_storage_verified",
+      "pull_request": 1837,
+      "head": "8bb89b822ee088a2fd9eb86bfe07e4d6f9672ba1",
+      "merge_commit": "25c7ecd0d39204b8b1c93540488981fec743b46d",
+      "tree": "892ca2ceed123bc7d04f494fcc675d07f93b6a81",
+      "journal": "https://github.com/pH34r-pH/jam-day/issues/25#issuecomment-8112268266",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/52058407133",
+      "evidence": "The Jam Day fixture passed on three revisions using the real SDK and disposable storage. Visibility expiry, restored rows, concurrent updates and 100 plus 1 batches behaved as required. Thirteen Jam Day tests passed.",
+      "remaining": "Await the organizer decision on real deadlines, withdrawals and copies. No tenant or production change occurred."
+    },
+    {
+      "at": "2026-12-27T06:40:07.000+00:00",
+      "task": "nacre-24",
+      "status": "paired_outcomes_verified",
+      "pull_request": 38,
+      "head": "12631a3c6e72d78f72e856e9b8dc5e1c9ff67a5f",
+      "merge_commit": "332a30f96e45cf3c5e86c4c426bf4e12f1f1e992",
+      "tree": "47eafd58d6c7f55005b732c8c378f0d63e283fb8",
+      "journal": "https://github.com/pH34r-pH/nacre-recall/issues/24#issuecomment-8112729337",
+      "checks_evidence": "https://github.com/pH34r-pH/nacre-recall/actions/runs/52061872605",
+      "evidence": "PR and main each passed 138 tests on Python 3.11 and 3.12 and ten Pi cases. Both retained results agreed across sixteen independently recounted comparisons, including gains and losses.",
+      "remaining": "The synthetic host refreshed and withdrew the local projection. A live caller, contribution, capture and regret still require independent qualification."
+    },
+    {
+      "at": "2026-12-27T06:40:08.000+00:00",
+      "task": "fleet-1612",
+      "status": "mcp_observation_verified",
+      "pull_request": 1838,
+      "head": "3090ffa48ae83854d71d0084bb56fa75d15c44bb",
+      "merge_commit": "18698f120a23025022b2f0d2aa06674dc4c0fa66",
+      "tree": "2e3c57af9e5d6dad402b9889282968b8e7ab7a32",
+      "journal": "https://github.com/pH34r-pH/long-haul-fleet/issues/1612#issuecomment-8113004604",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/52063309531",
+      "evidence": "Both smoke suites exercised eleven new checks. The network-disabled Linux replay of both revisions matched one synthetic receipt and rejected seven invalid cases. All six main workflows passed.",
+      "remaining": "The manual workflow still needs protected read access. Authenticated invocation, running package bytes, retained evidence and recovery require separate review."
+    },
+    {
+      "at": "2026-12-27T06:40:09.000+00:00",
+      "task": "portfolio-141",
+      "status": "candidate_performance_verified",
+      "pull_request": 190,
+      "head": "086f996f97b6a0200373b74402ac727fe1f252f9",
+      "merge_commit": "e5d8723d9d3f6103b5e37ac5e568dbab94f696e0",
+      "tree": "550310ae4c65f410e29aae8cb9a756ffa6fcddd1",
+      "journal": "https://github.com/pH34r-pH/Portfolio/issues/141#issuecomment-8113927466",
+      "checks_evidence": "https://github.com/pH34r-pH/Portfolio/actions/runs/52063103728",
+      "evidence": "Both main workflows passed. The retained main artifact passed 1,912 file checks, 64 export checks and the 64 missing-export negatives. The hosted measurement validated all 24 reports without transfer violations. Local replay of that same artifact independently validated 24 reports and four browser captures.",
+      "remaining": "The mobile home warning remains. Preserve the evidence under approved retention, complete independent visual and accessibility review, and require protected promotion and recovery evidence. No publication occurred."
+    },
+    {
+      "at": "2026-12-27T06:40:10.000+00:00",
+      "task": "fleet-1612",
+      "status": "exact_verifier_attempt_verified",
+      "pull_request": 1839,
+      "head": "2c3256c12ef7a78fa79c5d8a5bec4147e1a67d34",
+      "merge_commit": "1f0608dd7e53ebea8ea019f60c83e9a5d25a8a6e",
+      "tree": "002bb9e20a22986d84ac5f3dbacce462ea5109d2",
+      "journal": "https://github.com/pH34r-pH/long-haul-fleet/issues/1612#issuecomment-8113973630",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul-fleet/actions/runs/52069345991",
+      "evidence": "All five main workflows passed. The 36 local writer, archive and workflow tests include a later failed rerun, a wrong attempt and a selected failed rerun. The writer now verifies the exact event attempt and repeats the archive checks.",
+      "remaining": "Protected proof transfer, live receipt coverage, service health, recovery and promotion still require authorized evidence. No live writer was invoked."
+    },
+    {
+      "at": "2026-12-27T06:40:11.000+00:00",
+      "task": "dsl-842",
+      "status": "registered_corpus_admission_verified",
+      "pull_request": 1005,
+      "head": "5137b1f76f5d5a1701a7502843e69bc590b363ce",
+      "merge_commit": "d0f088a894f225c95fa345e9ef2886d58e5a6e2c",
+      "tree": "52c5b08a3c9c3835ce12dd2fc55a5a84b5e34685",
+      "journal": "https://github.com/pH34r-pH/domain-scaling-lab/issues/842#issuecomment-8114016707",
+      "checks_evidence": "https://github.com/pH34r-pH/domain-scaling-lab/actions/runs/52069189128",
+      "evidence": "All three main workflows passed. Local Windows verification passed 1,540 tests with 38 subtests, 98 skips and one expected failure. The 80 focused checks included Compiler compatibility. The synthetic unreviewed learning study reproduced the gap on the previous revision. Source-specific use, time, partition, retention and contamination now gate the registered runner. Failed attempts remain recorded.",
+      "remaining": "Verify coverage for remaining consumers and stale claim links at promotion. Require independent evidence before advancing studies. No corpus acquisition, training, publication or live GPU dispatch occurred."
+    },
+    {
+      "at": "2026-12-27T06:40:12.000+00:00",
+      "task": "program-final-reconcile",
+      "status": "source_review_checkpoint",
+      "baseline_commit": "68f483df2b3b4c0c621442b571cd10909f788164",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8114050589",
+      "source_review": "programs/issue-251/evidence/task-review-20261227-batch2.json",
+      "source_review_sha256": "ed55add1b1b8eb7853e1aa9a886484f58bbf92b661db280012d2ffa89a482ffa",
+      "evidence": "Reviewed 38 scopes against 24 checked default branches. 11 are complete. 7 require code or integration, 5 require further evidence, 7 await an owner or approved input, 2 need hardware and 6 remain queued. No task or issue was closed by this checkpoint.",
+      "remaining": "Keep the pause active. Source verification alone cannot clear study, owner, device, service, promotion or independent-review gates."
     }
   ]
 }
