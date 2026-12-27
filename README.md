@@ -100,10 +100,10 @@ Report sensitive problems according to [SECURITY.md](SECURITY.md). Research use 
 
 Licensed under Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-## Research publication boundary
+## Publishing research evidence
 
-Long Haul owns runtime/scheduler/reusable-system semantics; source-owned experiment science stays in the existing research/evidence pipeline. Experiment Compiler provides exact portable experiment identity and `experiments.tyharbin.com` provides the live inspect/verify/reproduce surface.
+Long Haul schedules and runs work. The study owner defines the protocol, interprets the results and reviews what may be shared. Experiment Compiler identifies the exact package and provides the [reproduction site](https://experiments.tyharbin.com).
 
-When a study is deliberately finalized for archival publication, the source owner may promote the **exact reviewed finalized bytes** to [pH34r-pH/compiled-experiments](https://github.com/pH34r-pH/compiled-experiments). That repository preserves immutable release lineage and hands a human-reviewed GitHub Release to Zenodo for DOI archival. Long Haul does not mint DOIs, rebuild archived packages, or treat archive/DOI presence as scientific or production qualification.
+After disclosure review, the owner can submit the same package bytes to [Compiled Experiments](https://github.com/pH34r-pH/compiled-experiments). A human must approve the release before Zenodo can archive it and issue a DOI. The DOI records provenance. Scientific conclusions and production approval require separate evidence.
 
-Cross-repository integration is tracked in [compiled-experiments#1](https://github.com/pH34r-pH/compiled-experiments/issues/1).
+See the [repository map](docs/repository-map.md) and [archive integration issue](https://github.com/pH34r-pH/compiled-experiments/issues/1).

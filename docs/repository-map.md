@@ -76,14 +76,12 @@ The current CI-equivalent source checks are in [`ci.yml`](../.github/workflows/c
 
 The guard is intentionally changed-file-only: living Markdown is checked for style and actual relative links; explicit historical/scientific roots are preserved. Artifact prevention applies to added, renamed, and copied paths, rejecting incidental cache/temp paths even below those roots; ordinary modifications to baseline artifacts are deliberately skipped. It does not inventory or duplicate the repository map. Tool versions are pinned in the workflow (`markdownlint-cli2` 0.18.1 and `lychee` 0.20.1).
 
-### External research-publication surfaces
+### Research and publication responsibilities
 
-These are integrations, not Long Haul implementation directories:
+- Domain Scaling Lab owns the study protocol and evidence for experiments maintained there.
+- Experiment Compiler defines the package and its lifecycle and maintains the reproduction site.
+- Fleet controls access to physical workers and retains their qualification evidence.
+- Compiled Experiments preserves reviewed package bytes and release history. A human approves archival publication.
+- Portfolio and Research Notes explain published results and link to the supporting evidence.
 
-- `pH34r-pH/domain-scaling-lab` owns shared scientific ontology/evidence programs when a Long Haul research line is run there.
-- `pH34r-pH/experiment-compiler` owns portable Compiled Experiment identity/lifecycle and the live `experiments.tyharbin.com` projection.
-- `pH34r-pH/long-haul-fleet` owns private physical execution/qualification authority.
-- `pH34r-pH/compiled-experiments` owns exact-byte public archival releases after source-owner disclosure review; its GitHub Release may then be archived by Zenodo for a DOI.
-- Portfolio/Research Notes own public explanation and backlinks.
-
-Do not copy any of those registries or authorities into the scheduler/runtime model. An archival release is an immutable provenance link only.
+Keep scheduling decisions independent of publication status. An archived package or a DOI cannot authorize a worker, validate a scientific claim or approve a deployment.
