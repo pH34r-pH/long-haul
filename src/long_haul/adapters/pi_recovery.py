@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 from typing import Literal
@@ -16,7 +17,11 @@ from ..work.repository_models import DigestReference, FrozenProjection, content_
 
 class PiWorkerRecovery(FrozenProjection):
     attempt: HarnessAttempt
-    container_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    container_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    operation: str = Field(pattern=r"^[0-9a-f]{32}$")
+    client_uncertain: bool = False
+    workspace_identity: tuple[int, int]
+    control_identity: tuple[int, int]
     workspace: Path = Field(repr=False)
     control: Path = Field(repr=False)
     environment: DigestReference
@@ -39,14 +44,48 @@ def retain_recovery(receipt: PiWorkerRecovery):
     return path
 
 
+def directory_identity(path: Path) -> tuple[int, int]:
+    metadata = path.lstat()
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise ValueError("staging root must be a directory")
+    return metadata.st_dev, metadata.st_ino
+
+
+def discard_staging(receipt: PiWorkerRecovery):
+    for root, expected in ((receipt.workspace, receipt.workspace_identity),
+                           (receipt.control, receipt.control_identity)):
+        try:
+            actual = directory_identity(root)
+        except FileNotFoundError:
+            continue  # A previous attempt may already have removed this tree.
+        if actual != expected:
+            raise ValueError("worker staging ownership changed")
+        root.chmod(0o700)
+        shutil.rmtree(root)
+
+
+def container_present(executor, container_id: str) -> bool:
+    result = executor._control("container", "ls", "--all", "--no-trunc", "--filter",
+                               "id=" + container_id, "--format", "{{.ID}}").strip()
+    if result not in ("", container_id):
+        raise ValueError("worker removal observation is ambiguous")
+    return bool(result)
+
+
 def recover_worker(executor, receipt_path: Path) -> HarnessCleanup:
-    """Explicit retry; no result, candidate or reuse right exists until rm succeeds."""
-    receipt = PiWorkerRecovery.model_validate_json(receipt_path.read_bytes())
-    if receipt.environment.digest != executor.environment.fingerprint:
-        raise ValueError("recovery requires the exact worker environment")
-    executor._control("rm", "--force", "--volumes", receipt.container_id)
-    evidence = {"recovery": content_digest(receipt_path.read_bytes()), "container": receipt.container_id,
-                "removed": True, "environment": executor.environment.fingerprint}
+    """Retry only the operation held by the trusted executor, never an imported path alone."""
+    receipt = executor.pending_recovery
+    if (receipt is None or not executor._cleanup_pending or receipt_path != executor.recovery_path
+            or receipt.environment.digest != executor.environment.fingerprint
+            or receipt_path.read_bytes() != receipt.model_dump_json().encode()):
+        raise ValueError("unrecognized worker recovery receipt")
+    if receipt.client_uncertain:
+        raise ValueError("unconfirmed host control operation requires operator reconciliation")
+    if receipt.container_id and container_present(executor, receipt.container_id):
+        executor._remove(receipt.container_id, confirm=True)
+    discard_staging(receipt)
+    evidence = {"recovery": receipt.fingerprint, "container": receipt.container_id,
+                "absent": True, "staging_removed": True, "environment": executor.environment.fingerprint}
     cleanup = HarnessCleanup(
         attempt_id=receipt.attempt.attempt_id, session_id=receipt.attempt.session_id,
         boundary="sandbox", process_tree_stopped=True,
@@ -54,10 +93,24 @@ def recover_worker(executor, receipt_path: Path) -> HarnessCleanup:
             json.dumps(evidence, sort_keys=True).encode(),
         )),
     )
-    receipt.control.chmod(0o700)
-    shutil.rmtree(receipt.workspace)
-    shutil.rmtree(receipt.control)
-    # Keep immutable failed-state receipt and append the observed cleanup proof.
-    (receipt_path.parent / "cleanup.json").write_text(cleanup.model_dump_json())
+    _publish_cleanup(receipt_path.parent, cleanup.model_dump_json().encode())
     executor.recovery_path = None
     return cleanup
+
+
+def _publish_cleanup(root: Path, data: bytes):
+    """Publish only complete proof bytes. A failed write must permit a fresh retry."""
+    path = root / "cleanup.json"
+    fd, temporary = tempfile.mkstemp(dir=root)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            if path.is_symlink() or path.read_bytes() != data:
+                raise ValueError("conflicting worker cleanup receipt") from None
+    finally:
+        os.unlink(temporary)

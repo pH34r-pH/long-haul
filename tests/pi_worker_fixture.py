@@ -86,7 +86,8 @@ def worker_setup(tmp_path, plan, *, seconds=20, select_base=False, task=_arithme
         inherited.pop(key)
     inherited["limits"]["wall_seconds"] = seconds
     inherited["limits"]["max_output_bytes"] = 262144
-    worker = DockerGVisorPiWorker(PiWorkerEnvironment(**inherited), Path(os.environ["LONG_HAUL_RUNSC"]), assets)
+    worker = DockerGVisorPiWorker(PiWorkerEnvironment(**inherited), Path(os.environ["LONG_HAUL_RUNSC"]), assets,
+                                 workspace_root=Path(os.environ["LONG_HAUL_PI_WORKSPACE"]))
     root, base, evaluator, work = task(tmp_path, DockerGVisorSandbox.implementation_reference())
     path, = work.allowed_paths
     work.budget.max_attempts = 2

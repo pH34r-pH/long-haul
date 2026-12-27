@@ -15,6 +15,7 @@ from ..work.progress import ProgressMonitor, ProgressPolicy
 from ..work.repository_models import DigestReference
 from .harness_trace import TraceAdmissionDenied, TraceArgumentsInvalid
 from .pi_admission import PiToolAdmission, WorkerPromptAdmission, regular_contents
+from .pi_security import record_decision
 from .pi_trajectory import PiTrajectoryProjector
 
 
@@ -35,6 +36,7 @@ class PiCodingHarness:
         self.identity = normalizer.attempt.harness
         self.projector = PiTrajectoryProjector(normalizer, max_pending=1)
         self.guard = PiToolAdmission(normalizer, registry)
+        self.worker_decisions = []
         self.worker, self.send, self.receive, self.prompt = worker, send, receive, prompt
         self._started = False
         self._responses = {}
@@ -127,7 +129,8 @@ class PiCodingHarness:
             if self.projector.state.cancel_requested:
                 raise TraceAdmissionDenied("cancelled attempt cannot admit another operation")
             try:
-                self.guard.authorize(record, self.worker, now)
+                admission = self.guard.authorize(record, self.worker, now)
+                record_decision(self, record, "authorized", admission)
             except Exception:
                 self.send({"type": "extension_ui_response", "id": record.get("id"), "confirmed": False})
                 raise
@@ -157,14 +160,19 @@ class PiCodingHarness:
         if self.projector.state.terminal is not None:
             return ()
         start = len(self.projector.events)
+        record = None
         try:
             record = self.receive()
             if record is None:
                 return ()
             self._record(record, now, monotonic_ns)
         except TraceAdmissionDenied:
+            if isinstance(record, dict) and record.get("type") in ("extension_ui_request", "tool_execution_start"):
+                record_decision(self, record, "policy_denied")
             self.projector._terminate("policy_denied", now, monotonic_ns)
         except (ValueError, TypeError, KeyError):
+            if isinstance(record, dict) and record.get("type") in ("extension_ui_request", "tool_execution_start"):
+                record_decision(self, record, "invalid_request")
             self.projector._terminate("protocol_error", now, monotonic_ns)
         observed = self.projector.events[start:]
         for event in observed:

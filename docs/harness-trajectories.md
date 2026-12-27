@@ -89,7 +89,8 @@ capabilities; a narrow test capability cannot silently become native Bash.
 
 ## Writable worker profile
 
-`DockerGVisorPiWorker` extends the maintained evaluator executor's Docker control,
+The [repository-worker-v1 profile](repository-worker-v1.md) requires a dedicated
+bounded workspace mount. `DockerGVisorPiWorker` extends the evaluator's Docker control,
 verified gVisor bundle, containment arguments, inspection, and attach/cleanup
 seams. Its distinct environment declares read/write workspace access. Evaluation
 keeps its separate read-only Python profile. Both require at least 128 host tasks
@@ -165,14 +166,14 @@ cleanup failure produces no such result. Trusted Git object construction merges
 stopped projected bytes with the frozen base, preserving unprojected files, then
 reuses the existing exact candidate freeze and independent evaluator.
 
-If removal cannot be confirmed, the worker retains its workspace/control trees
-and an owner-only private recovery receipt naming the exact container, attempt
-and environment. The caller must keep the lease held; the executor refuses new
-work or workspace reuse. Explicit `recover()` retries removal and returns the
-existing HarnessCleanup proof only after observed success, then removes the
-staging trees. The failed-state receipt remains immutable beside the recovery
-proof. Recovery paths and container-management details do not enter ordinary
-semantic history.
+If removal or staging disposal cannot be confirmed, hold the lease and quarantine
+the operation. The executor refuses reuse and tries to persist an owner-only
+recovery record. The same executor can retry known cleanup with `recover()`.
+It verifies the record against live ownership, checks container absence and
+disposes of the identified staging trees before publishing cleanup proof.
+An ambiguous creation or host-client shutdown requires operator reconciliation.
+A receipt alone cannot authorize cleanup after restart. Private paths and
+container-management details stay outside ordinary semantic history.
 
 ## Finish and resume
 
