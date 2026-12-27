@@ -136,6 +136,38 @@ estimate or held-out performance claim. Multi-attempt campaigns, actual
 resource measurements, ablations and independent workload admission
 remain separate requirements.
 
+### Compare several frozen tasks
+
+Use [repository comparison](../src/long_haul/experiments/repository_comparison.py)
+to read a small, predeclared matched study after all selections are final.
+
+1. Review an independent protocol covering common value units, cost rules,
+   treatment definitions, stopping rules, eligibility and missing outcomes.
+   Retain a `DigestReference` to the reviewed bytes. A digest alone cannot
+   establish the protocol's contents, timing or the comparability of tasks.
+2. Before execution, retain `comparison_fingerprint(plans, protocol=protocol)`
+   with the ordered `RepositoryTaskPlan` records. Each plan fixes a work
+   contract, evaluator and complete A/B/E roster. Task digests must be
+   distinct even when their display names differ. Attempt IDs must be
+   unique across the study.
+3. Supply that pin as `expected_comparison_fingerprint` to
+   `summarize_repository_comparison`, along with the plans, every
+   observation and the protocol. The reader checks the plan before
+   consuming observations and reuses the single-task evidence checks.
+   Keep all reports and supporting receipts in the same private scope.
+
+Each task contributes one paired mean, irrespective of its replicate
+count. The strongest baseline is selected within that task across its
+replicates. An unknown task value withholds the overall mean, sample
+standard deviation and leave-one-task-out means. The per-task reports
+retain the observed costs, states and denominators. With one complete
+task the mean is available and between-task statistics stay absent.
+
+These [synthetic examples](../tests/test_repository_comparison.py) exercise
+unequal replicate counts, study changes and incomplete evidence. Spread
+and sensitivity describe this sample. Claims about other tasks still
+require an independently justified design and uncertainty analysis.
+
 ### Compare public and independent checks after the run
 
 After final selection and evaluation, trusted control can call
