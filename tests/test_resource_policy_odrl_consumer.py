@@ -11,6 +11,7 @@ from long_haul.resource_policy import (
     PolicyDecisionStatus,
     PolicyDuty,
     PolicyRule,
+    PrivacyProfile,
     ResourceAction,
     ResourceIdentity,
     ResourceLifecycle,
@@ -201,6 +202,14 @@ def test_scoped_synthetic_consumer_matches_canonical_evaluator(
 )
 def test_consent_and_authenticated_absence_for_one_instant(reviewed, change, expected):
     profile = reviewed[0]
+    profile.privacy = PrivacyProfile(
+        consent_references=["urn:fixture:consent"],
+        basis_review={
+            "review_reference": "urn:fixture:review",
+            "valid_from": NOW - timedelta(days=1),
+            "valid_until": NOW + timedelta(days=1),
+        },
+    )
     grant = profile.permissions[0]
     grant.purposes = []
     grant.principal_ids = ["synthetic"]

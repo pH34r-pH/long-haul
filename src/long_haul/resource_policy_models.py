@@ -12,6 +12,7 @@ from enum import Enum
 from typing import Any, Literal
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     Field,
     field_validator,
@@ -161,6 +162,23 @@ class ProvenanceActivity(BaseModel):
         return self
 
 
+class PrivacyBasisReview(BaseModel, extra="forbid", frozen=True):
+    """Joint validity of the basis and consent references in one reviewed policy."""
+
+    review_reference: str = Field(min_length=1)
+    valid_from: AwareDatetime
+    valid_until: AwareDatetime
+    withdrawn_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def positive_interval(self) -> PrivacyBasisReview:
+        if self.review_reference != self.review_reference.strip():
+            raise ValueError("review reference must not contain surrounding whitespace")
+        if self.valid_until <= self.valid_from:
+            raise ValueError("basis review requires a positive validity interval")
+        return self
+
+
 class PrivacyProfile(BaseModel):
     data_categories: list[str] = Field(default_factory=list)
     data_subjects: list[str] = Field(default_factory=list)
@@ -168,6 +186,7 @@ class PrivacyProfile(BaseModel):
     processing_operations: list[str] = Field(default_factory=list)
     legal_basis: list[str] = Field(default_factory=list)
     consent_references: list[str] = Field(default_factory=list)
+    basis_review: PrivacyBasisReview | None = None
     recipients: list[str] = Field(default_factory=list)
     storage_locations: list[str] = Field(default_factory=list)
     retention_until: datetime | None = None
@@ -176,8 +195,12 @@ class PrivacyProfile(BaseModel):
     measure_references: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def validate_retention(self) -> PrivacyProfile:
+    def validate_privacy(self) -> PrivacyProfile:
         _aware(self.retention_until, "retention_until")
+        if any(not ref or ref != ref.strip() for ref in (*self.legal_basis, *self.consent_references)):
+            raise ValueError("basis and consent references must be nonblank and trimmed")
+        if self.basis_review and not (self.legal_basis or self.consent_references):
+            raise ValueError("basis review must cover a legal basis or consent reference")
         return self
 
 

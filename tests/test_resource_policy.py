@@ -119,7 +119,51 @@ def test_unfulfilled_consent_duty_requires_consent():
     evaluator = ResourcePolicyEvaluator()
     assert evaluator.evaluate(policy, request()).status is PolicyDecisionStatus.REQUIRE_CONSENT
     allowed = request(fulfilled_duties=["consent-1"])
+    assert evaluator.evaluate(policy, allowed).status is PolicyDecisionStatus.REQUIRE_CONSENT
+    policy.privacy = PrivacyProfile(
+        consent_references=["urn:review:consent-1"],
+        basis_review={
+            "review_reference": "urn:review:1",
+            "valid_from": NOW,
+            "valid_until": NOW + timedelta(days=1),
+        },
+    )
+    assert evaluator.evaluate(policy, request()).status is PolicyDecisionStatus.REQUIRE_CONSENT
     assert evaluator.evaluate(policy, allowed).status is PolicyDecisionStatus.ALLOW
+
+
+@pytest.mark.parametrize("change", [
+    {"review_reference": " "}, {"valid_from": NOW.replace(tzinfo=None)},
+    {"valid_until": NOW}, {"valid_until": NOW - timedelta(seconds=1)},
+    {"withdrawn_at": NOW.replace(tzinfo=None)}, {"revoked": True},
+])
+def test_invalid_basis_reviews_are_rejected(change):
+    review = {"review_reference": "urn:review:1", "valid_from": NOW, "valid_until": NOW + timedelta(days=1)}
+    with pytest.raises(ValueError):
+        PrivacyProfile(legal_basis=["urn:fixture:basis"], basis_review={**review, **change})
+
+
+def test_cleanup_needs_a_separate_permission_after_basis_withdrawal():
+    policy = profile(permissions=[PolicyRule(rule_id="read", actions=[ResourceAction.READ])])
+    policy.privacy = PrivacyProfile(
+        legal_basis=["urn:fixture:basis"],
+        basis_review={
+            "review_reference": "urn:review:1", "valid_from": NOW - timedelta(days=1),
+            "valid_until": NOW + timedelta(days=1), "withdrawn_at": NOW,
+        },
+    )
+    evaluator = ResourcePolicyEvaluator()
+    cleanup = request(ResourceAction.DELETE, known_absent_context=("purpose",))
+    assert evaluator.evaluate(policy, cleanup).status is not PolicyDecisionStatus.ALLOW
+    policy.permissions.append(PolicyRule(rule_id="clean", actions=[ResourceAction.DELETE]))
+    assert evaluator.evaluate(policy, cleanup).status is PolicyDecisionStatus.ALLOW
+    read = request(ResourceAction.READ, known_absent_context=("purpose",))
+    assert evaluator.evaluate(policy, read).status is PolicyDecisionStatus.DENY
+    policy.permissions[-1].duties = [PolicyDuty(
+        duty_id="check", action="obtain-consent", description="for deletion", requires_consent=True,
+    )]
+    cleanup.fulfilled_duties = ["check"]
+    assert evaluator.evaluate(policy, cleanup).status is not PolicyDecisionStatus.ALLOW
 
 
 def test_stale_retracted_and_retention_expiry_fail_closed():

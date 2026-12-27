@@ -1,7 +1,7 @@
 """Admission tests for a deterministic, non-authorizing resource-facts export."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -106,14 +106,30 @@ def test_parent_consent_is_required_for_fact_admission():
     with pytest.raises(ValueError):
         export(root, sources=(parent,), pins=pins)
 
+    use = request(root.identity.resource_id, fulfilled_duties=["capture-consent"])
+    with pytest.raises(ValueError):
+        export(root, requested=use, sources=(parent,), pins=pins)
+    parent.privacy = PrivacyProfile(
+        consent_references=["urn:private:capture"],
+        basis_review={
+            "review_reference": "urn:private:admission", "valid_from": NOW,
+            "valid_until": NOW + timedelta(days=1), "withdrawn_at": NOW + timedelta(hours=1),
+        },
+    )
+    with pytest.raises(ValueError):
+        export(root, requested=use, sources=(parent,), pins=pins)
+    pins = source_pins(parent)
     raw, decision = export(
         root,
-        requested=request(root.identity.resource_id, fulfilled_duties=["capture-consent"]),
+        requested=use,
         sources=(parent,),
         pins=pins,
     )
-    assert raw
+    assert raw and b"urn:private:" not in raw
     assert decision.status is PolicyDecisionStatus.ALLOW
+    later = use.model_copy(update={"now": NOW + timedelta(hours=1)})
+    with pytest.raises(ValueError):
+        export(root, requested=later, sources=(parent,), pins=pins)
 
 
 @pytest.mark.parametrize(
@@ -203,6 +219,10 @@ def rich_profile():
     root.privacy = PrivacyProfile(
         data_categories=["urn:private:category"], data_subjects=["urn:private:person"],
         purposes=[PURPOSE], processing_operations=["dpv:Collect"], legal_basis=["urn:private:basis"],
+        basis_review={
+            "review_reference": "urn:private:admission", "valid_from": NOW,
+            "valid_until": NOW + timedelta(days=32),
+        },
         recipients=["urn:private:recipient"], storage_locations=["urn:private:storage"],
         retention_until=datetime(2027, 1, 25, tzinfo=UTC),
         risk_references=["urn:private:risk"], measure_references=["urn:private:measure"],

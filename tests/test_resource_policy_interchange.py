@@ -7,6 +7,7 @@ import yaml
 
 from long_haul.resource_policy import (
     PolicyDecisionStatus,
+    PrivacyProfile,
     ResourceAction,
     ResourcePolicyEvaluator,
     ResourcePolicyProfile,
@@ -95,6 +96,15 @@ def test_yaml_json_and_jsonld_share_the_exact_policy_identity(policy):
 
 def test_import_preserves_consent_and_final_policy_decision(policy):
     policy.privacy.deletion_required = False
+    policy.privacy = PrivacyProfile.model_validate({
+        **policy.privacy.model_dump(),
+        "basis_review": {
+            "review_reference": "urn:fixture:admission",
+            "valid_from": "2026-11-01T00:00:00Z",
+            "valid_until": "2026-12-01T00:00:00Z",
+            "withdrawn_at": "2026-11-28T00:00:00Z",
+        },
+    })
     received = import_policy_jsonld(
         export_policy_jsonld(policy), expected_fingerprint=policy.fingerprint
     )
@@ -132,6 +142,15 @@ def test_import_preserves_consent_and_final_policy_decision(policy):
     allowed = evaluator.evaluate_all([received, *sources], use)
     assert allowed == evaluator.evaluate_all([policy, *sources], use)
     assert allowed.status is PolicyDecisionStatus.ALLOW
+    later = datetime(2026, 11, 28, tzinfo=UTC)
+    blocked = evaluator.evaluate_all(
+        [received, *sources], lambda rid: use(rid).model_copy(update={"now": later})
+    )
+    assert blocked.status is PolicyDecisionStatus.DENY
+    changed = json.loads(export_policy_jsonld(received))
+    del changed["privacy"]["basis_review"]["withdrawn_at"]
+    with pytest.raises(ValueError):
+        import_policy_jsonld(json.dumps(changed), expected_fingerprint=policy.fingerprint)
     assert evaluator.evaluate_all([received, sources[0]], use).status is PolicyDecisionStatus.UNKNOWN
     sources[1].privacy.retention_until = request.now
     assert evaluator.evaluate_all([received, *sources], use).status is PolicyDecisionStatus.EXPIRED
