@@ -1,4 +1,5 @@
 """Authenticated, server-only resource facts. No MCP tool or execution grant."""
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -19,6 +20,7 @@ from long_haul.resource_policy import (
     ResourceLifecycle,
     ResourcePolicyEvaluator,
 )
+from long_haul.resource_policy_facts import export_resource_facts, verify_resource_facts
 from long_haul.resource_policy_models import canonical_json
 from long_haul.work.contracts import WorkContract, work_contract_fingerprint
 from long_haul.work.repository_models import (
@@ -71,6 +73,65 @@ def reviewed(contract, request, profile, path="src/private-canary"):
         policy_fingerprint=profile.fingerprint, request_fingerprint=request.fingerprint,
         evaluator_implementation=ResourcePolicyEvaluator.implementation_reference(),
     )
+
+
+def graph_and_context(mode):
+    contract, augment, policy = example()
+    derive = augment.model_copy(update={
+        "request_id": "private-graph", "action": ResourceAction.DERIVE,
+        "purpose": "resource-policy-facts", "audience_id": "private-evaluator",
+    })
+    if mode == "graph-only":
+        policy.permissions.clear()
+    policy.permissions.append(PolicyRule(
+        rule_id="derive-graph", actions=[derive.action], purposes=[derive.purpose],
+        principal_ids=[derive.caller_id], audience_ids=[derive.audience_id],
+    ))
+    policy.privacy = PrivacyProfile(
+        consent_references=["urn:fixture:consent"],
+        basis_review={
+            "review_reference": "urn:fixture:review",
+            "valid_from": derive.now - timedelta(days=1),
+            "valid_until": derive.now + timedelta(days=1),
+            "withdrawn_at": derive.now + timedelta(milliseconds=1) if mode == "withdrawn" else None,
+        },
+    )
+    return contract, augment, derive, policy
+
+
+@pytest.mark.parametrize("mode", ["current", "graph-only", "withdrawn"])
+def test_graph_and_augmentation_share_policy_but_require_distinct_grants(peers, mode):
+    sessions, conn, _ = peers
+    contract, augment, derive, policy = graph_and_context(mode)
+    graph_pin = reviewed(contract, derive, policy)
+    context_pin = reviewed(contract, augment, policy)
+    assert graph_pin.fingerprint != context_pin.fingerprint
+    raw, original = export_resource_facts(policy, derive, expected_policy_fingerprint=graph_pin.policy_fingerprint)
+    assert original.status is PolicyDecisionStatus.ALLOW
+
+    graph = evaluate_repository_use(sessions, conn, graph_pin, contract, derive, policy)
+    context = evaluate_repository_use(sessions, conn, context_pin, contract, augment, policy)
+    assert graph.session_fingerprint == context.session_fingerprint
+    assert graph.contract_fingerprint == context.contract_fingerprint == work_contract_fingerprint(contract)
+    assert graph.policy_fingerprint == context.policy_fingerprint == graph_pin.policy_fingerprint
+    assert graph.request_fingerprint != context.request_fingerprint
+    with pytest.raises(ValueError, match="admitted review"):
+        evaluate_repository_use(sessions, conn, graph_pin, contract, augment, policy)
+
+    current = derive.model_copy(update={"now": graph.evaluated_at})
+    if mode == "withdrawn":
+        assert graph.status is context.status is PolicyDecisionStatus.DENY
+        with pytest.raises(ValueError, match="derivation denied: DENY"):
+            verify_resource_facts(raw, policy, current, expected_policy_fingerprint=graph_pin.policy_fingerprint)
+        return
+
+    proof = verify_resource_facts(raw, policy, current, expected_policy_fingerprint=graph_pin.policy_fingerprint)
+    assert proof.status is graph.status is PolicyDecisionStatus.ALLOW
+    assert proof.request_fingerprint == graph.request_fingerprint
+    assert content_digest(canonical_json(proof.model_dump(mode="json")).encode()) == graph.decision_fingerprint
+    assert json.loads(raw)["@graph"][0]["lh:sourceFingerprint"] == context.policy_fingerprint
+    expected = PolicyDecisionStatus.ALLOW if mode == "current" else PolicyDecisionStatus.UNKNOWN
+    assert context.status is expected
 
 
 def test_facts_reconstruct_fresh_decision_without_dispatch_or_payload(peers):
