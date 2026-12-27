@@ -28,7 +28,7 @@ ODRL AI Vocabulary and DPV 2.0 are Community Group outputs, not W3C Recommendati
 
 The reviewed ODRL AI working-draft source is pinned at commit `a4da7f9b42b2c5b02eff2aa644d9180b6e272ad2`; the [source manifest](../contracts/resource-policy/odrl-ai-source-pin.json) records the exact upstream paths and SHA-256 hashes. Run `python scripts/verify_odrl_ai_source.py --source-dir <download-directory>` against the two original upstream files to verify the pin without contacting the network. The pinned HTML describes the actions, but its accompanying Turtle file is a TODO skeleton. The pin is evidence of the source reviewed, not an executable ontology or a qualified interchange mapping. Upgrades require reviewing the source and action hierarchy again.
 
-The DPV 2.0 release source is pinned in the [DPV manifest](../contracts/resource-policy/dpv-source-pin.json). Run `python scripts/verify_dpv_source.py --source <downloaded-dpv.ttl>` to verify locally supplied bytes without network access. This checks source identity only; it does not validate privacy statements, consent, legal basis, or the unfinished interchange mapping.
+The DPV 2.0 release source is pinned in the [DPV manifest](../contracts/resource-policy/dpv-source-pin.json). Run `python scripts/verify_dpv_source.py --source <downloaded-dpv.ttl>` to verify locally supplied bytes without network access. This verifies source identity. The [private resource facts projection](resource-policy-facts.md) uses the pinned vocabulary for recorded claims. It cannot validate consent or legal basis.
 
 To obtain the exact source once and then verify it offline:
 
@@ -112,19 +112,33 @@ The class is derived from authenticated source, provenance, policy, and review. 
 
 ## Actions are independent
 
-The evaluator distinguishes:
+Use the following mapping when requesting an operation. Each action is
+a distinct local [ODRL profile](resource-policy-native-odrl.md) term
+under `urn:long-haul:odrl:action:`. A single operation can require
+several decisions. A purpose must match the reviewed rule. Where the
+request allows omission, an unknown value cannot establish absence.
 
-- read
-- index
-- search
-- AI/model context augmentation
-- evaluation
-- data mining
-- ordinary AI training
-- generative-AI training
-- derivation and annotation
-- distribution and publication
-- retention and deletion
+| Operation | Action | Explicit purpose required |
+|---|---|---|
+| Inspect source content | `read` | No |
+| Create a lexical, vector or graph index | `index` | No |
+| Search an index or retrieve results | `search` | No |
+| Insert content into model context or recall | `ai-augment` | Yes |
+| Evaluate a system against the resource | `evaluate` | Yes |
+| Mine patterns from a collection | `data-mining` | Yes |
+| Train or adapt a non-generative model | `ai-training` | Yes |
+| Train or adapt a generative model | `generative-ai-training` | Yes |
+| Transform, redact or derive metadata | `derive` | Yes |
+| Attach labels or annotations | `annotate` | Yes |
+| Deliver a copy to another audience | `distribute` | Yes |
+| Publish a resource | `publish` | Yes |
+| Keep a copy within its retention period | `retain` | No |
+| Remove a copy under a cleanup policy | `delete` | No |
+
+For example, [private fact export](resource-policy-facts.md) requires
+`derive` for `resource-policy-facts` on the root and each source.
+A search followed by model use requires both `search` and
+`ai-augment`. Recorded privacy purposes further restrict these requests.
 
 Permission to perform one action never implies another. In particular:
 
