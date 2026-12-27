@@ -99,3 +99,11 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 Report sensitive problems according to [SECURITY.md](SECURITY.md). Research use can cite [CITATION.cff](CITATION.cff).
 
 Licensed under Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Publishing research evidence
+
+Long Haul schedules and runs work. The study owner defines the protocol, interprets the results and reviews what may be shared. Experiment Compiler identifies the exact package and provides the [reproduction site](https://experiments.tyharbin.com).
+
+After disclosure review, the owner can submit the same package bytes to [Compiled Experiments](https://github.com/pH34r-pH/compiled-experiments). A human must approve the release before Zenodo can archive it and issue a DOI. The DOI records provenance. Scientific conclusions and production approval require separate evidence.
+
+See the [repository map](docs/repository-map.md) and [archive integration issue](https://github.com/pH34r-pH/compiled-experiments/issues/1).
