@@ -16,6 +16,7 @@ from .resource_policy_models import (
     PolicyDecisionStatus,
     PolicyDuty,
     PolicyRule,
+    PrivacyBasisReview,
     PrivacyProfile,
     ResourceAction,
     ResourceLifecycle,
@@ -217,6 +218,18 @@ def _unresolved_prohibition(rule: PolicyRule, request: ResourceUseRequest) -> bo
     return unknown
 
 
+def _review_time_restriction(
+    review: PrivacyBasisReview, request: ResourceUseRequest,
+) -> tuple[PolicyDecisionStatus, str] | None:
+    if review.withdrawn_at is not None and request.now >= review.withdrawn_at:
+        return PolicyDecisionStatus.DENY, "reviewed basis withdrawn"
+    if request.now >= review.valid_until:
+        return PolicyDecisionStatus.EXPIRED, "reviewed basis expired"
+    if request.now < review.valid_from:
+        return PolicyDecisionStatus.REQUIRE_REVIEW, "reviewed basis not yet valid"
+    return None
+
+
 def _basis_restriction(
     privacy: PrivacyProfile,
     request: ResourceUseRequest,
@@ -224,18 +237,15 @@ def _basis_restriction(
 ) -> tuple[PolicyDecisionStatus, str] | None:
     if request.action is ResourceAction.DELETE and not consent_duties:
         return None  # An independent cleanup permission still has to match.
+    try:
+        privacy = PrivacyProfile.model_validate(privacy.model_dump())
+    except pydantic.ValidationError:
+        return PolicyDecisionStatus.DENY, "invalid privacy evidence"
     review = privacy.basis_review
-    if review is not None:
-        if review.withdrawn_at is not None and request.now >= review.withdrawn_at:
-            return PolicyDecisionStatus.DENY, "reviewed basis withdrawn"
-        if request.now >= review.valid_until:
-            return PolicyDecisionStatus.EXPIRED, "reviewed basis expired"
-        if request.now < review.valid_from:
-            return PolicyDecisionStatus.REQUIRE_REVIEW, "reviewed basis not yet valid"
-    requires_consent = consent_duties or {"dpv:Consent", "https://w3id.org/dpv#Consent"}.intersection(
-        privacy.legal_basis
-    )
-    if requires_consent and not privacy.consent_references:
+    if review is not None and (restriction := _review_time_restriction(review, request)):
+        return restriction
+    consent_basis = {"dpv:Consent", "https://w3id.org/dpv#Consent"}.intersection(privacy.legal_basis)
+    if (consent_duties or consent_basis) and not privacy.consent_references:
         return PolicyDecisionStatus.REQUIRE_CONSENT, "missing consent reference"
     if privacy.consent_references and review is None:
         return PolicyDecisionStatus.REQUIRE_CONSENT, "missing current consent review"
@@ -387,7 +397,6 @@ class ResourcePolicyEvaluator:
 
     @staticmethod
     def _evaluate_source(profile: ResourcePolicyProfile, request: ResourceUseRequest) -> PolicyDecision:
-        profile = ResourcePolicyProfile.model_validate(profile.model_dump())
         request = ResourceUseRequest.model_validate(request.model_dump())
         common = _decision_fields(profile, request)
         preflight = _preflight_decision(profile, request, common)

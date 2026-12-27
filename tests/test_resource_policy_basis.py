@@ -41,6 +41,21 @@ def test_missing_evidence_blocks_a_grant_even_without_a_duty(fields, expected):
     assert ResourcePolicyEvaluator().evaluate(reviewed(**fields), request()).status is expected
 
 
+def test_revoking_the_last_action_keeps_the_typed_denial_path():
+    policy = reviewed(legal_basis=["basis:fixture"], basis_review=REVIEW)
+    evaluator = ResourcePolicyEvaluator()
+    assert evaluator.evaluate(policy, request()).status is PolicyDecisionStatus.ALLOW
+    policy.permissions[0].actions.clear()
+    assert evaluator.evaluate(policy, request()).status is PolicyDecisionStatus.UNKNOWN
+
+
+def test_invalidated_consent_reference_cannot_satisfy_a_fulfilled_duty():
+    policy = reviewed(duty=True, consent_references=["consent:fixture"], basis_review=REVIEW)
+    policy.privacy.consent_references[0] = " "
+    use = request(fulfilled_duties=["current-consent"])
+    assert ResourcePolicyEvaluator().evaluate(policy, use).status is PolicyDecisionStatus.DENY
+
+
 @pytest.mark.parametrize("change", [
     {"legal_basis": [" dpv:Consent "]},
     {"legal_basis": ["https://w3id.org/dpv#Consent\t"]},
