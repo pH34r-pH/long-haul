@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from itertools import permutations
 
 import pytest
 
@@ -78,6 +79,52 @@ def test_index_permission_does_not_imply_ai_augmentation():
         ResourcePolicyEvaluator().evaluate(policy, request()).status
         is PolicyDecisionStatus.UNKNOWN
     )
+
+
+@pytest.mark.parametrize("granted", list(ResourceAction))
+@pytest.mark.parametrize("requested", list(ResourceAction))
+def test_each_permission_and_prohibition_applies_only_to_its_action(granted, requested):
+    evaluator = ResourcePolicyEvaluator()
+    purpose = "fixture-comparison"
+    grant = PolicyRule(rule_id="allow", actions=[granted], purposes=[purpose])
+    block = PolicyRule(rule_id="block", actions=[requested])
+    use = request(requested, purpose=purpose)
+    baseline = evaluator.evaluate(profile(permissions=[grant]), use)
+    assert baseline.status is (
+        PolicyDecisionStatus.ALLOW if granted is requested else PolicyDecisionStatus.UNKNOWN
+    )
+    restricted = profile(permissions=[grant], prohibitions=[block])
+    if granted is requested:
+        assert evaluator.evaluate(restricted, use).status is PolicyDecisionStatus.CONFLICT
+    else:
+        assert evaluator.evaluate(restricted, use).status is PolicyDecisionStatus.DENY
+        original = request(granted, purpose=purpose)
+        assert evaluator.evaluate(restricted, original).status is PolicyDecisionStatus.ALLOW
+
+
+def test_publication_of_generated_content_still_requires_redacted_source():
+    publish = PolicyRule(rule_id="release", actions=[ResourceAction.PUBLISH], purposes=["release"])
+    private = profile(prohibitions=[PolicyRule(rule_id="private", actions=[ResourceAction.PUBLISH])])
+    other = profile(permissions=[publish])
+    other.identity.resource_id = "urn:test:memory:2"
+    generated = profile(permissions=[publish])
+    generated.identity.resource_id = "urn:test:generated"
+    generated.authority_class = AuthorityClass.GENERATED_CONTENT
+    generated.derived_from = [other.identity.resource_id]
+    generated.redacted_from = private.identity.resource_id
+
+    def use(resource_id):
+        return request(ResourceAction.PUBLISH, purpose="release").model_copy(update={"resource_id": resource_id})
+
+    evaluator = ResourcePolicyEvaluator()
+    assert evaluator.evaluate(generated, use(generated.identity.resource_id)).status is PolicyDecisionStatus.UNKNOWN
+    assert evaluator.evaluate_all([generated, other], use).status is PolicyDecisionStatus.UNKNOWN
+    inputs = [generated, other, private]
+    blocked = evaluator.evaluate_all(inputs, use)
+    assert blocked.status is PolicyDecisionStatus.DENY
+    assert blocked.source_policy_fingerprints == {p.identity.resource_id: p.fingerprint for p in inputs}
+    for ordered in permutations(inputs):
+        assert evaluator.evaluate_all(ordered, use) == blocked
 
 
 def test_prohibition_and_permission_conflict_is_explicit():
