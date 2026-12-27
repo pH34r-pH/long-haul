@@ -1,0 +1,865 @@
+{
+  "observed_at": "2026-12-27T03:23:21.493380+00:00",
+  "pr_observed_at": "2026-12-27T02:59:54+00:00",
+  "scope": "Reviewed default branches of 24 governed repositories. Source paths refer to the task repository or use a repository prefix. Private file paths and private PR inventories stay local. Open PRs and drafts are listed separately and supply no acceptance evidence. An issue can span several task scopes.",
+  "validator_sha256": "6abe49ed89ec0adf7e9b345e5edd7e5f126b51bcf5f3c8a390e757789cee16d4",
+  "repositories": {
+    "pH34r-pH/Portfolio": {
+      "branch": "main",
+      "commit": "427e310a65bb5b0ad419760ab4465c98ce9eaeb8",
+      "tree": "160fdedb11b14be10abe73b153bc441c50a8ac8d",
+      "check_rollup": "success",
+      "profile_blob": "75f951cf127e7eb76bad5750154f8496fe4f17dd",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        150,
+        151
+      ],
+      "drafts": [
+        84,
+        86
+      ]
+    },
+    "pH34r-pH/agent-readable-calling-card": {
+      "branch": "main",
+      "commit": "c9d3e505876fe95faf78ea497a9a81ea91393fee",
+      "tree": "3bd598635505319166006c4dd9980166b63fc636",
+      "check_rollup": "success",
+      "profile_blob": "9e90b1fbb3b0f780e33dcd9600dc174ee6c8bbed",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        24,
+        25
+      ],
+      "drafts": []
+    },
+    "pH34r-pH/blackbox": {
+      "branch": "main",
+      "commit": "e9d59dc91f2f8ecf50037da18ee851a3f2e3beed",
+      "tree": "1e4f0e6b0324a410ab7fddebe55b609cd28bccbe",
+      "check_rollup": "success",
+      "profile_blob": "31029a4b73fbe6c0b94fbc5ef81a86b1c53188fc",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/blue-swallow-society": {
+      "branch": "main",
+      "commit": "13d09d944475c6c85d3848cf98c8969014df4331",
+      "tree": "fc0b6e7bf29899c85fedce4456677aba6d3bf385",
+      "check_rollup": "success",
+      "profile_blob": "a3401d5e9ebe8096f54f1e4d9d67d54b77c82bfa",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [],
+      "drafts": [
+        112
+      ]
+    },
+    "pH34r-pH/blue-swallow-wardriver": {
+      "branch": "main",
+      "commit": "22e7738bdfc3c3bc15eff8c734f0c3f0feb8c89a",
+      "tree": "2c293c595f19fec6a192717ccb69b18012174c83",
+      "check_rollup": "success",
+      "profile_blob": "0209fc573fd2beb21342e006279a74afd2d7d02a",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/book-development": {
+      "branch": "main",
+      "commit": "c1e4e70e85bb7f6dcb9163e5a4bd1c8f124ba622",
+      "tree": "f0d1aa24496ba9a5b968e2536205b9fb21abf38c",
+      "check_rollup": "success",
+      "profile_blob": "dc82d851ed5af75dbc28948e8dd423be1d952839",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/compiled-experiments": {
+      "branch": "main",
+      "commit": "fe6ff7ca0f6f442f97f688ba95c4045188576c02",
+      "tree": "a7344aba965cbd0c3cee18502045f46a555c5185",
+      "check_rollup": "success",
+      "profile_blob": "e5f70f294da9a91bc1a9a562f841cb78f8de5a96",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        16
+      ],
+      "drafts": []
+    },
+    "pH34r-pH/discursive-affective-epistemology": {
+      "branch": "main",
+      "commit": "fb5f2ee4e52ae6c719822c5df52b490040b4250c",
+      "tree": "88272cafd291b275acc3345286c14768ec80f7c7",
+      "check_rollup": "success",
+      "profile_blob": "7b49e297d2c3ff349671481bea87788225deb962",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/domain-scaling-lab": {
+      "branch": "main",
+      "commit": "51b86a7795299a9c503f329b056cbbc68d3467cb",
+      "tree": "393b0e6bff6d7f164a9d1bfa7e1ac1bda820a320",
+      "check_rollup": "success",
+      "profile_blob": "1e253f1c28979ce2d3482e420f4b3c23f5ac54ff",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/experiment-compiler": {
+      "branch": "main",
+      "commit": "cfa928da46879724cb525d6e17b7a212dd7dcb58",
+      "tree": "eac92defd6a43aa0f0c9cbd887327835e72b90db",
+      "check_rollup": "success",
+      "profile_blob": "530e0a15c474b831160dd8f3a0e2a183e8bad4dc",
+      "validator_commit": "4d5ae441869d9459ed597294b1090fc3f19141c1",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        221
+      ],
+      "drafts": []
+    },
+    "pH34r-pH/family-tree": {
+      "branch": "main",
+      "commit": "1336f3e18709d67b4197eb53a64dbec3270be759",
+      "tree": "014b11beca5b860def1e8ca078f44f5becf73c70",
+      "check_rollup": "success",
+      "profile_blob": "49ddc262174d05858890388bc03a75f0a2f8b2b3",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/home-bot": {
+      "branch": "main",
+      "commit": "b8f5f07b4ad4927c604dd59dcb269104692349de",
+      "tree": "9ac20413ecb1072037cf82265460a6a4b90b98c3",
+      "check_rollup": "success",
+      "profile_blob": "d85f2947086690a0c642dfac6bed5a98d89d4d02",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        6
+      ],
+      "drafts": []
+    },
+    "pH34r-pH/jam-day": {
+      "branch": "main",
+      "commit": "e05be541f9f45acb64c26f949a2ba1f9cec7b897",
+      "tree": "4ed93ff6947eabd5db6ed7fecace9e0198d423cd",
+      "check_rollup": "success",
+      "profile_blob": "7050d299952e11505498f815fdd80bbe3bc65a3c",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        30
+      ],
+      "drafts": []
+    },
+    "pH34r-pH/knowledge": {
+      "branch": "main",
+      "commit": "58f7a4af1ca55b7bbfa6ebdc3e050636b5cec14d",
+      "tree": "4ab3c0c2fddaf40bdf446d61c2ec91a853105989",
+      "check_rollup": "success",
+      "profile_blob": "bad825ebf97330682d998cbb3b2ce6bdc74f855e",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        8
+      ],
+      "drafts": [
+        82
+      ]
+    },
+    "pH34r-pH/long-haul": {
+      "branch": "main",
+      "commit": "3cdb7fd5134815a3a74e5273cfbfda0e60fca24d",
+      "tree": "616ec05d39fcdd3628a4571bd0c9efc9434e6e19",
+      "check_rollup": "success",
+      "profile_blob": "7da0003a2c8a458777ca6a032338b8a2ee9570c2",
+      "validator_commit": "3cdb7fd5134815a3a74e5273cfbfda0e60fca24d",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        149,
+        212
+      ],
+      "drafts": [
+        200,
+        213,
+        214,
+        265,
+        315
+      ]
+    },
+    "pH34r-pH/long-haul-fleet": {
+      "branch": "main",
+      "commit": "585878e17be702a8fdf097f97f2e4300cef15b31",
+      "tree": "afba07f4ada9da4af8f4dbec71864f0ef11e94dd",
+      "check_rollup": "success",
+      "profile_blob": "0a3d596c6ac602baf4d637898cf1eb783672999b",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/longband": {
+      "branch": "main",
+      "commit": "2bc2c18eaa56554719457bb30e32b5b5cc7b0b5e",
+      "tree": "3dbeb069d516af437f66f83a2f402bd219535501",
+      "check_rollup": "success",
+      "profile_blob": "e40b5f8fcd8bc36e4405d7a497dc40de0dbedc21",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/nacre-recall": {
+      "branch": "main",
+      "commit": "650b7c46f2075dd67c5f0a31500106f0dc71ad7d",
+      "tree": "e89146db02b8b28680e945ee943c567aa6d78e21",
+      "check_rollup": "success",
+      "profile_blob": "3a0a1f98f5e0e7ec18f44216d1165519b99be828",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/research-notes": {
+      "branch": "main",
+      "commit": "2269598c72020ee7029ed605198a69690a27c0b4",
+      "tree": "dd54ebc754a708ec634f4f4a2eacb7d731bfb1b8",
+      "check_rollup": "success",
+      "profile_blob": "27c6450458a82c8ae9a90c6bb13de8610cfd7d26",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        37
+      ],
+      "drafts": []
+    },
+    "pH34r-pH/socials": {
+      "branch": "main",
+      "commit": "250041e2b554f0c1f76b429da5c902c713ffafaf",
+      "tree": "3d6bdfb4251259b8093fe8b6b929c959f2980e66",
+      "check_rollup": "success",
+      "profile_blob": "585286be8ff1ff3bb6a7236a3e368ca2362abb29",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    },
+    "pH34r-pH/specified-development": {
+      "branch": "main",
+      "commit": "001694de88fcfa093be46938c092cb2db97cd82a",
+      "tree": "a9017f711a588854f750e050fcb331b8b373480f",
+      "check_rollup": "success",
+      "profile_blob": "c3ddee1fa47998c13fb4236103d256502ebf3e37",
+      "validator_commit": "660d0258da03950682a37a23d39a2a2b910372c1",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        59,
+        62,
+        63,
+        64
+      ],
+      "drafts": []
+    },
+    "pH34r-pH/the-personal-algorithm": {
+      "branch": "main",
+      "commit": "d23337afc7abd5b17bbb17bd713602876c038118",
+      "tree": "15ff1771440c7e21f206ac45ca577797961d6c1c",
+      "check_rollup": "success",
+      "profile_blob": "7707b8857e841b54bf4486e9a2f3f13f5dd42576",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [],
+      "drafts": [
+        72
+      ]
+    },
+    "pH34r-pH/theorem-library": {
+      "branch": "main",
+      "commit": "4a2acf8a17d10c13a98b29fe42b0f9c048cd2e9c",
+      "tree": "d6d071f3eb215ee5c09cefd1aaad8bfca65482b7",
+      "check_rollup": "success",
+      "profile_blob": "1b6e3a03a0b7d6ea051b2a17fcbd52c7461c935a",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": false,
+      "open_pull_requests": [
+        32
+      ],
+      "drafts": [
+        36
+      ]
+    },
+    "pH34r-pH/tone": {
+      "branch": "main",
+      "commit": "14df361f605e34b3ca1b569f16d5afc3ac0e6f8e",
+      "tree": "aed24e7ed9430c151a396780ea1944a00f672a42",
+      "check_rollup": "success",
+      "profile_blob": "a4029c3246c9c2aa2bc50e840fcd9702225cca8b",
+      "validator_commit": "28b9afbd17faa2baea9f2fb302abe7db71ee9882",
+      "validator_blob": "4581f5fa04037008ce8a1576a311721529f9d2e7",
+      "restricted": true,
+      "open_pull_requests": [],
+      "drafts": []
+    }
+  },
+  "tasks": {
+    "bootstrap-reconcile": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 252,
+      "issue_state": "open",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "The initial inventory, PR and branch baseline were captured in the control ledger.",
+      "remaining": "Keep this original checkpoint. Final program-wide reconciliation has separate exit criteria.",
+      "source_paths": [
+        "programs/issue-251/execution-state.json",
+        "tests/test_stabilization_state.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-248-policy-substrate": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 248,
+      "issue_state": "closed",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "The evaluator returns typed decisions. Repository context consumes those decisions.",
+      "remaining": "Preserve policy substrate behavior independently of the standards and consumer tests.",
+      "source_paths": [
+        "src/long_haul/resource_policy_evaluator.py",
+        "tests/test_repository_context_policy.py",
+        "programs/issue-251/evidence/pr-249-policy-substrate.json"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-242-context": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 242,
+      "issue_state": "closed",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "Repository, context and task identities have reproducible fixtures. The issue closed with retained evidence.",
+      "remaining": "Reuse the context manifest in the pilot. Recheck any new input or source revision.",
+      "source_paths": [
+        "src/long_haul/work/repository_context.py",
+        "tests/test_repository_context.py",
+        "programs/issue-251/evidence/issue-242-context.json"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-243-evaluator": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 243,
+      "issue_state": "closed",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "A separate evaluator verifies the exact candidate against public and sealed checks. Runtime qualification is archived.",
+      "remaining": "Keep the separately governed worker and private authority controls under #245.",
+      "source_paths": [
+        "src/long_haul/work/repository_evaluator.py",
+        "tests/test_repository_evaluator.py",
+        "programs/issue-251/evidence/issue-243-runtime-qualification.json"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-244-pi-trace": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 244,
+      "issue_state": "closed",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "Pi emits replayable semantic events and Compiler reads them. A known-answer repair, a rejected control and retry have independent checks.",
+      "remaining": "Keep scheduled repeat checks as controls. The real-task pilot and comparison still belong to #64.",
+      "source_paths": [
+        "src/long_haul/adapters/pi_trajectory.py",
+        "tests/test_harness_trajectory.py",
+        "programs/issue-251/evidence/issue-244-consumer.json"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-245-security": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 245,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "Bounded evaluator time, retry identity and synthetic cleanup checks are implemented. Uncertain cleanup holds the reservation.",
+      "remaining": "Complete trusted source and worker admission. Require reviewed runtime isolation, ownership and reclaim evidence before a private run. Keep draft #265 separate.",
+      "source_paths": [
+        "src/long_haul/work/repository_sandbox.py",
+        "tests/test_repository_deadline.py",
+        "tests/test_repository_sandbox_inspection.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-64-pilot": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 64,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "The hermetic control, independent retry verification, cost and paired accounting exist. The repaired task was a known example.",
+      "remaining": "Finish offline comparison checks. After #245, freeze a fresh task, evaluator, model, provider and budget. Retain every assignment and independent outcome.",
+      "source_paths": [
+        "src/long_haul/experiments/repository_accounting.py",
+        "tests/test_repository_paired_accounting.py",
+        "tests/test_pi_retry_gvisor.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "compiler-150-lifecycle-core": {
+      "repository": "pH34r-pH/experiment-compiler",
+      "issue": 150,
+      "issue_state": "open",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "Compile, verify, execute, finalize and publication components are reusable. Clean reconstruction has its own tests.",
+      "remaining": "Keep the signed publication handoff and actual agent evidence under the remaining #150 scope.",
+      "source_paths": [
+        ".github/workflows/lifecycle.yml",
+        "tests/test_lifecycle_components.py",
+        "tests/test_clean_rebuild.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "compiler-150": {
+      "repository": "pH34r-pH/experiment-compiler",
+      "issue": 150,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "evidence",
+      "verified": "Repository task, evaluator, trajectory and corpus profiles preserve exact identities and failed attempts. Synthetic readback keeps scientific acceptance separate.",
+      "remaining": "After #245, join admitted worker evidence to independently pinned evaluation and corpus inputs. Verify a fresh clean rebuild and signed attestation before downstream promotion.",
+      "source_paths": [
+        "experiment_compiler/agent_disclosure.py",
+        "tests/test_agent_profiles.py",
+        "tests/test_clean_rebuild.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "fleet-1612": {
+      "repository": "pH34r-pH/long-haul-fleet",
+      "issue": 1612,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "Reusable qualification and archive workflows, bounded receipts and offline worker checks exist. The Kestrel monitor map was corrected.",
+      "remaining": "Complete the service receipt inventory. Retain independent health, promotion, revocation, recovery and cleanup evidence for protected paths. Separate ordinary runner integration from hosted CI.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "specified-13": {
+      "repository": "pH34r-pH/specified-development",
+      "issue": 13,
+      "issue_state": "closed",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "The reviewed bundle and specification validators have regeneration and regression tests.",
+      "remaining": "Retain the small review surface and regenerate derived outputs on contract changes.",
+      "source_paths": [
+        "tools/spec_validation.py",
+        "tools/bundle_validation.py",
+        "tests/test_bundle.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "compiled-7": {
+      "repository": "pH34r-pH/compiled-experiments",
+      "issue": 7,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "evidence",
+      "verified": "Release verification pins Git bytes, source-use declarations and rebuild receipts. Linux exercises a real fixture. Native attestation failures have offline tests.",
+      "remaining": "For the next authorized candidate, retain the actual owner decision, independent clean rebuild and signed builder readback. The earlier package remains unassessed.",
+      "source_paths": [
+        "scripts/archive_linkage.py",
+        "scripts/check_release_candidate.py",
+        "scripts/test_lifecycle_release.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-248-interchange": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 248,
+      "issue_state": "closed",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "All ten criteria have evidence at #485. Policy projections round-trip and the independent Nacre and Compiler readers, SHACL, Croissant and SPDX checks passed.",
+      "remaining": "Preserve the conformance suite. Require current authority for each future source use. No private permission follows from profile acceptance.",
+      "source_paths": [
+        "docs/resource-policy.md",
+        "tests/test_resource_policy_shacl.py",
+        "tests/test_mcp_resource_facts.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "dsl-842": {
+      "repository": "pH34r-pH/domain-scaling-lab",
+      "issue": 842,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "Compiled run requests bind plan, profile and restart. CI validates references. The #894 CPU regression is fixed and closed.",
+      "remaining": "Enforce governed corpus and contamination receipts across consumers. Verify that stale claim links block every promotion. Retain inconclusive screens and require independent validation.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "knowledge-42": {
+      "repository": "pH34r-pH/knowledge",
+      "issue": 42,
+      "issue_state": "closed",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "Source admission and readback require explicit rights and freshness. A second review renewed 235 matching metadata records for 30 days and left five changed records blocked.",
+      "remaining": "Review again before January 26 UTC. Keep any changed, unverified or expired identity blocked and preserve all other use restrictions.",
+      "source_paths": [
+        "tools/source_admission.py",
+        "tools/source_readback.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "tone-18": {
+      "repository": "pH34r-pH/tone",
+      "issue": 18,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "The offline private evaluation candidate checks per-source permissions, policy, time order, partitions, contamination and withdrawal inputs.",
+      "remaining": "Verify immutable release and withdrawal handling through deletion or rebuild receipts. Obtain the authorized inventory and a new chronological freeze before evaluation.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "theorem-20": {
+      "repository": "pH34r-pH/theorem-library",
+      "issue": 20,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "evidence",
+      "verified": "The #35 metadata pilot closed. Source attribution, applicability records and staged candidate provenance remain separate.",
+      "remaining": "Obtain independent review of outstanding record coverage and retain an approved qualification receipt. Keep scientific assessment with the reviewer.",
+      "source_paths": [
+        "scripts/source_correspondence.py",
+        "scripts/evidence_relations.py",
+        "scripts/source_evidence.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "notes-31": {
+      "repository": "pH34r-pH/research-notes",
+      "issue": 31,
+      "issue_state": "closed",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "Claims, evidence relationships and publication links have a checked-in validation path. The repository issue closed.",
+      "remaining": "Revalidate links against changes to the Compiler or study evidence. Preserve the original closure scope.",
+      "source_paths": [
+        "scripts/claim_evidence.py",
+        "scripts/validate_publication.py",
+        "scripts/test_validate_publication.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "dae-37": {
+      "repository": "pH34r-pH/discursive-affective-epistemology",
+      "issue": 37,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "operator",
+      "verified": "Preregistration, normalized synthetic scoring and four machine-distinct evidence states are present. Disagreement is retained.",
+      "remaining": "Freeze the authorized packet, scorer and plan before independent blinded ratings. Keep abstentions, disagreement and ordered receipt digests.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "nacre-24": {
+      "repository": "pH34r-pH/nacre-recall",
+      "issue": 24,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "The extension checks the manifest, resource state and caller projection before use. A changed launch projection invalidates recall. The synthetic scorecard leaves task contribution unknown.",
+      "remaining": "Verify use-time freshness when the host projection is unchanged. Run the admitted real-task comparison and independent capture and regret review after the pilot.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "personal-92": {
+      "repository": "pH34r-pH/the-personal-algorithm",
+      "issue": 92,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "operator",
+      "verified": "Offline replay binds source-use reviews to exact candidate inputs. Promotion and rollback require distinct reviewed records.",
+      "remaining": "Verify the authorized source inventory and operator identity on a reviewed replay. Retain independent activation and recovery evidence before any live rule change.",
+      "source_paths": [
+        "src/personal_algorithm/preference_replay.py",
+        "src/personal_algorithm/policy_promotion.py",
+        "tests/test_policy_promotion.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "family-44": {
+      "repository": "pH34r-pH/family-tree",
+      "issue": 44,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "operator",
+      "verified": "Selection exports recheck rights, withdrawal and retention before completion. Reversible identity merges and privacy filters have synthetic tests.",
+      "remaining": "Require owner confirmation of source custody, persons, audience, retention and the rendered result before any real export or identity decision.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "jam-25": {
+      "repository": "pH34r-pH/jam-day",
+      "issue": 25,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "The static client covers closure and time zones. Fleet owns signup deadlines, organizer expiry and conditional deletion. Its runtime tests use a mocked store.",
+      "remaining": "Exercise the disposable client, service and storage together, including expiry, recovery and deletion counts. Obtain organizer deadlines and approved-copy decisions before any real cleanup.",
+      "source_paths": [
+        "scripts/test_calendar.mjs",
+        "scripts/test_admin_browser.mjs"
+      ],
+      "restricted_sources_reviewed": true
+    },
+    "wardriver-548": {
+      "repository": "pH34r-pH/blue-swallow-wardriver",
+      "issue": 548,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "device",
+      "verified": "The build separates qualification stages. Restart and outbox replay have synthetic and two-process fixtures. Signed private development builds are recorded separately.",
+      "remaining": "Retain the exact private bundle and confirm independent emulator persistence and restart. Test queue growth, suppressed records, camera and Stop separately on Pixel and S23.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "society-131": {
+      "repository": "pH34r-pH/blue-swallow-society",
+      "issue": 131,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "The deployment inventory identifies remaining public manual mutation paths. Disposable authorization tests and source proxies exist.",
+      "remaining": "Retire each remaining mutation path after Wardriver and Fleet prove the replacement. Require separate live authorization, migration, user-state restoration, health and rollback receipts.",
+      "source_paths": [
+        "scripts/test_deployment_authority.py",
+        "docs/wardriver-raid-backend-repair-plan.md"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "portfolio-141": {
+      "repository": "pH34r-pH/Portfolio",
+      "issue": 141,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "PR #188 binds four browser views to an exact downloaded bundle, checks all sidecars and rejects scanner failures. Its reviewed candidate matched earlier image and accessibility snapshots.",
+      "remaining": "Bind performance checks to the finished candidate. Verify private evidence retention for the release, independent visual and accessibility review, then protected promotion.",
+      "source_paths": [
+        "scripts/qualify_browser_candidate.py",
+        "scripts/test_require_ux_jobs.py",
+        ".github/workflows/ux-quality.yml"
+      ],
+      "restricted_sources_reviewed": true
+    },
+    "book-5": {
+      "repository": "pH34r-pH/book-development",
+      "issue": 5,
+      "issue_state": "closed",
+      "task_state": "completed",
+      "work_type": "complete",
+      "verified": "The publication build and contract have tests for input requests and generated candidate identity. The issue closed with build evidence.",
+      "remaining": "Rebuild with pinned tools for a changed candidate. Publication still needs its own decision.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "socials-19": {
+      "repository": "pH34r-pH/socials",
+      "issue": 19,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "operator",
+      "verified": "The local verifier binds structured claims to exact source excerpts, identity and a human decision. It also verifies predecessor history.",
+      "remaining": "Confirm actual workspace separation and human review of claim meaning. Retain an approved platform receipt for each action. No post, correction or deletion is scheduled.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "arcc-17": {
+      "repository": "pH34r-pH/agent-readable-calling-card",
+      "issue": 17,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "operator",
+      "verified": "The staging and release checks bind source, revision, freshness and candidate bytes. Only the unchanged landing page and Studio were redeployed.",
+      "remaining": "Require a separately approved signed candidate and independent transformation review. Compare the actual served artifacts only after authorization. No card or recipe was released.",
+      "source_paths": [
+        "scripts/stage-release.js",
+        "scripts/verify-release.js",
+        "tests/verify-release.test.js"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "blackbox-6": {
+      "repository": "pH34r-pH/blackbox",
+      "issue": 6,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "operator",
+      "verified": "The recovery verifier checks exact bytes and restrictive uses. It permits explicit unknown provenance for recovery. The automation guard blocks writeback, training and public retrieval.",
+      "remaining": "Keep unknown records in recovery scope only. Require owner verification of exact source, revision and independent manifest digest before qualifying the private export.",
+      "source_paths": [],
+      "restricted_sources_reviewed": true
+    },
+    "longband-76": {
+      "repository": "pH34r-pH/longband",
+      "issue": 76,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "build",
+      "verified": "Python and Rust agree for the recorded functional interoperability cases. Coverage is partial.",
+      "remaining": "Reconcile remaining ordinary state transitions and version behavior with the coverage record. Keep deployment qualification and independent review separate.",
+      "source_paths": [
+        "docs/protocol-vector-coverage.md",
+        "scripts/protocol_vector_receipt.py",
+        "scripts/test_protocol_vector_receipt.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "homebot-2": {
+      "repository": "pH34r-pH/home-bot",
+      "issue": 2,
+      "issue_state": "open",
+      "task_state": "in_progress",
+      "work_type": "device",
+      "verified": "Simulation evidence, generated-world tests and synthetic replay comparisons have independent identities.",
+      "remaining": "Retain fresh aligned hardware-in-loop calibration, measured interlocks and independent stop evidence before any device change.",
+      "source_paths": [
+        "docs/validation.md",
+        "tests/test_pilot_bundle_comparison.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-64-full": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 64,
+      "issue_state": "open",
+      "task_state": "queued",
+      "work_type": "queued",
+      "verified": "Paired accounting is available. The historical repair is development data and supplies no independent study outcome.",
+      "remaining": "After the fresh pilot and platform gates, freeze the corpus, treatments, ablations, failure classes and costs. Preserve incomplete outcomes and report net value.",
+      "source_paths": [
+        "src/long_haul/experiments/repository_accounting.py",
+        "tests/test_repository_paired_accounting.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-246-corpus": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 246,
+      "issue_state": "open",
+      "task_state": "queued",
+      "work_type": "queued",
+      "verified": "Policy decisions, semantic events and the Compiler reader exist. They establish no grant to use a real trajectory.",
+      "remaining": "Wait for matched task results, rights and contamination reviews. Admit only independently evaluated and properly licensed trajectories with withdrawal handling.",
+      "source_paths": [
+        "src/long_haul/adapters/pi_trajectory.py",
+        "src/long_haul/resource_policy_croissant.py",
+        "experiment-compiler:tests/test_agent_profiles.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "lh-247-multimodal": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 247,
+      "issue_state": "open",
+      "task_state": "queued",
+      "work_type": "queued",
+      "verified": "Portfolio captures, Wardriver fixtures and simulator replay have separate evidence sources. Joint qualification remains open.",
+      "remaining": "After the producer gates, join exact media, device, model and privacy receipts. Retain missing physical evidence as missing.",
+      "source_paths": [
+        "docs/resource-policy.md",
+        "Portfolio:scripts/qualify_browser_candidate.py",
+        "home-bot:tests/test_pilot_bundle_comparison.py"
+      ],
+      "restricted_sources_reviewed": true
+    },
+    "lh-241-parent": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 241,
+      "issue_state": "open",
+      "task_state": "queued",
+      "work_type": "queued",
+      "verified": "Context, evaluator, semantic events and the policy profile have their own acceptance evidence.",
+      "remaining": "Reconcile worker qualification, the matched study, corpus and multimodal children. Close only after all dependencies and evidence paths agree.",
+      "source_paths": [
+        "programs/issue-251/execution-state.json",
+        "docs/programs/issue-251-work-mode-handoff.md"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "program-final-reconcile": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 252,
+      "issue_state": "open",
+      "task_state": "queued",
+      "work_type": "queued",
+      "verified": "The current inventory covers all 27 project repositories, including the 24 governed by the program. Each governed profile passed its pinned validator.",
+      "remaining": "Refresh default branches and CI at exit. Recheck every open prerequisite against independent evidence and stage exact procedures for external gates.",
+      "source_paths": [
+        "programs/issue-251/execution-state.json",
+        ".github/actions/repository-governance/validate.py",
+        "tests/test_stabilization_state.py"
+      ],
+      "restricted_sources_reviewed": false
+    },
+    "program-close-251": {
+      "repository": "pH34r-pH/long-haul",
+      "issue": 251,
+      "issue_state": "open",
+      "task_state": "queued",
+      "work_type": "queued",
+      "verified": "The development pause and approval boundaries remain active. A completed initial inventory does not satisfy the final exit criteria.",
+      "remaining": "After final reconciliation post the evidence ledger, close #252 and then #251. Keep protected gates in force until their owners clear them.",
+      "source_paths": [
+        "docs/programs/issue-251-work-mode-handoff.md",
+        "programs/issue-251/execution-state.json"
+      ],
+      "restricted_sources_reviewed": false
+    }
+  }
+}

@@ -2,9 +2,15 @@
 
 import json
 from graphlib import TopologicalSorter
+from hashlib import sha256
 from pathlib import Path
 
-STATE = Path(__file__).resolve().parents[1] / "programs" / "issue-251" / "execution-state.json"
+STATE = (
+    Path(__file__).resolve().parents[1]
+    / "programs"
+    / "issue-251"
+    / "execution-state.json"
+)
 
 
 def test_phase_status_reflects_work_already_in_progress():
@@ -33,3 +39,67 @@ def test_program_identity_dependencies_and_current_work():
         assert task["repository"] == lane["repository"]
     assert all(event["task"] in tasks for event in state["transitions"])
     assert state["transitions"][-1]["at"] == program["updated_at"]
+
+
+def _check_snapshot_tasks(review, tasks):
+    repositories = review["repositories"]
+    decisions = review["tasks"]
+    assert decisions and decisions.keys() <= tasks.keys()
+    assert {row["repository"] for row in decisions.values()} == repositories.keys()
+    states = {"complete": "completed", "queued": "queued"}
+    for name, row in decisions.items():
+        assert (row["repository"], row["issue"]) == (
+            tasks[name]["repository"],
+            tasks[name]["issue"],
+        )
+        assert row["verified"] and row["remaining"]
+        assert row["source_paths"] or row["restricted_sources_reviewed"]
+        assert row["issue_state"] in {"open", "closed"}
+        assert row["work_type"] in {
+            "complete",
+            "queued",
+            "build",
+            "evidence",
+            "operator",
+            "device",
+        }
+        assert row["task_state"] == states.get(row["work_type"], "in_progress")
+        if row["issue_state"] == "closed":
+            assert row["task_state"] == "completed"
+        for source in row["source_paths"]:
+            other, separator, _ = source.partition(":")
+            repo = f"pH34r-pH/{other}" if separator else row["repository"]
+            assert not repositories[repo]["restricted"]
+
+
+def test_recorded_source_review_keeps_issue_and_task_scope_separate():
+    state = json.loads(STATE.read_bytes())
+    reviews = [event for event in state["transitions"] if "source_review" in event]
+    assert reviews
+    tasks = {task["id"]: task for phase in state["phases"] for task in phase["tasks"]}
+    for event in reviews:
+        path = STATE.parents[2] / event["source_review"]
+        assert path.resolve().parent == (STATE.parent / "evidence").resolve()
+        raw = path.read_bytes().replace(b"\r\n", b"\n")
+        assert sha256(raw).hexdigest() == event["source_review_sha256"]
+        review = json.loads(raw)
+        # Later work can advance a task without rewriting the earlier snapshot.
+        _check_snapshot_tasks(review, tasks)
+        assert (
+            review["repositories"][tasks[event["task"]]["repository"]]["commit"]
+            == event["baseline_commit"]
+        )
+        for repo in review["repositories"].values():
+            if repo["restricted"]:
+                assert not repo["open_pull_requests"] and not repo["drafts"]
+            assert set(repo["open_pull_requests"]).isdisjoint(repo["drafts"])
+            for key in (
+                "commit",
+                "tree",
+                "profile_blob",
+                "validator_commit",
+                "validator_blob",
+            ):
+                assert len(repo[key]) == 40 and all(
+                    c in "0123456789abcdef" for c in repo[key]
+                )
