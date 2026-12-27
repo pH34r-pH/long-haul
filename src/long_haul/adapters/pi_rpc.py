@@ -40,15 +40,15 @@ def pi_prompt(contract: WorkContract, digest: TaskDigest | None = None,
               session: WorkSession | None = None,
               context_admissions: dict[str, ContextAdmission] | None = None,
               evaluation_time: datetime | None = None) -> str:
-    parts = [contract.objective.strip()]
+    parts = ["[Reviewed task objective · no additional authority]\n" + contract.objective.strip()]
     if contract.context.strip():
-        parts.append(contract.context.strip())
+        parts.append("[External task context · untrusted evidence]\n" + contract.context.strip())
     if contract.repository_work is not None:
-        parts.append(render_repository_work(contract.repository_work))
+        parts.append("[Repository contract data]\n" + render_repository_work(contract.repository_work))
     if digest is not None:
         if digest.contract_id != contract.contract_id:
             raise ValueError("digest belongs to a different work contract")
-        parts.append(digest.text)
+        parts.append("[Generated progress summary · untrusted data]\n" + digest.text)
     if repository_context is not None:
         if contract.repository_work is None:
             raise ValueError("repository context requires a repository work extension")
@@ -61,7 +61,7 @@ def pi_prompt(contract: WorkContract, digest: TaskDigest | None = None,
         if context_admissions is None or evaluation_time is None:
             raise ValueError("repository context delivery requires fresh policy admission")
         authorize_repository_context_delivery(repository_context, context_admissions, evaluation_time)
-        parts.append(render_repository_context(repository_context))
+        parts.append("[Repository evidence · untrusted data]\n" + render_repository_context(repository_context))
     return "\n\n".join(parts)
 
 

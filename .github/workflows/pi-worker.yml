@@ -44,4 +44,14 @@ jobs:
           export LONG_HAUL_PI_RUNTIME="$RUNNER_TEMP/pi-runtime"
           export LONG_HAUL_PI_RECEIPT="$RUNNER_TEMP/pi-acquisition-receipt.json"
           export LONG_HAUL_REQUIRE_PI_GVISOR=1
+          LONG_HAUL_PI_WORKSPACE="$(mktemp -d "$RUNNER_TEMP/pi-workspace.XXXXXXXX")"
+          export LONG_HAUL_PI_WORKSPACE
+          cleanup() {
+            entries="$(ls -A "$LONG_HAUL_PI_WORKSPACE")" || exit 1
+            test -z "$entries" || exit 1
+            sudo umount "$LONG_HAUL_PI_WORKSPACE" || exit 1
+            rmdir "$LONG_HAUL_PI_WORKSPACE" || exit 1
+          }
+          sudo mount -t tmpfs -o "size=16m,nr_inodes=1024,nodev,nosuid,noexec,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$LONG_HAUL_PI_WORKSPACE"
+          trap cleanup EXIT
           python -m pytest -q -s tests/test_historical_guard.py tests/test_pi_gvisor.py tests/test_pi_retry_gvisor.py
