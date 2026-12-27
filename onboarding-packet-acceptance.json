@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "kind": "brownfield-onboarding-record",
+  "repository": "pH34r-pH/long-haul",
+  "baseline_revision": "44f5243aec4459321bd9cb4d8564130784cd1b78",
+  "areas": [
+    {
+      "feature_id": "packet-acceptance",
+      "paths": [
+        "src/long_haul/work/evaluator.py",
+        "src/long_haul/work/contracts.py",
+        "src/long_haul/work/local_executor.py"
+      ]
+    }
+  ],
+  "requirements": {
+    "packet-acceptance#PA-FR-001": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/evaluator.py"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/contracts.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_packet_acceptance_spec.py"
+        }
+      ]
+    },
+    "packet-acceptance#PA-FR-002": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/evaluator.py"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/contracts.py"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/local_executor.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_packet_acceptance_spec.py"
+        }
+      ]
+    },
+    "packet-acceptance#PA-FR-003": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/evaluator.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_packet_acceptance_spec.py"
+        }
+      ]
+    },
+    "packet-acceptance#PA-FR-004": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/evaluator.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_packet_acceptance_spec.py"
+        }
+      ]
+    },
+    "packet-acceptance#PA-FR-005": {
+      "sources": [
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/evaluator.py"
+        },
+        {
+          "kind": "code",
+          "reference": "src/long_haul/work/contracts.py"
+        },
+        {
+          "kind": "test",
+          "reference": "tests/test_packet_acceptance_spec.py"
+        }
+      ]
+    },
+    "packet-acceptance#PA-SC-001": {
+      "sources": [
+        {
+          "kind": "documentation",
+          "reference": "build/packet-acceptance/tests.md"
+        }
+      ]
+    }
+  },
+  "known_defects": [
+    {
+      "requirement": "packet-acceptance#PA-FR-002",
+      "observed": "Generic evaluation can run a command instead of checking the required artifact, while native evaluation selects the artifact.",
+      "decision": "specify-intended"
+    }
+  ],
+  "oracle": [
+    {
+      "case": "PA-001",
+      "requirements": [
+        "packet-acceptance#PA-FR-001",
+        "packet-acceptance#PA-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "PA-002",
+      "requirements": [
+        "packet-acceptance#PA-FR-002",
+        "packet-acceptance#PA-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "PA-003",
+      "requirements": [
+        "packet-acceptance#PA-FR-003",
+        "packet-acceptance#PA-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "PA-004",
+      "requirements": [
+        "packet-acceptance#PA-FR-004",
+        "packet-acceptance#PA-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    },
+    {
+      "case": "PA-005",
+      "requirements": [
+        "packet-acceptance#PA-FR-005",
+        "packet-acceptance#PA-SC-001"
+      ],
+      "expected_source": "accepted-spec"
+    }
+  ],
+  "acceptance": {
+    "state": "candidate"
+  },
+  "initial_gaps": [
+    "packet-acceptance#PA-FR-001",
+    "packet-acceptance#PA-FR-002",
+    "packet-acceptance#PA-FR-003",
+    "packet-acceptance#PA-FR-004",
+    "packet-acceptance#PA-FR-005",
+    "packet-acceptance#PA-SC-001"
+  ],
+  "spec_kit_layout": null
+}

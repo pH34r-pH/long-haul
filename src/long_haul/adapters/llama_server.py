@@ -12,8 +12,9 @@ import math
 import time
 from collections.abc import Callable
 from copy import deepcopy
+from datetime import UTC, datetime
 
-from ..models import InferenceProfile, canonical_json
+from ..models import InferenceProfile
 from ..runtime import (
     ExecutionRequest,
     ExecutionResult,
@@ -189,12 +190,7 @@ class LlamaServerAdapter:
 
     def validate(self, profile: InferenceProfile) -> ProfileValidation:
         b = self.binding
-        matches = (profile.runtime_id == self.runtime_id and profile.id == b.profile_id
-                   and profile.artifact.key == b.artifact_key
-                   and profile.participating_resources == b.resources
-                   and profile.strategy == b.strategy
-                   and canonical_json(profile.options) == canonical_json(b.options))
-        if matches:
+        if profile.runtime_id == self.runtime_id and b.matches(profile, as_of=datetime.now(UTC)):
             return b.model_copy(deep=True)
         return b.model_copy(update={'state': ValidationState.UNSUPPORTED,
                                     'rationale': 'request differs from owned server profile'})
@@ -221,8 +217,12 @@ class LlamaServerAdapter:
                                              'parse_special': True, 'with_pieces': False}, deadline)
         return _tokens(reply.get('tokens'))
 
-    def apply_template(self, messages: list[dict], *, deadline: float) -> str:
-        prompt = self._post('/apply-template', {'messages': messages}, deadline).get('prompt')
+    def apply_template(self, messages: list[dict], *, deadline: float,
+                       template_kwargs: dict | None = None) -> str:
+        payload = {'messages': messages}
+        if template_kwargs is not None:
+            payload['chat_template_kwargs'] = template_kwargs
+        prompt = self._post('/apply-template', payload, deadline).get('prompt')
         if not isinstance(prompt, str) or not prompt:
             raise ValueError("native template did not produce a prompt")
         return prompt

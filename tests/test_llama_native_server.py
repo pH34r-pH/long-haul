@@ -104,10 +104,8 @@ def server_request(owned_server, *, schema=None):
                               quantization='Q4_K_M'), participating_resources=['hosted-ci-cpu'],
         options=options,
     )
-    binding = ProfileValidation(runtime=runtime, profile_id=profile.id, artifact_key=profile.artifact.key,
-                                resources=profile.participating_resources, strategy=profile.strategy,
-                                options=options, state=ValidationState.UNKNOWN,
-                                rationale='bounded owned smoke candidate; not fleet qualification')
+    binding = ProfileValidation.for_profile(profile, runtime=runtime, state=ValidationState.UNKNOWN,
+                                            rationale='bounded owned smoke candidate; not fleet qualification')
     replies = []
     adapter = LlamaServerAdapter(port, binding, observe=lambda path, obj: replies.append((path, obj)))
     request = ExecutionRequest(request_id='server-smoke', profile=profile, prompt=PIN['prepared_prompt'],

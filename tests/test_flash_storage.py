@@ -676,6 +676,23 @@ def test_delete_response_lost_after_queue_deleted_keeps_completion_retryable():
     assert f.adapter.completed_result("job-1") == {"count": 5}
 
 
+def test_retry_through_the_same_adapter_after_a_settlement_failure_accepts_only_the_same_result():
+    f = Fixture()
+    f.add_job()
+    _delivery, token = f.adapter.claim()
+    f.queue.delete_error = StorageError(503)  # transient failure settling the trigger after durable acceptance
+    with pytest.raises(StorageError):
+        f.adapter.complete(token, {"count": 5})
+    assert f.adapter.completed_result("job-1") == {"count": 5}
+    assert token in f.adapter._claims  # this process still holds the claim and may retry
+    with pytest.raises(LeaseError, match="another generation or result"):
+        f.adapter.complete(token, {"count": 5, "retry": True})
+    assert f.queue.messages and token in f.adapter._claims  # a rejected retry settles nothing
+    assert f.adapter.complete(token, {"count": 5}) == {"count": 5}
+    assert not f.queue.messages and token not in f.adapter._claims
+    assert f.notified == [("job-1", "job-1-attempt-1", {"count": 5})]
+
+
 def test_stale_queue_receipt_errors_and_job_identity_conflicts_fail_closed():
     f = Fixture()
     f.add_job()

@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "kind": "requirement-evidence",
+  "revision": "f788861a98f7974ef2a3c5254b7b24e0ca5d26a5",
+  "features": [
+    "work-checkpoints"
+  ],
+  "cases": {
+    "WC-001": {
+      "requirements": [
+        "work-checkpoints#WC-FR-001",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-002": {
+      "requirements": [
+        "work-checkpoints#WC-FR-002",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-003": {
+      "requirements": [
+        "work-checkpoints#WC-FR-003",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-004": {
+      "requirements": [
+        "work-checkpoints#WC-FR-004",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-005": {
+      "requirements": [
+        "work-checkpoints#WC-FR-005",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-006": {
+      "requirements": [
+        "work-checkpoints#WC-FR-006",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-007": {
+      "requirements": [
+        "work-checkpoints#WC-FR-007",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-008": {
+      "requirements": [
+        "work-checkpoints#WC-FR-008",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-009": {
+      "requirements": [
+        "work-checkpoints#WC-FR-009",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-010": {
+      "requirements": [
+        "work-checkpoints#WC-FR-010",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-011": {
+      "requirements": [
+        "work-checkpoints#WC-FR-011",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-012": {
+      "requirements": [
+        "work-checkpoints#WC-FR-012",
+        "work-checkpoints#WC-SC-001"
+      ]
+    },
+    "WC-013": {
+      "requirements": [
+        "work-checkpoints#WC-FR-013",
+        "work-checkpoints#WC-SC-001"
+      ]
+    }
+  },
+  "tasks": {},
+  "results": null
+}

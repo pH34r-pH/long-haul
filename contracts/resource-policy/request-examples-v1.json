@@ -1,0 +1,416 @@
+{
+  "schema": "long-haul-resource-use-examples/v1",
+  "provenance": "synthetic",
+  "producer": {
+    "repository": "pH34r-pH/long-haul",
+    "commit": "068947091ddd1083592cac5e89ca45cfde1d26b8",
+    "license": "Apache-2.0",
+    "files": {
+      "resource_policy.py": "846304380c992c1789b6c6c468e389b01e1eb4de2fe90ab58317068e7146d44a",
+      "resource_policy_models.py": "45d1c5d02721621f404e6527feeb6fde090e2cfb7cde3ccf37c20e77cae9f1da",
+      "resource_policy_evaluator.py": "78eaac9969e2d2f23e58e6551854813111c1c83a6a70b92f05b38e2efd2fff76"
+    }
+  },
+  "source": {
+    "uri": "urn:example:étude:東京",
+    "revision": "vα",
+    "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "profile": {
+    "identity": {
+      "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+      "resource_type": "synthetic-reference",
+      "version": "vα",
+      "content_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "authority_class": "external-source",
+    "lifecycle": "active",
+    "policy_id": "urn:fixture:use",
+    "policy_assigner": "urn:fixture:review",
+    "permissions": [
+      {
+        "rule_id": "evaluate-private",
+        "actions": [
+          "evaluate"
+        ],
+        "purposes": [
+          "dae-appraisal-evaluation"
+        ],
+        "principal_ids": [
+          "fixture-読者"
+        ],
+        "audience_ids": [
+          "private"
+        ]
+      }
+    ],
+    "prohibitions": [
+      {
+        "rule_id": "no-publication",
+        "actions": [
+          "publish"
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "case": "unicode",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "audience_id": "private",
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "request": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "crew_id": null,
+        "mission_id": null,
+        "contract_id": null,
+        "repository_id": null,
+        "audience_id": "private",
+        "known_absent_context": [],
+        "fulfilled_duties": [],
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "decision": {
+        "request_id": "evaluation-café",
+        "request_fingerprint": "resource-use-v1:9f54cc2b91c77552cbd919947ef60b1d7caaa613f0fe7d3ae61c3fe265b27ca9",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "status": "ALLOW",
+        "reason": "explicit permission matched and all duties are satisfied",
+        "matched_permissions": [
+          "evaluate-private"
+        ],
+        "matched_prohibitions": [],
+        "unsatisfied_duties": [],
+        "policy_id": "urn:fixture:use",
+        "policy_fingerprint": "resource-policy-v1:14d6dfdb1d69813a7de2a93b21f0c7c09b5df80fd7e3f01a9eb53f43413b2af0",
+        "source_policy_fingerprints": {},
+        "evaluated_at": "2026-12-01T00:00:00Z",
+        "evaluator_implementation": "resource-policy-evaluator-v1:sha256:247a889cdc018f6d9efefece1f68a4d92bc587a52e88b50a20cd68b28858d6e3"
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "case": "legacy-empty",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "audience_id": "private",
+        "now": "2026-12-01T00:00:00Z",
+        "known_absent_context": []
+      },
+      "request": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "crew_id": null,
+        "mission_id": null,
+        "contract_id": null,
+        "repository_id": null,
+        "audience_id": "private",
+        "known_absent_context": [],
+        "fulfilled_duties": [],
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "decision": {
+        "request_id": "evaluation-café",
+        "request_fingerprint": "resource-use-v1:9f54cc2b91c77552cbd919947ef60b1d7caaa613f0fe7d3ae61c3fe265b27ca9",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "status": "ALLOW",
+        "reason": "explicit permission matched and all duties are satisfied",
+        "matched_permissions": [
+          "evaluate-private"
+        ],
+        "matched_prohibitions": [],
+        "unsatisfied_duties": [],
+        "policy_id": "urn:fixture:use",
+        "policy_fingerprint": "resource-policy-v1:14d6dfdb1d69813a7de2a93b21f0c7c09b5df80fd7e3f01a9eb53f43413b2af0",
+        "source_policy_fingerprints": {},
+        "evaluated_at": "2026-12-01T00:00:00Z",
+        "evaluator_implementation": "resource-policy-evaluator-v1:sha256:247a889cdc018f6d9efefece1f68a4d92bc587a52e88b50a20cd68b28858d6e3"
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "case": "known-absent",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "audience_id": "private",
+        "now": "2026-12-01T00:00:00Z",
+        "known_absent_context": [
+          "mission_id",
+          "crew_id"
+        ]
+      },
+      "request": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "crew_id": null,
+        "mission_id": null,
+        "contract_id": null,
+        "repository_id": null,
+        "audience_id": "private",
+        "known_absent_context": [
+          "crew_id",
+          "mission_id"
+        ],
+        "fulfilled_duties": [],
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "decision": {
+        "request_id": "evaluation-café",
+        "request_fingerprint": "resource-use-v1:64de2255a092cb3633d9d03792cd49f4efa23971e2802cc81a229b2f94711c5f",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "status": "ALLOW",
+        "reason": "explicit permission matched and all duties are satisfied",
+        "matched_permissions": [
+          "evaluate-private"
+        ],
+        "matched_prohibitions": [],
+        "unsatisfied_duties": [],
+        "policy_id": "urn:fixture:use",
+        "policy_fingerprint": "resource-policy-v1:14d6dfdb1d69813a7de2a93b21f0c7c09b5df80fd7e3f01a9eb53f43413b2af0",
+        "source_policy_fingerprints": {},
+        "evaluated_at": "2026-12-01T00:00:00Z",
+        "evaluator_implementation": "resource-policy-evaluator-v1:sha256:247a889cdc018f6d9efefece1f68a4d92bc587a52e88b50a20cd68b28858d6e3"
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "case": "refused-publication",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "publish",
+        "purpose": "public-release",
+        "caller_id": "fixture-読者",
+        "audience_id": "private",
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "request": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "publish",
+        "purpose": "public-release",
+        "caller_id": "fixture-読者",
+        "crew_id": null,
+        "mission_id": null,
+        "contract_id": null,
+        "repository_id": null,
+        "audience_id": "private",
+        "known_absent_context": [],
+        "fulfilled_duties": [],
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "decision": {
+        "request_id": "evaluation-café",
+        "request_fingerprint": "resource-use-v1:d770c5fa7d8d5e5b37ac36d4547d302e1bb57db72e762699daf7463721ed0971",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "status": "DENY",
+        "reason": "an explicit prohibition matched",
+        "matched_permissions": [],
+        "matched_prohibitions": [
+          "no-publication"
+        ],
+        "unsatisfied_duties": [],
+        "policy_id": "urn:fixture:use",
+        "policy_fingerprint": "resource-policy-v1:14d6dfdb1d69813a7de2a93b21f0c7c09b5df80fd7e3f01a9eb53f43413b2af0",
+        "source_policy_fingerprints": {},
+        "evaluated_at": "2026-12-01T00:00:00Z",
+        "evaluator_implementation": "resource-policy-evaluator-v1:sha256:247a889cdc018f6d9efefece1f68a4d92bc587a52e88b50a20cd68b28858d6e3"
+      },
+      "expect": "DENY"
+    },
+    {
+      "case": "wrong-purpose",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "different",
+        "caller_id": "fixture-読者",
+        "audience_id": "private",
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "request": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "different",
+        "caller_id": "fixture-読者",
+        "crew_id": null,
+        "mission_id": null,
+        "contract_id": null,
+        "repository_id": null,
+        "audience_id": "private",
+        "known_absent_context": [],
+        "fulfilled_duties": [],
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "decision": {
+        "request_id": "evaluation-café",
+        "request_fingerprint": "resource-use-v1:d026e0ac4849812003870e22307ee67a22f0e05f6829d8da08d47021a3ffe95d",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "status": "UNKNOWN",
+        "reason": "no explicit permission matched; fail closed",
+        "matched_permissions": [],
+        "matched_prohibitions": [],
+        "unsatisfied_duties": [],
+        "policy_id": "urn:fixture:use",
+        "policy_fingerprint": "resource-policy-v1:14d6dfdb1d69813a7de2a93b21f0c7c09b5df80fd7e3f01a9eb53f43413b2af0",
+        "source_policy_fingerprints": {},
+        "evaluated_at": "2026-12-01T00:00:00Z",
+        "evaluator_implementation": "resource-policy-evaluator-v1:sha256:247a889cdc018f6d9efefece1f68a4d92bc587a52e88b50a20cd68b28858d6e3"
+      },
+      "expect": "UNKNOWN"
+    },
+    {
+      "case": "missing-audience",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "request": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "crew_id": null,
+        "mission_id": null,
+        "contract_id": null,
+        "repository_id": null,
+        "audience_id": null,
+        "known_absent_context": [],
+        "fulfilled_duties": [],
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "decision": {
+        "request_id": "evaluation-café",
+        "request_fingerprint": "resource-use-v1:ca19931b93d9a6dcdf9489a3f5a922e90eb6553d4e2dbc804982c35ac3dce49b",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "status": "UNKNOWN",
+        "reason": "no explicit permission matched; fail closed",
+        "matched_permissions": [],
+        "matched_prohibitions": [],
+        "unsatisfied_duties": [],
+        "policy_id": "urn:fixture:use",
+        "policy_fingerprint": "resource-policy-v1:14d6dfdb1d69813a7de2a93b21f0c7c09b5df80fd7e3f01a9eb53f43413b2af0",
+        "source_policy_fingerprints": {},
+        "evaluated_at": "2026-12-01T00:00:00Z",
+        "evaluator_implementation": "resource-policy-evaluator-v1:sha256:247a889cdc018f6d9efefece1f68a4d92bc587a52e88b50a20cd68b28858d6e3"
+      },
+      "expect": "UNKNOWN"
+    },
+    {
+      "case": "missing-purpose",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "caller_id": "fixture-読者",
+        "audience_id": "private",
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "expect": "invalid_request"
+    },
+    {
+      "case": "missing-recipient",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "audience_id": "private",
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "expect": "invalid_request"
+    },
+    {
+      "case": "contradictory-absence",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "audience_id": "private",
+        "now": "2026-12-01T00:00:00Z",
+        "known_absent_context": [
+          "purpose"
+        ]
+      },
+      "expect": "invalid_request"
+    },
+    {
+      "case": "unsupported-version",
+      "input": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "audience_id": "private",
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "request": {
+        "request_id": "evaluation-café",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "action": "evaluate",
+        "purpose": "dae-appraisal-evaluation",
+        "caller_id": "fixture-読者",
+        "crew_id": null,
+        "mission_id": null,
+        "contract_id": null,
+        "repository_id": null,
+        "audience_id": "private",
+        "known_absent_context": [],
+        "fulfilled_duties": [],
+        "now": "2026-12-01T00:00:00Z"
+      },
+      "decision": {
+        "request_id": "evaluation-café",
+        "request_fingerprint": "resource-use-v2:9f54cc2b91c77552cbd919947ef60b1d7caaa613f0fe7d3ae61c3fe265b27ca9",
+        "resource_id": "urn:dae:source:sha256:abc941f75f44d3faa043ab33a38a6050f312072fc6b33f0be3cbe08484096199",
+        "status": "ALLOW",
+        "reason": "explicit permission matched and all duties are satisfied",
+        "matched_permissions": [
+          "evaluate-private"
+        ],
+        "matched_prohibitions": [],
+        "unsatisfied_duties": [],
+        "policy_id": "urn:fixture:use",
+        "policy_fingerprint": "resource-policy-v1:14d6dfdb1d69813a7de2a93b21f0c7c09b5df80fd7e3f01a9eb53f43413b2af0",
+        "source_policy_fingerprints": {},
+        "evaluated_at": "2026-12-01T00:00:00Z",
+        "evaluator_implementation": "resource-policy-evaluator-v1:sha256:247a889cdc018f6d9efefece1f68a4d92bc587a52e88b50a20cd68b28858d6e3"
+      },
+      "expect": "invalid_binding"
+    }
+  ]
+}

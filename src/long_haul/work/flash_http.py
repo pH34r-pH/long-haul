@@ -11,7 +11,7 @@ from io import BytesIO
 from typing import Any
 from wsgiref.types import StartResponse, WSGIEnvironment
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict
 
 from .flash_delivery import FlashDeliveryFixture, LeaseError, VerificationError
 
@@ -83,7 +83,7 @@ class FlashHTTPAdapter:
         try:
             content_type = environ.get("CONTENT_TYPE", "").split(";", 1)[0].strip().lower()
             if content_type != "application/json":
-                raise ValueError("Content-Type must be application/json")
+                raise _InvalidRequest("Content-Type must be application/json")
             body = self._read_body(environ)
             if path == "/v1/jobs/claim":
                 return self._claim(body, start_response)
@@ -93,15 +93,15 @@ class FlashHTTPAdapter:
             return self._operate(operation, body, start_response)
         except _BodyTooLarge:
             return _response(start_response, "413 Payload Too Large", {"error": "body_too_large"})
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError, ValidationError) as exc:
-            if isinstance(exc, LeaseError):
-                return _response(start_response, "409 Conflict", {
-                    "error": "lease_conflict", "message": "claim is stale, expired, or inactive",
-                })
-            if isinstance(exc, VerificationError):
-                return _response(start_response, "422 Unprocessable Entity", {
-                    "error": "invalid_result", "message": "result was rejected by verification",
-                })
+        except LeaseError:
+            return _response(start_response, "409 Conflict", {
+                "error": "lease_conflict", "message": "claim is stale, expired, or inactive",
+            })
+        except VerificationError:
+            return _response(start_response, "422 Unprocessable Entity", {
+                "error": "invalid_result", "message": "result was rejected by verification",
+            })
+        except _InvalidRequest:
             return _response(start_response, "400 Bad Request", {
                 "error": "invalid_request", "message": "request is malformed or invalid",
             })
@@ -113,7 +113,7 @@ class FlashHTTPAdapter:
             })
 
     def _claim(self, body: bytes, start_response: StartResponse):
-        _ClaimRequest.model_validate(self._decode(body))
+        self._validate(_ClaimRequest, body)
         if not self.admitted:
             return _response(start_response, "200 OK", {"status": "declined", "reason": "synthetic_f0_policy"})
         delivery = self.fixture.claim()
@@ -126,12 +126,11 @@ class FlashHTTPAdapter:
         })
 
     def _operate(self, operation: str, body: bytes, start_response: StartResponse):
-        data = self._decode(body)
         if operation == "complete":
-            request = _CompleteRequest.model_validate(data)
+            request = self._validate(_CompleteRequest, body)
             result = self.fixture.complete(request.lease_id, request.result)
             return _response(start_response, "200 OK", {"status": "completed", "result": result})
-        request = _LeaseRequest.model_validate(data)
+        request = self._validate(_LeaseRequest, body)
         if operation == "renew":
             delivery = self.fixture.renew(request.lease_id)
             return _response(start_response, "200 OK", {
@@ -152,26 +151,32 @@ class FlashHTTPAdapter:
     def _read_body(self, environ: WSGIEnvironment) -> bytes:
         raw_length = environ.get("CONTENT_LENGTH")
         if raw_length is None or not raw_length.isascii() or not raw_length.isdecimal():
-            raise ValueError("invalid Content-Length")
-        length = int(raw_length)
-        if length < 0:
-            raise ValueError("invalid Content-Length")
+            raise _InvalidRequest("invalid Content-Length")
+        digits = raw_length.lstrip("0") or "0"
+        if len(digits) > len(str(self.max_body_bytes)):
+            raise _BodyTooLarge
+        length = int(digits)
         if length > self.max_body_bytes:
             raise _BodyTooLarge
         stream = environ.get("wsgi.input", BytesIO())
         body = stream.read(length)
         if len(body) != length:
-            raise ValueError("request body length does not match Content-Length")
+            raise _InvalidRequest("request body length does not match Content-Length")
         return body
 
     @staticmethod
-    def _decode(body: bytes) -> dict[str, Any]:
-        if not body:
-            raise ValueError("request body must be a JSON object")
-        value = json.loads(body)
-        if type(value) is not dict:
-            raise ValueError("request body must be a JSON object")
-        return value
+    def _validate(model: type[_StrictRequest], body: bytes):
+        try:
+            value = json.loads(body)
+            if type(value) is not dict:
+                raise _InvalidRequest("request body must be a JSON object")
+            return model.model_validate(value)
+        except (ValueError, RecursionError) as exc:
+            raise _InvalidRequest("invalid request") from exc
+
+
+class _InvalidRequest(Exception):
+    pass
 
 
 class _BodyTooLarge(Exception):

@@ -39,9 +39,15 @@ def test_invalid_scope_rejected(path):
         contract(allowed_paths=[path])
 
 
-def test_budget_must_be_positive():
+@pytest.mark.parametrize("seconds", [0, -1, float("nan"), float("inf"), -float("inf"), True, "3"])
+def test_wall_budget_requires_finite_positive_numbers(seconds):
     with pytest.raises(ValidationError):
-        WorkBudget(wall_seconds=0)
+        WorkBudget(wall_seconds=seconds)
+
+
+def test_wall_budget_accepts_integer_and_fractional_seconds():
+    assert WorkBudget(wall_seconds=12).wall_seconds == 12.0
+    assert WorkBudget(wall_seconds=0.25).wall_seconds == 0.25
 
 
 def test_external_evidence_accepts_contract():

@@ -5,13 +5,13 @@ import hashlib
 import math
 import os
 import re
-import selectors
-import signal
 import stat
 import subprocess
 import time
-from pathlib import Path
+from datetime import UTC, datetime
+from pathlib import Path, PureWindowsPath
 
+from ..bounded_process import run_bounded
 from ..models import InferenceProfile
 from ..runtime import (
     ExecutionRequest,
@@ -28,6 +28,7 @@ from ..runtime import (
 # its own request timeout. These are probe budgets, not dependency version pins.
 IDENTITY_TIMEOUT_SECONDS = 5.0
 IDENTITY_OUTPUT_BYTES = 16 * 1024
+INFERENCE_OUTPUT_BYTES = 1024 * 1024
 MAX_BINARY_BYTES = 512 * 1024 * 1024
 _ACCELERATED_STRATEGIES = {
     "gpu-offload",
@@ -39,46 +40,16 @@ _ACCELERATED_STRATEGIES = {
 }
 
 
-def _start_version_probe(binary: Path) -> subprocess.Popen[bytes] | None:
-    try:
-        return subprocess.Popen(
-            [str(binary), "--version"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    except FileNotFoundError:
-        return None
-    except PermissionError as exc:
-        raise RuntimeError("denied") from exc
-    except OSError as exc:
-        raise RuntimeError("unusable") from exc
-
-
-def _read_version_output(process: subprocess.Popen[bytes], deadline: float) -> tuple[str, bytes]:
-    output = bytearray()
-    with selectors.DefaultSelector() as selector:
-        selector.register(process.stdout, selectors.EVENT_READ)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return "timeout", bytes(output)
-            for key, _ in selector.select(remaining):
-                chunk = os.read(key.fd, min(4096, IDENTITY_OUTPUT_BYTES + 1 - len(output)))
-                if chunk:
-                    output.extend(chunk)
-                    if len(output) > IDENTITY_OUTPUT_BYTES:
-                        return "output-limit", bytes(output)
-                    continue
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return "timeout", bytes(output)
-                try:
-                    code = process.wait(timeout=remaining)
-                except subprocess.TimeoutExpired:
-                    return "timeout", bytes(output)
-                return ("complete" if code == 0 else "unusable"), bytes(output)
+def _probe_environment(platform: str, parent: dict[str, str]) -> dict[str, str]:
+    """Minimal version-probe environment; no inference or loader configuration."""
+    if platform == "posix":
+        return {"PATH": os.defpath, "LC_ALL": "C"}
+    if platform == "nt":
+        root = parent.get("SystemRoot") or parent.get("SYSTEMROOT")
+        if not root or not PureWindowsPath(root).is_absolute():
+            raise ValueError("Windows version probe requires an absolute SystemRoot")
+        return {"SystemRoot": root, "PATH": str(PureWindowsPath(root) / "System32")}
+    raise ValueError("unsupported version-probe platform")
 
 
 def _parse_version(output: bytes) -> tuple[str, str | None]:
@@ -91,65 +62,22 @@ def _parse_version(output: bytes) -> tuple[str, str | None]:
     return "ready", version
 
 
-def _cleanup_probe(process: subprocess.Popen[bytes]) -> None:
+def _version_probe(binary: Path, timeout: float) -> tuple[str, str | None]:
+    """Read a bounded version response from the selected executable."""
     try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    if process.stdout is not None:
-        process.stdout.close()
-    process.wait()
-
-
-def _windows_version_probe(binary: Path, timeout: float) -> tuple[str, str | None]:
-    creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    try:
-        process = subprocess.Popen(
-            [str(binary), "--version"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            creationflags=creationflags,
-        )
+        result = run_bounded([str(binary), "--version"], env=_probe_environment(os.name, os.environ),
+                             timeout=timeout, max_output_bytes=IDENTITY_OUTPUT_BYTES)
     except FileNotFoundError:
         return "missing", None
     except PermissionError:
         return "denied", None
-    except OSError:
+    except (OSError, ValueError, NotImplementedError):
         return "unusable", None
-    try:
-        try:
-            output, _ = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.communicate()
-            return "timeout", None
-        if len(output) > IDENTITY_OUTPUT_BYTES:
-            return "output-limit", None
-        if process.returncode != 0:
-            return "unusable", None
-        return _parse_version(output)
-    except OSError:
+    if result.status != "completed":
+        return result.status.replace("_", "-"), None
+    if result.returncode != 0:
         return "unusable", None
-
-
-def _version_probe(binary: Path, timeout: float) -> tuple[str, str | None]:
-    """Read bounded combined output from a fixed --version argv."""
-    if os.name != "posix":
-        return _windows_version_probe(binary, timeout)
-    try:
-        process = _start_version_probe(binary)
-    except RuntimeError as exc:
-        return str(exc), None
-    if process is None:
-        return "missing", None
-    try:
-        status, output = _read_version_output(process, time.monotonic() + timeout)
-        return _parse_version(output) if status == "complete" else (status, None)
-    except (OSError, ValueError):
-        return "unusable", None
-    finally:
-        _cleanup_probe(process)
+    return _parse_version(result.stdout + result.stderr)
 
 
 def _parse_timings(stderr: str, total_seconds: float) -> Timing:
@@ -192,6 +120,15 @@ def _gpu_layers(profile: InferenceProfile) -> int:
 
 
 
+def _resident_validation(profile: InferenceProfile) -> tuple[ValidationState, str]:
+    layers = _gpu_layers(profile)
+    if layers < 0:
+        return ValidationState.UNSUPPORTED, "resident profile requires nonnegative explicit GPU layers"
+    if layers > 0:
+        return ValidationState.UNKNOWN, "resident profile requests GPU layers; accelerator placement requires measured qualification"
+    return ValidationState.SUPPORTED, "CPU resident prerequisites available; model loading and execution remain unverified"
+
+
 def _positive_option(options: dict, name: str) -> int | None:
     """Reject coercion and sentinel defaults for explicitly selected resource caps."""
     value = options.get(name)
@@ -219,6 +156,7 @@ def _context_arguments(request: ExecutionRequest) -> list[str]:
 def _completion_arguments(request: ExecutionRequest) -> list[str]:
     options = request.profile.options
     command = _context_arguments(request)
+    command.extend(_tuning_arguments(request.profile))
     threads = _positive_option(options, "threads")
     batch_threads = _positive_option(options, "threads_batch")
     if request.seed is not None:
@@ -231,6 +169,33 @@ def _completion_arguments(request: ExecutionRequest) -> list[str]:
         command.extend(["--threads-batch", str(threads)])
     if request.prompt_mode == "rendered":
         command.extend(_rendered_arguments(request, threads))
+    return command
+
+
+def _tuning_arguments(profile: InferenceProfile) -> list[str]:
+    """Explicit trial options for binaries supporting the local executor's MoE flags."""
+    opts = profile.options
+    command = []
+    if "kv_cache" in opts:
+        cache = opts["kv_cache"]
+        if cache not in ("f16", "q8_0"):
+            raise ValueError("unsupported KV cache type")
+        command.extend(["-ctk", cache, "-ctv", cache])
+    if "draft_depth" in opts:
+        depth = opts["draft_depth"]
+        if type(depth) is not int or depth not in (0, 1, 2):
+            raise ValueError("draft depth must be 0, 1 or 2")
+        command.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(depth)]
+                       if depth else ["--spec-type", "none"])
+    if "cpu_moe_layers" in opts or "expert_io" in opts:
+        layers = opts.get("cpu_moe_layers")
+        if type(layers) is not int or not 0 <= layers <= 32 or not _accelerated(profile):
+            raise ValueError("CPU expert layers require an accelerated profile and a count from 0 to 32")
+        command.extend(["-ncmoe", str(layers)])
+        if "expert_io" in opts:
+            if opts["expert_io"] not in ("direct", "mmap") or not layers:
+                raise ValueError("expert I/O requires CPU-backed experts and direct or mmap")
+            command.extend(["--moe-cache-mib", "1024", "--moe-cache-cpu-share", "0", "--load-mode", "mmap"])
     return command
 
 
@@ -250,16 +215,31 @@ def _rendered_arguments(request: ExecutionRequest, threads: int | None) -> list[
             "--no-context-shift", "--fit", "off"]
 
 
-def _inference_environment(request: ExecutionRequest) -> dict[str, str]:
-    env = os.environ.copy()
-    if request.prompt_mode == "rendered":
-        # Ambient llama argument overrides are not experiment configuration.
-        env = {key: value for key, value in env.items()
-               if not key.upper().startswith("LLAMA_ARG_")}
-    visible_devices = request.profile.options.get("cuda_visible_devices")
-    if visible_devices is not None:
-        env["CUDA_VISIBLE_DEVICES"] = str(visible_devices)
+def _device_environment(options: dict) -> dict[str, str]:
+    env = {}
+    visible = options.get("cuda_visible_devices")
+    if visible is not None:
+        if type(visible) is int and 0 <= visible <= 2147483647:
+            visible = str(visible)
+        if (not isinstance(visible, str) or len(visible) > 512
+                or (visible and visible != "-1" and not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", item)
+                                        for item in visible.split(",")))):
+            raise ValueError("cuda_visible_devices must be an ordinal or comma-separated device identifiers")
+        env["CUDA_VISIBLE_DEVICES"] = visible
+    order = options.get("cuda_device_order")
+    if order is not None:
+        if order not in ("FASTEST_FIRST", "PCI_BUS_ID"):
+            raise ValueError("cuda_device_order must be FASTEST_FIRST or PCI_BUS_ID")
+        env["CUDA_DEVICE_ORDER"] = order
     return env
+
+
+def _inference_environment(request: ExecutionRequest) -> dict[str, str]:
+    env = _probe_environment(os.name, os.environ) | _device_environment(request.profile.options)
+    if "expert_io" in request.profile.options:
+        env["LLAMA_MOE_CACHE_DIRECT_IO"] = "1" if request.profile.options["expert_io"] == "direct" else "0"
+    return env
+
 
 
 def _completion_result(request: ExecutionRequest, runtime: RuntimeIdentity,
@@ -275,15 +255,6 @@ def _completion_result(request: ExecutionRequest, runtime: RuntimeIdentity,
             error_detail=run.stderr[-1000:],
             raw_exit_code=run.returncode,
             timings=timings,
-        )
-    if _accelerated(request.profile):
-        capabilities = dict(runtime.capabilities)
-        capabilities["accelerated_execution"] = "measured"
-        runtime = runtime.model_copy(
-            update={
-                "backends": sorted(set(runtime.backends) | {"cuda"}),
-                "capabilities": capabilities,
-            }
         )
     # In rendered mode stdout is completion-only. A generated prefix equal
     # to the input is real output, not an echo to heuristically remove.
@@ -323,7 +294,7 @@ class LlamaCppAdapter:
             return RuntimeIdentity(
                 runtime_id=self.runtime_id,
                 binary_path=str(self.binary),
-                capabilities={"identity_probe": status, "resident": False},
+                capabilities={"identity_probe": status, "resident": False, "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1", "process_io": "bounded-v1", "placement_policy": "resident-zero-offload-v1"},
             )
 
         try:
@@ -363,12 +334,20 @@ class LlamaCppAdapter:
             build_id=digest.hexdigest()[:16],
             binary_path=str(self.binary),
             backends=["cpu"],
-            capabilities={"resident": True, "identity_probe": "ready"},
+            capabilities={"resident": True, "identity_probe": "ready", "identity_probe_environment": "minimal-v1", "inference_environment": "minimal-v1", "process_io": "bounded-v1", "placement_policy": "resident-zero-offload-v1"},
         )
 
     def validate(self, profile: InferenceProfile) -> ProfileValidation:
         runtime = self.identity()
-        if profile.runtime_id != self.runtime_id:
+        try:
+            _device_environment(profile.options)
+            _tuning_arguments(profile)
+            option_error = None
+        except ValueError as exc:
+            option_error = str(exc)
+        if option_error:
+            state, rationale = ValidationState.UNSUPPORTED, option_error
+        elif profile.runtime_id != self.runtime_id:
             state, rationale = ValidationState.UNSUPPORTED, "profile names a different runtime"
         elif runtime.capabilities.get("identity_probe") != "ready":
             state = ValidationState.UNKNOWN
@@ -380,10 +359,9 @@ class LlamaCppAdapter:
         elif not Path(str(profile.options["model_path"])).is_file():
             state, rationale = ValidationState.UNSUPPORTED, "GGUF model artifact is missing"
         elif profile.strategy == "resident":
-            state = ValidationState.SUPPORTED
-            rationale = (
-                "CPU resident prerequisites available; model loading and execution remain unverified"
-            )
+            state, rationale = _resident_validation(profile)
+            if state is ValidationState.SUPPORTED and _tuning_arguments(profile):
+                state, rationale = ValidationState.UNKNOWN, "explicit tuning flags require measured qualification"
         elif _accelerated(profile):
             if _gpu_layers(profile) <= 0:
                 state = ValidationState.UNSUPPORTED
@@ -399,13 +377,8 @@ class LlamaCppAdapter:
                 ValidationState.UNSUPPORTED,
                 "reference adapter does not implement the requested inference strategy",
             )
-        return ProfileValidation(
-            runtime=runtime,
-            profile_id=profile.id,
-            artifact_key=profile.artifact.key,
-            resources=profile.participating_resources,
-            strategy=profile.strategy,
-            options=profile.options,
+        return ProfileValidation.for_profile(
+            profile, runtime=runtime,
             state=state,
             depth=ValidationDepth.PREFLIGHT,
             rationale=rationale,
@@ -429,7 +402,7 @@ class LlamaCppAdapter:
         if options.get("no_warmup", True):
             command.append("--no-warmup")
         gpu_layers = _gpu_layers(request.profile)
-        if gpu_layers > 0 or request.prompt_mode == "rendered":
+        if gpu_layers > 0 or request.prompt_mode == "rendered" or request.profile.strategy == "resident":
             command.extend(["-ngl", str(gpu_layers)])
         split_mode = options.get("split_mode")
         if split_mode:
@@ -447,6 +420,10 @@ class LlamaCppAdapter:
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
         validation = self.validate(request.profile)
         runtime = validation.runtime
+        if not validation.matches(request.profile, as_of=datetime.now(UTC)):
+            return ExecutionResult(request_id=request.request_id, runtime=runtime, success=False,
+                                   error_class=FailureClass.RUNTIME,
+                                   error_detail="validation unavailable for this profile and time")
         if validation.state is ValidationState.UNSUPPORTED or (
             validation.state is ValidationState.UNKNOWN and not request.allow_unknown_runtime
         ):
@@ -460,48 +437,30 @@ class LlamaCppAdapter:
         started = time.monotonic()
         try:
             command = self._command(request)
+            env = _inference_environment(request)
         except ValueError as exc:
             return ExecutionResult(
                 request_id=request.request_id, runtime=runtime, success=False,
                 error_class=FailureClass.RUNTIME, error_detail=str(exc),
                 timings=Timing(total_seconds=time.monotonic() - started),
             )
-        env = _inference_environment(request)
         try:
-            run = subprocess.run(
-                command,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="strict",
-                timeout=request.timeout_seconds,
-                check=False,
-                env=env,
-            )
-        except subprocess.TimeoutExpired:
-            return ExecutionResult(
-                request_id=request.request_id,
-                runtime=runtime,
-                success=False,
-                error_class=FailureClass.TIMEOUT,
-                error_detail="llama.cpp timed out",
-                timings=Timing(total_seconds=time.monotonic() - started),
-            )
-        except (UnicodeError, ValueError):
-            return ExecutionResult(
-                request_id=request.request_id, runtime=runtime, success=False,
-                error_class=FailureClass.EXECUTION,
-                error_detail="llama.cpp input/output encoding is invalid",
-                timings=Timing(total_seconds=time.monotonic() - started),
-            )
-        except OSError as exc:
-            return ExecutionResult(
-                request_id=request.request_id,
-                runtime=runtime,
-                success=False,
-                error_class=FailureClass.RESOURCE,
-                error_detail=f"llama.cpp process could not start: {exc}",
-                timings=Timing(total_seconds=time.monotonic() - started),
-            )
+            bounded = run_bounded(command, env=env, timeout=request.timeout_seconds, max_output_bytes=INFERENCE_OUTPUT_BYTES)
+            if bounded.status != "completed":
+                failure = {"timeout": FailureClass.TIMEOUT, "output_limit": FailureClass.RESOURCE}.get(
+                    bounded.status, FailureClass.SYSTEM
+                )
+                return ExecutionResult(request_id=request.request_id, runtime=runtime, success=False,
+                                       error_class=failure, error_detail="llama.cpp " + bounded.status,
+                                       timings=Timing(total_seconds=time.monotonic() - started))
+            run = subprocess.CompletedProcess(command, bounded.returncode,
+                                              bounded.stdout.decode("utf-8"), bounded.stderr.decode("utf-8"))
+        except UnicodeError:
+            return ExecutionResult(request_id=request.request_id, runtime=runtime, success=False,
+                                   error_class=FailureClass.EXECUTION, error_detail="llama.cpp output encoding is invalid",
+                                   timings=Timing(total_seconds=time.monotonic() - started))
+        except (OSError, ValueError, NotImplementedError) as exc:
+            return ExecutionResult(request_id=request.request_id, runtime=runtime, success=False,
+                                   error_class=FailureClass.RESOURCE, error_detail=f"llama.cpp process failed: {exc}",
+                                   timings=Timing(total_seconds=time.monotonic() - started))
         return _completion_result(request, runtime, run, time.monotonic() - started)

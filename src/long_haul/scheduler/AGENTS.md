@@ -7,7 +7,8 @@
 - Capacities are finite, typed, unit-compatible, and non-additive across unlike resources.
 - A current runtime identity, exact artifact/profile/placement/options, and a valid validation are required for feasibility.
 - Performance reuse requires an exact workload, timezone-aware cutoff, measured provenance, finite metrics, and compatible runtime/placement.
-- Identical observations may collapse deterministically; distinct observations retain uncertainty until an explicit aggregation policy exists.
+- Identical observations may collapse deterministically; distinct observations retain uncertainty until an explicit aggregation policy exists. The default (`SelectionPolicy(evidence="fail_closed")`) is not monotone: a second, agreeing measurement removes a plan's evidence. `SelectionPolicy(evidence="conservative")`, passed as `Scheduler(..., policy=...)`, is an opt-in policy that judges a plan by its slowest comparable observation and is monotone.
+- Ties are broken by lexical `plan_id` unless `SelectionPolicy(tie_break_modes=...)` is given; `select` reports plans it could not distinguish in `tied_with`. Two different profiles with one id are refused, never collapsed.
 - Failed or legacy evidence remains in history but cannot certify or improve ranking.
 
 ## Focused validation

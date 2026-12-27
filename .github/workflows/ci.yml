@@ -1,5 +1,13 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      retain_native_assets:
+        description: Retain the qualified CPU smoke bundle for offline reuse
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -9,23 +17,41 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
-      - run: pip install -e '.[dev]'
+      - run: pip install -e '.[dev]' -r contracts/resource-policy/test-requirements.txt
       - run: python -m ruff check src tests
       - name: Test Python 3.11 compatibility
         run: python -m pytest -q
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - name: Install Python 3.12 test dependencies
-        run: python -m pip install -e '.[dev]'
+        run: python -m pip install -e '.[dev]' -r contracts/resource-policy/test-requirements.txt
       - name: Test Python 3.12 package target
         run: python -m pytest -q
+      - name: Specification layout and onboarding record
+        run: |
+          python -m venv "$RUNNER_TEMP/specified-tools"
+          "$RUNNER_TEMP/specified-tools/bin/python" -m pip install --disable-pip-version-check --no-input "specified-development-tools[authoring] @ git+https://github.com/pH34r-pH/specified-development@460e6e1a7199fc6383ade68c727a72e4a4fb8ee7"
+          "$RUNNER_TEMP/specified-tools/bin/specified-check-layout" --root .
+          "$RUNNER_TEMP/specified-tools/bin/specified-onboarding" onboarding.json --root .
+          "$RUNNER_TEMP/specified-tools/bin/specified-onboarding" onboarding-packet-acceptance.json --root .
+
+  windows-bounded-process:
+    name: Windows bounded process qualification gate
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -e '.[dev]'
+      - run: python -m pytest -q tests/test_bounded_process.py
 
   native-completion:
     name: Pinned CPU completion and tokenizer parity
     needs: test
     if: >-
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.retain_native_assets)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
@@ -62,10 +88,12 @@ jobs:
         run: |
           set -o pipefail
           git -C native-upstream rev-parse HEAD > "$RUNNER_TEMP/native-evidence/source.txt"
+          # Native parity exercises the server API with --no-webui.
           cmake -S native-upstream -B "$RUNNER_TEMP/native-build" \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
             -DGGML_NATIVE=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF \
             -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
             2>&1 | tee "$RUNNER_TEMP/native-evidence/configure.log"
           cmake --build "$RUNNER_TEMP/native-build" \
             --target llama-completion llama-tokenize llama-server --parallel 2 \
@@ -143,6 +171,7 @@ jobs:
             sha256sum --check --strict SHA256SUMS
           )
       - name: Retain reusable native assets after successful qualification only
+        if: github.event_name == 'workflow_dispatch' && inputs.retain_native_assets
         uses: actions/upload-artifact@v4
         with:
           name: native-cpu-assets-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
