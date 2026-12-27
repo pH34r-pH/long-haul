@@ -212,13 +212,41 @@ const browserTestOptions = {
   timeout: 30_000,
 };
 
+test("navigation wraps with legible labels and touch targets on compact screens", browserTestOptions, async () => {
+  const { server, url } = await startServer();
+  let browser;
+  try {
+    browser = await launchBrowser();
+    const page = await browser.newPage({ hasTouch: true });
+    await page.goto(url);
+    for (const width of [320, 390, 599, 600, 840, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      const links = await page.locator(".topbar nav a").evaluateAll((items) => items.map((link) => {
+        const { left, right, height, bottom } = link.getBoundingClientRect();
+        return { left, right, height, bottom, size: parseFloat(getComputedStyle(link).fontSize) };
+      }));
+      const header = await page.locator(".topbar").boundingBox();
+      assert.equal(links.length, 3);
+      for (const link of links) {
+        assert.ok(link.left >= 0 && link.right <= width, `clipped navigation at ${width}px`);
+        assert.ok(link.height >= 48 && link.bottom <= header.height);
+        if (width < 600) assert.ok(link.size >= 13);
+      }
+      assert.ok((await page.locator("main").boundingBox()).y >= header.height);
+    }
+  } finally {
+    await browser?.close();
+    await new Promise((resolveClose, rejectClose) => server.close((error) => error ? rejectClose(error) : resolveClose()));
+  }
+});
+
 test("stop and actual navigation terminate the page-owned worker", browserTestOptions, async () => {
   const { server, signals, url } = await startServer();
   let browser;
   try {
     browser = await launchBrowser();
     const page = await browser.newPage();
-    await page.context().route("https://dashboard.ph34r.dev/**", (route) => route.fulfill({
+    await page.context().route("https://dashboard.tyharbin.com/**", (route) => route.fulfill({
       status: 200,
       contentType: "text/html",
       body: "<title>Dashboard route smoke</title><main>operations dashboard route</main>",
@@ -231,14 +259,14 @@ test("stop and actual navigation terminate the page-owned worker", browserTestOp
     await assertNoStoredState(page);
     await assertWorkerLoaded(page, false);
 
-    const operationsLink = page.getByRole("link", { name: "Owner ops, private Grafana dashboard; sign-in required; opens in a new tab" });
-    assert.equal(await operationsLink.getAttribute("href"), "https://dashboard.ph34r.dev/");
+    const operationsLink = page.getByRole("link", { name: "Owner ops, Anchorage dashboard. Sign-in required. Opens in a new tab." });
+    assert.equal(await operationsLink.getAttribute("href"), "https://dashboard.tyharbin.com/");
     const operationsTabPromise = page.context().waitForEvent("page");
     await operationsLink.click();
     const operationsTab = await operationsTabPromise;
     try {
       await operationsTab.waitForLoadState("domcontentloaded");
-      assert.equal(operationsTab.url(), "https://dashboard.ph34r.dev/");
+      assert.equal(operationsTab.url(), "https://dashboard.tyharbin.com/");
       assert.equal(await operationsTab.title(), "Dashboard route smoke");
       await assertWorkerLoaded(operationsTab, false);
       await assertWorkerLoaded(page, false);

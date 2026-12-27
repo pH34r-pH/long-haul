@@ -7,6 +7,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from ..events.store import Event
+from .repository_models import DigestReference, RepositoryContextSummary
 
 CHECKPOINT_SCHEMA_VERSION = 1
 
@@ -31,6 +32,7 @@ class WorkCheckpoint(BaseModel):
     unresolved_failures: list[str] = Field(default_factory=list)
     artifact: ArtifactState | None = None
     through_event_id: str | None = None
+    repository_context: RepositoryContextSummary | None = None
     schema_version: Literal[1] = CHECKPOINT_SCHEMA_VERSION
 
 
@@ -40,6 +42,8 @@ class TaskDigest(BaseModel):
     max_chars: int = Field(ge=1)
     truncated: bool = False
     omitted_items: int = Field(default=0, ge=0)
+    context_manifest: DigestReference | None = None
+    context_omissions: int = Field(default=0, ge=0)
 
 
 class WorkSession(BaseModel):
@@ -92,25 +96,6 @@ def _apply_subgoal(checkpoint: WorkCheckpoint, event: Event) -> None:
         _append_unique(checkpoint.remaining_subgoals, text)
 
 
-def _apply_failure(checkpoint: WorkCheckpoint, event: Event) -> None:
-    payload = event.payload
-    failure_id = str(payload.get("failure_id", event.id))
-    detail = str(payload.get("detail", failure_id)).strip()
-    checkpoint.unresolved_failures = [
-        item for item in checkpoint.unresolved_failures
-        if not item.startswith(f"{failure_id}:")
-    ]
-    checkpoint.unresolved_failures.append(f"{failure_id}: {detail}")
-
-
-def _apply_failure_resolution(checkpoint: WorkCheckpoint, event: Event) -> None:
-    failure_id = str(event.payload.get("failure_id", ""))
-    checkpoint.unresolved_failures = [
-        item for item in checkpoint.unresolved_failures
-        if not item.startswith(f"{failure_id}:")
-    ]
-
-
 def _apply_artifact(checkpoint: WorkCheckpoint, event: Event) -> None:
     payload = event.payload
     fingerprint = str(payload.get("fingerprint", "")).strip()
@@ -122,7 +107,9 @@ def _apply_artifact(checkpoint: WorkCheckpoint, event: Event) -> None:
         )
 
 
-def _apply_event(checkpoint: WorkCheckpoint, event: Event, fact_keys: set[str]) -> None:
+def _apply_event(
+    checkpoint: WorkCheckpoint, event: Event, fact_keys: set[str], failures: dict[str, str]
+) -> None:
     if event.event_type == "work_fact":
         _apply_fact(checkpoint, event, fact_keys)
     elif event.event_type == "work_constraint":
@@ -130,22 +117,29 @@ def _apply_event(checkpoint: WorkCheckpoint, event: Event, fact_keys: set[str]) 
     elif event.event_type == "work_subgoal":
         _apply_subgoal(checkpoint, event)
     elif event.event_type == "work_failure":
-        _apply_failure(checkpoint, event)
+        failure_id = str(event.payload.get("failure_id", event.id))
+        failures.pop(failure_id, None)  # Replacements move to the end.
+        failures[failure_id] = str(event.payload.get("detail", failure_id)).strip()
     elif event.event_type == "work_failure_resolved":
-        _apply_failure_resolution(checkpoint, event)
+        if "failure_id" in event.payload:
+            failures.pop(str(event.payload["failure_id"]), None)
     elif event.event_type == "work_artifact_verified":
         _apply_artifact(checkpoint, event)
+    elif event.event_type == "work_repository_context":
+        checkpoint.repository_context = RepositoryContextSummary.model_validate(event.payload["repository_context"])
 
 
 def materialize_checkpoint(contract_id: str, events: list[Event]) -> WorkCheckpoint:
     """Materialize compact state from authoritative events in append order."""
     checkpoint = WorkCheckpoint(contract_id=contract_id)
     fact_keys: set[str] = set()
+    failures: dict[str, str] = {}
     for event in events:
         if event.payload.get("contract_id") != contract_id:
             continue
         checkpoint.through_event_id = event.id
-        _apply_event(checkpoint, event, fact_keys)
+        _apply_event(checkpoint, event, fact_keys, failures)
+    checkpoint.unresolved_failures = [f"{key}: {detail}" for key, detail in failures.items()]
     return checkpoint
 
 
@@ -155,6 +149,10 @@ def render_digest(checkpoint: WorkCheckpoint, max_chars: int = 4000) -> TaskDige
     sections: list[tuple[str, list[str]]] = [
         ("Verified artifact", [f"{checkpoint.artifact.fingerprint} — {checkpoint.artifact.description}".rstrip(" —")] if checkpoint.artifact else []),
         ("Active constraints", checkpoint.active_constraints),
+        ("Repository context", [
+            (f"{checkpoint.repository_context.manifest.digest}; omissions={checkpoint.repository_context.omissions}; "
+             f"truncated items={checkpoint.repository_context.truncated_items}")
+        ] if checkpoint.repository_context else []),
         ("Unresolved failures", checkpoint.unresolved_failures),
         ("Remaining subgoals", checkpoint.remaining_subgoals),
         ("Completed subgoals", checkpoint.completed_subgoals),
@@ -179,4 +177,9 @@ def render_digest(checkpoint: WorkCheckpoint, max_chars: int = 4000) -> TaskDige
     text = "\n".join(lines)
     if len(text) > max_chars:
         text = text[:max_chars]
-    return TaskDigest(contract_id=checkpoint.contract_id, text=text, max_chars=max_chars, truncated=omitted > 0, omitted_items=omitted)
+    return TaskDigest(
+        contract_id=checkpoint.contract_id, text=text, max_chars=max_chars,
+        truncated=omitted > 0, omitted_items=omitted,
+        context_manifest=checkpoint.repository_context.manifest if checkpoint.repository_context else None,
+        context_omissions=checkpoint.repository_context.omissions if checkpoint.repository_context else 0,
+    )

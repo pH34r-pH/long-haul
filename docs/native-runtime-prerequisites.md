@@ -68,3 +68,37 @@ Merging this source does not update a deployed runtime, grant a runner role, or
 silently refresh Fleet's separately pinned public contract and private exports.
 Optional-acceleration contracts and actual clean-host/device evidence remain #86
 and the corresponding private integration work.
+
+## llama.cpp process environments
+
+Version probes and inference use the `minimal-v1` environment policy. On POSIX,
+children receive a fixed system `PATH` and `LC_ALL=C`; on Windows they receive
+an absolute `SystemRoot` and its `System32` directory as `PATH`. Windows requires
+that root to be provided by the host. Ambient credentials, proxies, dynamic
+loader paths, OpenMP, GGML, llama argument overrides and device variables are
+not forwarded. Native libraries must be resolvable from the executable's own
+loader configuration or normal system locations; installations that depend on
+ambient loader paths need separate provisioning and requalification.
+
+`cuda_visible_devices` (a nonnegative integer ordinal or a comma-separated device-list string; slash-form identifiers are accepted) and `cuda_device_order`
+(`FASTEST_FIRST` or `PCI_BUS_ID`) are the supported environment options; they
+are part of the profile identity. `threads`, `threads_batch`, GPU layers and
+context remain explicit command options in the profile. Omitted thread or
+device settings leave the binary's own defaults in effect and do not establish
+measured counts or stable hardware behavior. Probe and inference policy markers
+are included in runtime capabilities, so current scheduler evidence comparisons
+reject prior identities without those markers while retaining history. This
+source-level isolation requires native CPU/GPU and platform requalification; a
+fixture process does not demonstrate a qualified deployment.
+
+The llama-cli adapter passes `-ngl 0` for resident CPU requests, including
+runtime-default prompts, so an ambient binary default cannot silently select GPU
+offload. Its runtime identity includes a versioned placement-policy capability;
+older measurements remain readable but do not match that changed identity.
+A process exit after requesting GPU layers does not establish where those layers
+ran. Matrix results retain the timings as measured diagnostics, mark placement
+unverified in benchmark schema v3, and leave accelerator feasibility unknown.
+Schema v3 currently represents only that unverified state and rejects a missing
+marker. The scheduler and compatible lookup exclude those diagnostic rows even if a
+later profile validation succeeds. Independently qualified observations and
+historical records retain their existing identity and provenance semantics.

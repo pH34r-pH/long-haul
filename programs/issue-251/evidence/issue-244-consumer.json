@@ -1,0 +1,116 @@
+{
+  "scope": "Public arithmetic fixture with the actual Pi process, a synthetic provider and an independent hosted evaluator.",
+  "producer": {
+    "repository": "pH34r-pH/long-haul",
+    "commit": "c15d8af748738d45ffd53d34800ac84ba086b272",
+    "tree": "d9616fa5984fabcb0daf0f1c72e0bfdbfc28a567",
+    "job": "https://github.com/pH34r-pH/long-haul/actions/runs/51922475372/job/160532772172",
+    "implementation": {
+      "python": "3.12.16",
+      "pydantic": "2.14.4",
+      "pydantic_core": "2.50.5",
+      "source_lf_sha256": {
+        "trace_replay.py": "sha256:3fcc34f936fa0e152fcca538ebe51fcbcdb8b16bf6170ea18ab7c2a698332635",
+        "progress.py": "sha256:ae53e9aa20248a6d8f8020a3ea1affa512b1a097ffddec1b2acc13e0b0ded48e",
+        "harness.py": "sha256:8f5ead47da8c4552928bbe061c174e43298c982039513db49e30656960d5cb0d",
+        "repository_models.py": "sha256:f8d8166a2280959af7cee9cb99bb61bd0ecbcbd17c2adaa02f15d58a84d09ed0"
+      }
+    },
+    "records": "The first public repair, evaluator packet and readback qualification from this job in that order, without log prefixes, UTF-8 with one LF after each.",
+    "records_bytes": 21895,
+    "records_sha256": "5382ccd21185961cf8201bd61b139d27c26255ccdd98d1889e60a6a385f0f2cd",
+    "pins": {
+      "candidate_fingerprint": "sha256:fd15678cb8ae57ed67522e9b5df81ead5e48f30bd165bc745bb60dabe679f5f3",
+      "contract_digest": "sha256:5c83ae5f7b9f3024212fcca449b0b7dae4998bbefa036d8e0044d80279332c56",
+      "evaluator_fingerprint": "sha256:49d8dc2868d8bb5e3c13ed7fc9807fec35b1321cdc840796684f4317c371c7e9",
+      "packet_fingerprint": "sha256:62880a5a7a9beccad69c3f1c813ea68db5e060f69dcb02d512754e2d33f4b663",
+      "result_fingerprint": "sha256:7e3149f899f56e8a52dd232297e9fd80f58d51730b07ed4ac7270193091c24be",
+      "task_fingerprint": "sha256:b74b3fe4528f55c45e5aeb154ca97f6d9eb1bcd81fafc60321d666913119988d",
+      "trace_digest": "sha256:2366d419f762dfb3a3e77ce7f8ce64688dbbfd81cfca1c2a5b6a790b9d5e8e44"
+    },
+    "evaluator_disposition": "ACCEPTED"
+  },
+  "replay": {
+    "source": "5a9e9d21e1c454c05657514d056f19cc85340367",
+    "python": "3.12.10",
+    "observed_events": 5,
+    "progress": {
+      "completed_actions": 2,
+      "outcomes": {
+        "success": 2
+      },
+      "progress_kinds": {
+        "information_acquisition": 1,
+        "state_change": 1
+      },
+      "completion_durations": {
+        "observed": 2,
+        "missing": 0,
+        "observed_sum_seconds": 0.037997609
+      },
+      "signals": [],
+      "first_termination_signal": null
+    },
+    "source_hashes_compared": true,
+    "evaluation": "not-recomputed",
+    "runtime_differences": [
+      "python"
+    ],
+    "sha256": "859795d743dc5c49c74adc70ec129dce858013c22478fadef0f0bc1db12d06e3"
+  },
+  "consumer": {
+    "repository": "pH34r-pH/experiment-compiler",
+    "commit": "53eecc63066d5324dcfb0e6001125bad80d4049c",
+    "recipe_sha256": "b9a51bbff61e6fdced97b882429703df2b63a5776eb224c1b67deb28251e2e61",
+    "members": {
+      "experiment-package-manifest.json": {
+        "sha256": "77c4b0a9d91ad38fa7bf7d45799dd871cff3e950721f5007b56e6d15155b5444",
+        "size": 2202
+      },
+      "records/repository-candidate.json": {
+        "sha256": "10f03761dc2b1db4289ede18f9b8efec631ff75c250d66f4e33198e140c95276",
+        "size": 1099
+      },
+      "records/repository-evidence.json": {
+        "sha256": "9d833318d5bb8a79fc78d113effa98618c630f62e6dd8748513404ad7e93805a",
+        "size": 7806
+      },
+      "records/repository-task.json": {
+        "sha256": "84a3053f1633063d6f4ca71327c67f9002c0dfb4633b8c2128ba5550a0c4cdfa",
+        "size": 1484
+      }
+    },
+    "zip_bytes": 4833,
+    "zip_sha256": "40d363752349482e76a0a84e818ca29453d2f92f5027a0869db610ec991485a7",
+    "sidecar_result_sha256": "ddd8027127a7864032864811b009e13b6b8e8f6e1779ec9c18cbcd641d6944ee",
+    "independent_byte_rebuild": "Python standard library, raw DEFLATE with zlib 1.3.1. The rebuilt ZIP and every staged member matched byte for byte.",
+    "cli_and_api": {
+      "acceptance": "not_evaluated",
+      "candidateDisposition": "frozen",
+      "eventCount": 5,
+      "packageSha256": "40d363752349482e76a0a84e818ca29453d2f92f5027a0869db610ec991485a7",
+      "resultFingerprint": "sha256:7e3149f899f56e8a52dd232297e9fd80f58d51730b07ed4ac7270193091c24be",
+      "schemaVersion": 1,
+      "scope": "semantic-trajectory-integrity-only",
+      "terminal": "settled",
+      "traceDigest": "sha256:2366d419f762dfb3a3e77ce7f8ce64688dbbfd81cfca1c2a5b6a790b9d5e8e44",
+      "trainingEligibility": "not-granted",
+      "verifierHarnessLfSha256": "8f5ead47da8c4552928bbe061c174e43298c982039513db49e30656960d5cb0d",
+      "verifierSource": {
+        "commit": "64c81d31fc8193cd2ff9e96a8df1751f86f8a21c",
+        "repository": "pH34r-pH/long-haul"
+      }
+    },
+    "local_record_sha256": "22bef910ae7bd59d482977d43a73638949feab08619c6530e1d04a0a6ac98ea0",
+    "repinned_fields_rejected": [
+      "attempt_id",
+      "contract_id"
+    ]
+  },
+  "limits": [
+    "Job identity was checked separately from the offline package. The ZIP is a local reconstruction, not a signed artifact issued by the producer.",
+    "The historical job without original pins was insufficient. The old context placeholder failed the first projection. Fresh records require the inspected context at every binding.",
+    "Acceptance belongs to the hosted evaluator. The local Python patch level differs, so this readback did not recompute that verdict.",
+    "No real task, real model, representative workload, private data, benefit estimate, training grant, publication, deployment or release."
+  ]
+}
