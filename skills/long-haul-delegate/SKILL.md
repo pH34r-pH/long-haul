@@ -24,8 +24,17 @@ the independent checks before relying on them.
 For multiple related features, use one local-project-v1 admission as
 described in `docs/local-projects.md`. Pin one commit with each graph at
 `build/<feature>/execution-contract.yaml`. Declare feature dependencies,
-distinct edit files and independent cross-feature checks. Describe input
+non-overlapping edit slots and independent cross-feature checks. Describe input
 and output shapes wherever a result passes between features.
+
+For projects using Python function bodies, consider the optional
+`local prepare` review in `docs/local-preparation.md`. Supply the pinned
+project, kit, admission and a fresh output folder. Resolve each finding
+from the approved specification. Complete the public worksheet and run
+prepare again with `--clarifications`. Inspect the resulting admission.
+Check edge cases independently. In a shared file, distinguish the
+approved helpers from unrelated neighboring functions. Leave worker
+context concise. Preparation alone does not certify the implementation.
 
 Supply a separate trusted admission file. Check that its exact revision,
 scope, model profile, budgets and checks are authorized. The kit path is

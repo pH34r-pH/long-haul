@@ -194,10 +194,26 @@ def _validate(git, binding, tasks):
 
 def _bound_task(git, task, base, receipt):
     current = task.model_copy(update={"revision": base})
+    if current.slot.kind == "lines":
+        current.slot = current.slot.model_copy(update={k: receipt[k] for k in ("start", "end")})
     entries = {path: (mode, oid) for path, mode, oid in git.entries(base)}
     if _task_context(git, current, entries).slot.receipt() != receipt:
         raise ValueError("an earlier edit invalidated the admitted slot")
     return current
+
+
+def _advance(git, binding, slots, key, before, after, pending):
+    """Shift only later spans of the file just edited. Keep each original span hash."""
+    if isinstance(binding, Admission):
+        return
+    edited = slots[key]
+    path = edited["path"]
+    later = [slots[k] for k in pending if slots[k]["path"] == path and slots[k]["start"] > edited["end"]]
+    if later:
+        delta = git.run("show", f"{after}:{path}").count(b"\n") - git.run("show", f"{before}:{path}").count(b"\n")
+        for slot in later:
+            slot["start"] += delta
+            slot["end"] += delta
 
 
 def _trace(binding, graph, cases):
@@ -354,6 +370,7 @@ def run_plan(
             if result["disposition"] != "ACCEPTED":
                 return _escalate(out, summary, binding, validators, audience, key, answers, result)
             answers[key] = result["attempts"][-1]["route"]["answer"]
+            _advance(git, binding, slots, key, base, result["candidate_commit"], summary["pending"])
             base = result["candidate_commit"]
             summary["completed"].append(key)
             summary["pending"].remove(key)

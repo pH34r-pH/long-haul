@@ -15,13 +15,18 @@ execution graph at `build/<feature>/execution-contract.yaml` next to its
 plan, tests and tasks. The single-feature profile still reads
 `build/execution-contract.yaml`. Keep feature roots self-contained.
 
+An optional [preparation pass](local-preparation.md) reviews Python function
+signatures, boundary examples and cross-feature coverage before inference.
+
 The owner approves one external JSON object with these fields.
 
 - `kind` is `local-project-v1`. Set `revision` to the exact Git commit.
 - `features` lists at least two distinct features. Each entry contains
   `feature`, `depends_on`, `slots`, `checks` and `budget`. Supply an empty
-  array for a root. The graph must be acyclic. Every task has a distinct
-  existing output file. Apply the member budget to each task.
+  array for a root. The graph must be acyclic. Each task owns one span in an
+  existing file. Tasks may share a file through non-overlapping line
+  slots with identical path spelling. Use unique placeholder text per
+  slot. An integer or calculator slot needs its own file. Apply the member budget to each task.
 - `integration` maps a case name to a tracked Python `path` and a list of
   qualified `requirements` such as `capture#FR-002`. Each gate must trace
   at least two features. Together they must cover all admitted features.
@@ -71,7 +76,9 @@ source. The local context budget still applies. The plan worker leases
 one local model lazily and releases it on return, including escalation.
 Interactive chat keeps its existing per-attempt model lifecycle.
 
-Every accepted edit becomes the base of the next task. Each candidate
+Every accepted edit becomes the base of the next task. When a shared
+file changes length, the supervisor shifts later slots by the actual
+line-count difference and verifies the original span digest before use. Each candidate
 must pass every case reached so far. The last task additionally runs the
 integration gates such as `@project/flow`. A combined requirement report
 uses observations for that exact candidate. Earlier successes cannot fill

@@ -5,11 +5,12 @@ from __future__ import annotations
 from graphlib import TopologicalSorter
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from .contracts import AcceptancePredicate
 from .local_git import windows_path
 from .local_handoff import Reply, digest, load_record
+from .local_review import Clarification, enrich, review
 from .local_specified import Admission, Feature, _compile, _documents, _kit, _Strict
 
 
@@ -30,6 +31,16 @@ class Project(_Strict):
     revision: str
     features: list[Member] = Field(min_length=2)
     integration: dict[Case, Integration] = Field(min_length=1)
+
+    clarifications: dict[str, Clarification] | None = None
+
+    @model_serializer(mode="wrap")
+    def _record(self, handler):
+        # Keep existing unprepared admissions and resume digests byte-compatible.
+        record = handler(self)
+        if self.clarifications is None:
+            record.pop("clarifications", None)
+        return record
 
     @property
     def slots(self):
@@ -65,14 +76,30 @@ class Project(_Strict):
     def reviewed(self):
         self.ordered()
         paths = [windows_path(slot.path).casefold() for slot in self.slots.values()]
-        if len(paths) != len(set(paths)):
-            raise ValueError("project tasks need distinct output paths")
+        _disjoint(self.slots.values())
         checks = [windows_path(p).casefold() for p in self.checks.values()]
         if set(paths) & set(checks) or len(set(checks)) != len(checks):
             raise ValueError(
                 "project checks must be distinct and outside all edit slots"
             )
         return self
+
+
+def _disjoint(slots):
+    files = {}
+    for slot in slots:
+        group = files.setdefault(slot.path.casefold(), [])
+        for other in group:
+            if (
+                other.path != slot.path
+                or other.kind != "lines"
+                or slot.kind != "lines"
+                or not (slot.end < other.start or other.end < slot.start)
+            ):
+                raise ValueError(
+                    "shared project files require disjoint line slots with identical path spelling"
+                )
+        group.append(slot)
 
 
 class ProjectReply(Reply):
@@ -91,7 +118,7 @@ def _append(queue, tasks, member, outputs, prior):
     parents = [path for name in member.depends_on for path in outputs[name]]
     outputs[member.feature] = [slot.path for slot in member.slots.values()]
     for key, task in tasks.items():
-        task.core.extend(parents)
+        task.core = list(dict.fromkeys([*task.core, *parents]))
         contract = task.contract
         contract.contract_id = prefix + key
         scoped = [
@@ -138,7 +165,8 @@ def _integrate(project, queue, cases, traces, hashes):
         raise ValueError("integration checks must cover every admitted feature")
 
 
-def compile_project(root, project, kit):
+def compile_project(root, project, kit, *, report=None):
+    leaves = {}
     queue, outputs, cases, traces, hashes = {}, {}, {}, {}, {}
     order, prior = [], []
     gaps, layout, _ = _kit(kit)
@@ -160,8 +188,19 @@ def compile_project(root, project, kit):
                 "requirements": sorted(f"{name}#{r}" for r in refs)
             }
         for key, leaf in graph.tasks.items():
+            leaves[f"{name}/{key}"] = leaf
             traces[f"{name}/{key}"] = {"cases": [f"{name}/{c}" for c in leaf.tests]}
     _integrate(project, queue, cases, traces, hashes)
+    if report is not None or project.clarifications is not None:
+        assessment = review(root, project, queue, leaves)
+        if report is not None:
+            report.update(assessment)
+        elif assessment["findings"]:
+            raise ValueError(
+                f"unresolved preparation findings: {assessment['findings']}"
+            )
+        if not assessment["findings"]:
+            enrich(project, queue, leaves)
     return gaps, queue, hashes, {"features": order, "cases": cases, "tasks": traces}
 
 

@@ -16,6 +16,9 @@ from .work.local_context import MODES
 def add_commands(parent) -> None:
     local = parent.add_parser("local", help="implement and evaluate a local task on Windows")
     sub = local.add_subparsers(dest="action", required=True)
+    review = sub.add_parser("prepare", help="inspect a pinned project and prepare an owner-reviewable admission")
+    for name in ("repo", "kit", "admission", "out", "clarifications"):
+        review.add_argument("--" + name, type=Path, required=name != "clarifications")
     waiting = sub.add_parser("wait", help="wait for an existing plan job or read its result")
     waiting.add_argument("--out", type=Path, required=True, help="job directory returned by submit")
     waiting.add_argument("--timeout", type=int, help="wait at most this many seconds, zero for status")
@@ -76,8 +79,37 @@ def _project_session(factory, out):
         yield session
 
 
+def _plan(args, out, session):
+    from .work.local_git import LocalGit
+    from .work.local_handoff import Reply, load_record
+    from .work.local_project import Project, ProjectReply, read_admission
+    from .work.local_specified import run_plan
+
+    admission = read_admission(args.admission)
+    response = ProjectReply if isinstance(admission, Project) else Reply
+    reply = response.model_validate(load_record(args.reply)) if args.reply else None
+    with ExitStack() as stack:
+        factory = stack.enter_context(_project_session(session, out)) if isinstance(admission, Project) else session
+        return run_plan(LocalGit(args.repo), admission, out, kit=args.kit, session_factory=factory,
+                          audience=args.audience, resume=args.resume, reply=reply)
+
+
+def _inspect(args, out):
+    from .local_job import wait
+    from .work.local_git import LocalGit
+    from .work.local_review import prepare
+
+    if args.action == "prepare":
+        report = prepare(LocalGit(args.repo), args.admission, args.kit, out, args.clarifications)
+        print(json.dumps(report, ensure_ascii=True))
+        return int(bool(report["findings"]))
+    code, job = wait(out, args.timeout)
+    print(json.dumps(job, ensure_ascii=True))
+    return code
+
+
 def run(args: argparse.Namespace) -> int:
-    if os.name != "nt":
+    if os.name != "nt" and args.action != "prepare":
         print("long-haul local currently requires native Windows", file=sys.stderr)
         return 2
     from .adapters.local_llama import local_completion
@@ -87,12 +119,8 @@ def run(args: argparse.Namespace) -> int:
     out = args.out or Path(os.environ["LOCALAPPDATA"]) / "LongHaul" / "runs" / uuid.uuid4().hex
     out = out.resolve()
     try:
-        if args.action == "wait":
-            from .local_job import wait
-
-            code, job = wait(out, args.timeout)
-            print(json.dumps(job, ensure_ascii=True))
-            return code
+        if args.action in ("prepare", "wait"):
+            return _inspect(args, out)
         if args.action == "run":
             task = LocalTask.model_validate_json(args.task.read_bytes())
             git = LocalGit(args.repo)
@@ -117,17 +145,7 @@ def run(args: argparse.Namespace) -> int:
 
             return chat(args, out, session)
         if args.action == "plan":
-            from .work.local_handoff import Reply, load_record
-            from .work.local_project import Project, ProjectReply, read_admission
-            from .work.local_specified import run_plan
-
-            admission = read_admission(args.admission)
-            response = ProjectReply if isinstance(admission, Project) else Reply
-            reply = response.model_validate(load_record(args.reply)) if args.reply else None
-            with ExitStack() as stack:
-                factory = stack.enter_context(_project_session(session, out)) if isinstance(admission, Project) else session
-                result = run_plan(LocalGit(args.repo), admission, out, kit=args.kit, session_factory=factory,
-                                  audience=args.audience, resume=args.resume, reply=reply)
+            result = _plan(args, out, session)
         else:
             result = run_task(git, task, out, mode=args.mode, session_factory=session)
     except (OSError, ValueError, RuntimeError) as error:
