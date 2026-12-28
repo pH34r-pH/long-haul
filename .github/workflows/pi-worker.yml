@@ -55,3 +55,13 @@ jobs:
           sudo mount -t tmpfs -o "size=16m,nr_inodes=1024,nodev,nosuid,noexec,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$LONG_HAUL_PI_WORKSPACE"
           trap cleanup EXIT
           python -m pytest -q -s tests/test_historical_guard.py tests/test_pi_gvisor.py tests/test_pi_retry_gvisor.py
+          # Replay retained public choices. This job never calls the model or tunes the pilot.
+          python -m pytest -q -s tests/test_repository_pilot.py tests/test_pi_pilot_gvisor.py
+      - name: Retain normalized public pilot evidence including incomplete work
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-wheel-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-wheel-v1/
+          if-no-files-found: error
+          retention-days: 30

@@ -199,6 +199,70 @@ unknown price withholds paired net value without erasing verified outcomes.
 The [synthetic controls](../tests/test_repository_verification_summary.py)
 exercise these distinctions. No publication or measurement claim follows.
 
+### Public wheel classification pilot
+
+The [pre-execution record](https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8136995589)
+fixes one new decision on a known development family. The
+[task and evaluator](../tests/repository_pilot.py) reuse the historical guard
+tree with its public driver. Only the guard is editable. Model input contains
+the objective, two exact source lines, the role instruction and four suffix
+choices. A one-token grammar limits each proposal to a digit. The adapter
+turns that digit into one typed edit. No candidate, test output or oracle
+enters another assignment.
+
+The [CPU adapter](../tests/repository_pilot_native.py) records the plan before
+the first request. Its caller holds the workstation model slot and checks
+admission before every call. Each command runs in a new offline container
+with one CPU, 1 GiB and read-only model and runtime files. The
+[retained returns](../tests/fixtures/wheel-pilot-returns.json) bind the exact
+runtime, prompt hashes, choices, observed prompt tokens and command time.
+A failed request consumes its slot. Preserve the failed journal and obtain a
+new protocol before another trial.
+
+- A makes a single choice and applies it once.
+- B adds a reliability instruction and checkpoints the edit. A fresh session
+  reads the frozen result with no further choice.
+- E captures independent navigator and engineer positions before either can
+  see the other. Only the resolver sees both choices. Retain disagreement
+  even when the resolver selects a different edit.
+
+The [hosted replay](../tests/test_pi_pilot_gvisor.py) uses actual Pi with
+scripted transport to apply the frozen choices. CI never invokes the model.
+All three edits are fixed before the first evaluator result. The same
+independent evaluator scores each exact candidate after worker cleanup.
+The public-wheel-v1 artifact retains normalized traces, results, receipt
+identities, packets and the report for 30 days. A passing replay validates
+the evidence path. A rejected candidate is a valid scientific outcome.
+
+Charge one acceptance per 240 seconds of command, worker and evaluator time.
+Charge the first two E calls separately as coordination, exactly once.
+Durations include per-command admission and container start. Exclude common
+asset acquisition, fixture preparation and queue time. Retain all observed
+costs on failure and withhold comparisons over budget or with missing results.
+Each assignment has the same elapsed ceiling. The prompt, number of calls
+and fresh session are treatment differences. Do not infer equal realized
+compute. The score is a wall-time proxy. Energy, money, host contention and
+the effect of option order are unmeasured.
+
+This is a constrained choice on a public task with possible pretraining
+exposure. There is no estimate of general coding ability, held-out benefit
+or confidence interval from one task. Do not expand the crew or search.
+An interactive model-driven Pi trial, broader corpus and ablations require
+separate admission.
+
+### Public selection before sealed evaluation
+
+For a future multi-candidate protocol, pin the ordered slots, recovery
+sources, contract and aggregate reservations with
+[`plan_fingerprint`](../src/long_haul/experiments/repository_selection.py).
+The controller enforces reservations before executing. Supply one verified
+public outcome per slot and both cost components, including explicit zeroes.
+The selector chooses the first public pass in plan order when every charge
+is known and fits. It accepts no sealed verdicts. Archive recovery and fresh
+restart refer to an earlier initial slot. The caller must verify the actual
+workspace lineage. These policies have offline tests only. The wheel pilot
+commits to one candidate per arm and does not use search.
+
 ## Held-out transfer evidence boundary
 
 `long_haul.experiments.transfer.freeze_transfer_view` reads explicitly selected observation IDs from the existing benchmark store and returns immutable serialized copies plus a digest. A typed vessel inventory binds every selected resource to a unique owner. Source observations must exclude all resources on the target vessel, including cross-node placements; calibration observations may use any subset of its resources and must fit the declared observation-count budget. Unknown or ambiguous ownership is rejected. Selected observations require bound runtime version/build, artifact revision, profile and exact resource identities. The digest includes the ordered selections, contents, target, ownership map, budget, and a canonical stable-facts projection of vessel class, nominal resource kind/model/architecture/capacity, and in-vessel link endpoints, kind and directness. `stable_facts()` returns a fresh copy for each policy. Names, notes, metadata, measured link rates, latency, paths and lease state are excluded; unknown nominal values remain unknown. These facts are supplied by the trusted inventory and are not proof of measured capability. An offline comparison can check that policies used the same frozen view. Unselected target outcomes are not returned. Fixture provenance is retained; it is not converted into measurement.

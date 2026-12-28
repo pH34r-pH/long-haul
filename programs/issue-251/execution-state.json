@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-27T20:00:45.065Z",
+    "updated_at": "2026-12-28T02:47:38.286Z",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
         "task": "lh-64-pilot",
-        "state": "prepare_controlled_pilot_pending_separate_admission"
+        "state": "verify_frozen_pilot_choices_and_independent_outcomes"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -280,7 +280,16 @@
           "repository": "pH34r-pH/long-haul",
           "issue": 64,
           "status": "in_progress",
-          "scope": "Known-answer timing in #460 and #462. Paired accounting and verification counts in #463 and #468. Interrupted retry in #469. PR #487 adds ordered synthetic comparison. The public worker passed #245. Real-model use still requires separate task, model, provider and budget admission.",
+          "scope": "Known-answer timing in #460 and #462. Paired accounting and verification counts in #463 and #468. Interrupted retry in #469. PR #487 adds ordered synthetic comparison. The public worker passed #245. One constrained CPU proposal trial on public development material has five retained returns. Interactive model-driven Pi, corpus and ablation evidence remain separate.",
+          "wheel_pilot": {
+            "registration": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8136995589",
+            "protocol_commit": "a1f8a920f57885e41e634ee0654d9686c0aaf55e",
+            "plan": "sha256:40a793806d7ca69373b31876faa845c21bf2a120982ff60fe583ecc601d30373",
+            "returns": "tests/fixtures/wheel-pilot-returns.json",
+            "canonical_digest": "sha256:9a187f3b87a4ca3f9f8bbb3a3414e10c5aed09952d9c5ed59c96594449e17725",
+            "expansion": false,
+            "training": false
+          },
           "depends_on": [
             "lh-243-evaluator",
             "lh-244-pi-trace",
@@ -4439,6 +4448,15 @@
       "worker_evidence_sha256": "8dc8a4ffbb7641686b3ea7acfc410fb06ef07c7529c6e85a671ba2496bcd56df",
       "evidence": "Both action traces replayed. The admitted repair produced a frozen candidate accepted by the independent evaluator. Fake approval produced a denial and no candidate. Both receipts confirm process termination, container absence, staging removal and no release authority.",
       "remaining": "Keep private and protected use gated. A fresh task, independent review and provider approval are required before a real-model pilot under #64."
+    },
+    {
+      "at": "2026-12-28T02:47:38.286Z",
+      "task": "lh-64-pilot",
+      "status": "public_development_choices_retained",
+      "baseline_commit": "da98c0853bc6068a57edaa8d38927d8f222010bb",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8137109961",
+      "evidence": "The five authorized one-token local CPU proposals all selected the same suffix. No model retry. Only the resolver received peer choices. Independent Pi replay and evaluator results follow separately.",
+      "remaining": "Read back all three outcomes, retain charges and report the limits of this public development case. No held-out claim or additional model execution is authorized."
     }
   ]
 }

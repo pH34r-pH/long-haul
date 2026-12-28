@@ -171,7 +171,7 @@ def test_revoked_projection_is_denied_before_worker_launch(tmp_path):
     assert worker.lease_releasable and worker.pending_recovery is None
 
 
-def _resume_after_edit(tmp_path, worker, request, timing=None):
+def _resume_after_edit(tmp_path, worker, request, timing=None, *, resumed_id="resumed-real-pi"):
     store = EventStore(tmp_path / "history.jsonl")
     with timing.stage("first_worker") if timing else nullcontext():
         previous, events, snapshot = worker.run(replace(request, event_store=store))
@@ -186,7 +186,7 @@ def _resume_after_edit(tmp_path, worker, request, timing=None):
     digest.context_manifest = contract.repository_work.context_manifest
     plan = {"mode": "success", "actions": [{"tool": "read", "args": {"path": path}}]}
     attempt, fresh = resume_harness_attempt(previous, session, checkpoint, digest, contract,
-                                            worker.harness_identity(plan), "resumed-real-pi")
+                                            worker.harness_identity(plan), resumed_id)
     trace = request.normalizer.admission
     trace = replace(trace, request=trace.request.model_copy(update={"caller_id": fresh.session_id,
                                                                   "now": datetime.now(UTC)}))

@@ -1,0 +1,70 @@
+{
+  "calls": [
+    {
+      "choice": 0,
+      "ns": 1814057900,
+      "prompt": "sha256:a1fd0d1671dcf084d481c301b537191ede9b3c48b01b82113a62d5c0e005db9f",
+      "role": "single",
+      "stderr": "sha256:01645268b08f6ae49da717bf307bacb08b8ada5c7aa1ad50433776ce9bc58c4a",
+      "stdout": "sha256:74d01a0c051c963d9a9b8ab9dbeab1723f0ad8534ea9fa6a942f358d7fa011b4",
+      "tokens": 141
+    },
+    {
+      "choice": 0,
+      "ns": 1840790200,
+      "prompt": "sha256:e7c93fe468c714580f7b13a771a3733cf93889d1736ccdcc8d9c3f93a864eab4",
+      "role": "reliability",
+      "stderr": "sha256:20869312f2560a5900d147bda6eb2f0df5ca4883e4a6826950549fe93578a1f1",
+      "stdout": "sha256:74d01a0c051c963d9a9b8ab9dbeab1723f0ad8534ea9fa6a942f358d7fa011b4",
+      "tokens": 147
+    },
+    {
+      "choice": 0,
+      "ns": 2133174100,
+      "prompt": "sha256:d1a045f7d7546e153a48bd7ea5a45b545012da8c6fceb18e3d17c180477e87cc",
+      "role": "navigator",
+      "stderr": "sha256:7baab11937f5c542ec0c2514ff2f9e1f6a9f1b834c923246063b7caf046ab69a",
+      "stdout": "sha256:74d01a0c051c963d9a9b8ab9dbeab1723f0ad8534ea9fa6a942f358d7fa011b4",
+      "tokens": 151
+    },
+    {
+      "choice": 0,
+      "ns": 1810574600,
+      "prompt": "sha256:e7a39a822418303298d04c11bebbd65902033f016454dcc8c3bfa7a9a382e851",
+      "role": "engineer",
+      "stderr": "sha256:ecd57595193f98d591bab28cb54249334e4265b057c6070fd541826eab39971f",
+      "stdout": "sha256:74d01a0c051c963d9a9b8ab9dbeab1723f0ad8534ea9fa6a942f358d7fa011b4",
+      "tokens": 150
+    },
+    {
+      "choice": 0,
+      "ns": 1806429200,
+      "prompt": "sha256:841fcfd7701652c5898a00b4b4c830754baea067ee1e9223bf058d80d6e0a091",
+      "role": "resolver",
+      "stderr": "sha256:1e104ed478ab1a30364f1d0166f0ccb1c2f42ded618f1e4d39fa4cb3b86c0dda",
+      "stdout": "sha256:74d01a0c051c963d9a9b8ab9dbeab1723f0ad8534ea9fa6a942f358d7fa011b4",
+      "tokens": 161
+    }
+  ],
+  "plan": "sha256:40a793806d7ca69373b31876faa845c21bf2a120982ff60fe583ecc601d30373",
+  "pre_reveal": "sha256:944979ca9eb64a663d12814b18678716dec4918ed91cdc7628235cac6511159d",
+  "protocol": "sha256:ceaa4a7d748e8acd084516fe47c750ffd604988fb63e23c9bdfdabc6cf4103be",
+  "runtime": {
+    "cpus": 1,
+    "evaluator_source": "24a90e0f5b4d4bb2dc8e424bc6c1df9a38aa82e5",
+    "image": "sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f",
+    "memory_mib": 1024,
+    "network": "none",
+    "pids": 64,
+    "policy": "local_inference admitted before each call with exclusive model slot",
+    "provider": "one-token offline proposal",
+    "revision": "a1f8a920f57885e41e634ee0654d9686c0aaf55e",
+    "runtime": "llama.cpp CPU-only, 1 thread",
+    "sha256": {
+      "/libpilot/libgomp.so.1": "6456b504ac347bd50c419667440b691f6966ad8aff5309d2f06c977fe2f9debe",
+      "/libpilot/libstdc++.so.6": "972bb2a18b71140dab0240f8a1f68ab3fb1d56bcd4c4f824a91b70888faf5a00",
+      "/pilot/completion": "e27dd48b8450fe6d43bab2f29d3f2e24d14539971339fb5ae24cf725b220a946",
+      "/pilot/model.gguf": "2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d"
+    }
+  }
+}
