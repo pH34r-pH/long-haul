@@ -79,7 +79,8 @@ def _arithmetic_task(tmp_path, sandbox_identity):
     return root, base, evaluator, contract(root, base, evaluator)
 
 
-def worker_setup(tmp_path, plan, *, seconds=20, select_base=False, task=_arithmetic_task):
+def worker_setup(tmp_path, plan, *, seconds=20, select_base=False, task=_arithmetic_task,
+                 attempt_id="real-pi-fixture"):
     assets = installed_assets()
     inherited = environment().model_dump()
     for key in ("image", "candidate_access", "toolchain"):
@@ -105,7 +106,7 @@ def worker_setup(tmp_path, plan, *, seconds=20, select_base=False, task=_arithme
         assert view.excerpts == (snapshot.contents[path].decode(),)
         if task is _arithmetic_task:
             assert "a - b" in view.excerpts[0] and "a + b" not in view.excerpts[0]
-    attempt = harness_attempt(work, session, worker.harness_identity(plan), "real-pi-fixture")
+    attempt = harness_attempt(work, session, worker.harness_identity(plan), attempt_id)
     now = datetime.now(UTC)
     trace = ResourcePolicyProfile(
         identity=ResourceIdentity(resource_id="urn:fixture:trace", resource_type="operational-trace"),

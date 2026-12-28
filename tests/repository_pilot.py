@@ -140,13 +140,7 @@ def read_proposals(source, bundle, expected):
         raise ValueError("incomplete or reordered pilot")
     peers = tuple(row["choice"] for row in calls[2:4])
     for row in calls:
-        rendered = prompt(source, row["role"], peers if row["role"] == "resolver" else ())
-        if not valid_choice(row["choice"]) or content_digest(rendered.encode()) != row["prompt"]:
-            raise ValueError("proposal or context mismatch")
-        if type(row["ns"]) is not int or not 0 < row["ns"] <= RULES["per_call_seconds"] * 10**9:
-            raise ValueError("invalid model duration")
-        if type(row["tokens"]) is not int or not 0 < row["tokens"] < RULES["context"]:
-            raise ValueError("invalid prompt budget")
+        _verify_call(source, row, peers)
     record = reveal(calls[2:4])
     if bundle["pre_reveal"] != digest(record.model_dump(mode="json")):
         raise ValueError("initial positions changed")
@@ -159,3 +153,13 @@ def read_proposals(source, bundle, expected):
                 evidence=(bundle["pre_reveal"], digest(calls[-1]))))
     resolved = engine.resolve(record, "experiment", f"test suffix {calls[-1]['choice']}")
     return resolved
+
+
+def _verify_call(source, row, peers):
+    rendered = prompt(source, row["role"], peers if row["role"] == "resolver" else ())
+    if not valid_choice(row["choice"]) or content_digest(rendered.encode()) != row["prompt"]:
+        raise ValueError("proposal or context mismatch")
+    if type(row["ns"]) is not int or not 0 < row["ns"] <= RULES["per_call_seconds"] * 10**9:
+        raise ValueError("invalid model duration")
+    if type(row["tokens"]) is not int or not 0 < row["tokens"] < RULES["context"]:
+        raise ValueError("invalid prompt budget")
