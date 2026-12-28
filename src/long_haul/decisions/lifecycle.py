@@ -290,6 +290,8 @@ class DecisionLifecycle:
     def __init__(self, store: EventStore, decision_id: str):
         self.store = store
         self.decision_id = decision_id
+        self._record_cache_checkpoint = None
+        self._record_cache: DecisionRecord | None = None
         materialize_decision(store.events(), decision_id)
 
     @classmethod
@@ -321,7 +323,13 @@ class DecisionLifecycle:
 
     @property
     def record(self) -> DecisionRecord:
-        return materialize_decision(self.store.events(), self.decision_id)
+        checkpoint = self.store.current_checkpoint()
+        if self._record_cache is not None and checkpoint == self._record_cache_checkpoint:
+            return self._record_cache
+        record = materialize_decision(self.store.events(), self.decision_id)
+        self._record_cache_checkpoint = checkpoint
+        self._record_cache = record
+        return record
 
     def capture_initial(self, position: DecisionPosition, *, actor: str, source: str,
                         precommit: Callable[[], None] | None = None) -> DecisionRecord:
@@ -361,6 +369,8 @@ class DecisionLifecycle:
             projected.append(materialize_decision((*history, candidate), self.decision_id))
 
         self.store.append_validated(event, validate)
+        self._record_cache_checkpoint = None
+        self._record_cache = None
         return projected[0]
 
     def record_reveal_exception(self, grant: RevealException, *, actor: str, source: str,
@@ -415,4 +425,6 @@ class DecisionLifecycle:
             ),
             validate,
         )
+        self._record_cache_checkpoint = None
+        self._record_cache = None
         return projected[0]

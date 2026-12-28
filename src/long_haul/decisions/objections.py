@@ -309,11 +309,19 @@ class ObjectionLifecycle:
         self.store = store
         self.decision = decision
         self.last_update_elapsed_ns: int | None = None
+        self._projection_cache_checkpoint = None
+        self._projection_cache: ObjectionProjection | None = None
 
     @property
     def projection(self) -> ObjectionProjection:
+        checkpoint = self.store.current_checkpoint()
+        if self._projection_cache is not None and checkpoint == self._projection_cache_checkpoint:
+            return self._projection_cache
         history = self.store.events()
-        return materialize_objections(history, self._decision_for_history(history))
+        projection = materialize_objections(history, self._decision_for_history(history))
+        self._projection_cache_checkpoint = checkpoint
+        self._projection_cache = projection
+        return projection
 
     def _decision_for_history(self, history: Sequence[Event]) -> DecisionRecord:
         from .lifecycle import materialize_decision
@@ -506,6 +514,8 @@ class ObjectionLifecycle:
                 precommit()
 
         self.store.append_validated(event, validate)
+        self._projection_cache_checkpoint = None
+        self._projection_cache = None
         self.last_update_elapsed_ns = perf_counter_ns() - started_ns
         return projected[0]
 

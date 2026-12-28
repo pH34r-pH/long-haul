@@ -244,6 +244,20 @@ def test_append_rereads_only_the_records_it_has_not_verified(tmp_path: Path, mon
     assert store.read_replay(strict=True).checkpoint.seq == 60 + 1 + 2 + 1 + 1 + 1
 
 
+def test_validated_append_reuses_its_full_scan_for_the_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = EventStore(tmp_path / "log.jsonl")
+    for n in range(25):
+        store.append(obs(n))
+    fresh = EventStore(store.path)
+    scanned = _count_scans(monkeypatch)
+    fresh.append_validated(obs(25), lambda history, candidate: None)
+    assert len(scanned) == 25, "validated append scans history once and reuses that verification for its head"
+    EventStore(store.path).append(obs(26))
+    scanned.clear()
+    fresh.append_validated(obs(27), lambda history, candidate: None)
+    assert len(scanned) == 27, "a validated append reuses its scan even when another writer moved the head"
+
+
 def test_append_never_chains_onto_a_head_record_that_was_edited(tmp_path: Path) -> None:
     path = tmp_path / "log.jsonl"
     store = EventStore(path)

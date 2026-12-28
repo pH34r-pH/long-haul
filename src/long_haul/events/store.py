@@ -22,6 +22,7 @@ from ..ephemeral import (
     ResourceLease,
     WorkAttempt,
 )
+from ..jsonl import append_utf8_jsonl_line
 from ..models import Competence, CrewMember, Embodiment, Vessel
 from .anchors import AnchorError, AnchorSink, _fsync_directory
 from .integrity import (
@@ -278,18 +279,18 @@ class EventStore:
         except (ReplayError, OSError):
             return None
 
-    def _locked_head(self) -> tuple[_Head | None, bool]:
+    def _locked_head(self, verified: tuple[ReplayResult, list[tuple[int, int, dict[str, Any]]]] | None = None) -> tuple[_Head | None, bool]:
         """The verified head of the log and whether the log has any record.  The caller holds the file lock.
 
         A log with records but no head is a legacy unchained log.  Raises ``ReplayError`` for corruption and for a
         torn tail (which only ``recover_torn_tail`` may remove).
         """
-        if self.chain_integrity and self._head is not None:
+        if verified is None and self.chain_integrity and self._head is not None:
             warm = self._warm_head(self._head)
             if warm is not None:
                 self._head = warm
                 return warm, True
-        existing, parsed_records = self._scan_unlocked()
+        existing, parsed_records = verified if verified is not None else self._scan_unlocked()
         if existing.incomplete_tail is not None:
             raise ReplayError(existing.incomplete_tail)
         checkpoint = existing.checkpoint
@@ -367,8 +368,8 @@ class EventStore:
                 ReplayDiagnostic(str(self.path), 0, 0, f"anchor update failed (the event IS committed at seq {head.seq}): {exc}")
             ) from exc
 
-    def _validated_history(self, event: Event) -> ReplayResult:
-        existing, _ = self._scan_unlocked()
+    def _validated_history(self, event: Event) -> tuple[ReplayResult, list[tuple[int, int, dict[str, Any]]]]:
+        existing, parsed_records = self._scan_unlocked()
         if existing.incomplete_tail is not None:
             raise ReplayError(existing.incomplete_tail)
         # Quarantined records (an unknown future event type, an unsupported schema version, an
@@ -379,7 +380,7 @@ class EventStore:
             raise ValueError("duplicate event identity")
         if any(q.parsed.get("id") == event.id for q in existing.quarantined):
             raise ValueError("duplicate event identity")
-        return existing
+        return existing, parsed_records
 
     def append_validated(self, event: Event, validate: Callable[[list[Event], Event], None]) -> Event:
         """Validate with full history under the writer lock; policy must be trusted."""
@@ -405,27 +406,20 @@ class EventStore:
                 ReplayDiagnostic(str(self.path), 0, 0, f"cannot append unsupported schema_version {event.schema_version}", event.id)
             )
         self._prepare(event)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         with exclusive_file_lock(self.path, timeout_s=self.lock_timeout_s):
-            existing = self._validated_history(event) if validate is not None else None
-            head, nonempty = self._locked_head()
+            verified = self._validated_history(event) if validate is not None else None
+            head, nonempty = self._locked_head(verified)
             if not isinstance(expected, _Unconditional):
                 self._require_head(expected, head, nonempty)
             record, serialized = self._seal(event, head, nonempty)
             if validate is not None:
-                validate(existing.events, record)
+                validate(verified[0].events, record)
                 if record.model_dump_json() + "\n" != serialized:
                     raise ValueError("validator mutated candidate event")
-            data = serialized.encode("utf-8")
-            if self._ends_unterminated():
-                data = b"\n" + data
             newly_created = not self.path.exists()
             try:
-                with self.path.open("ab") as out:
-                    out.write(data)
-                    out.flush()
-                    os.fsync(out.fileno())
-                    size = os.fstat(out.fileno()).st_size
+                append_text = ("\n" if self._ends_unterminated() else "") + serialized
+                size = append_utf8_jsonl_line(self.path, append_text)
             except OSError as exc:
                 raise ReplayError(ReplayDiagnostic(str(self.path), 0, 0, f"durable append failed: {exc}", record.id)) from exc
             if newly_created:
@@ -517,6 +511,12 @@ class EventStore:
 
     def checkpoint(self) -> ChainCheckpoint | None:
         return self.read_replay(strict=False).checkpoint
+
+    def current_checkpoint(self) -> ChainCheckpoint | None:
+        """Return the verified current head, reusing the incremental append head when possible."""
+        with exclusive_file_lock(self.path, timeout_s=self.lock_timeout_s):
+            head, _ = self._locked_head()
+            return None if head is None else head.checkpoint()
 
     def _preserve_bytes(self, requested: Path) -> Path:
         """Copy the log to ``requested``, or to the first free numbered sibling; never overwrite evidence."""
