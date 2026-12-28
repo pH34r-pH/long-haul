@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypedDict, Unpack
@@ -111,7 +113,10 @@ class BenchmarkStore:
     def append(self, observation: BenchmarkObservation) -> BenchmarkObservation:
         observation.validate_placement_evidence()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8", newline="\n") as f: f.write(observation.model_dump_json() + "\n")
+        with self.path.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(observation.model_dump_json() + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         return observation
 
     def _records(self) -> list[str]:
@@ -126,8 +131,24 @@ class BenchmarkStore:
         return [line for line in text.split("\n") if line.strip()]
 
     def query(self, profile_id: str | None = None, mode: ExecutionMode | None = None, resources: set[str] | None = None) -> list[BenchmarkObservation]:
-        """Retrieve history; these legacy filters do not certify comparability."""
-        values = [] if not self.path.exists() else [BenchmarkObservation.model_validate_json(line) for line in self._records()]
+        """Retrieve history; these legacy filters do not certify comparability.
+
+        One corrupt line must not make unrelated history unreadable: records that no longer
+        parse are skipped, so a torn or foreign tail degrades the affected record rather than
+        the whole history.
+        """
+        values: list[BenchmarkObservation] = []
+        if self.path.exists():
+            for line in self._records():
+                try:
+                    json.loads(line)
+                except json.JSONDecodeError:
+                    # A torn or foreign tail (a line that is not JSON at all) is quarantined so one
+                    # interleaved write or crash cannot make the whole history unreadable.
+                    continue
+                # A parseable record with invalid semantics (e.g. an incompatible capacity) still
+                # raises: dropping it would silently rewrite the history.
+                values.append(BenchmarkObservation.model_validate_json(line))
         return [x for x in values if (profile_id is None or x.profile.id == profile_id)
                 and (mode is None or x.plan_mode == mode)
                 and (resources is None or resources <= set(x.resources))]

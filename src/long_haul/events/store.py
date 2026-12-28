@@ -23,7 +23,7 @@ from ..ephemeral import (
     WorkAttempt,
 )
 from ..models import Competence, CrewMember, Embodiment, Vessel
-from .anchors import AnchorError, AnchorSink
+from .anchors import AnchorError, AnchorSink, _fsync_directory
 from .integrity import (
     SUPPORTED_SCHEMA_VERSION,
     ChainCheckpoint,
@@ -347,8 +347,8 @@ class EventStore:
     def _require_head(self, expected: ChainCheckpoint | None, head: _Head | None, nonempty: bool) -> None:
         if not self.chain_integrity or (nonempty and head is None):
             raise ReplayError(ReplayDiagnostic(str(self.path), 0, 0, "compare-and-append requires a hash-chained log"))
-        have = None if head is None else (head.seq, head.head_hash)
-        want = None if expected is None else (expected.seq, expected.head_hash)
+        have = None if head is None else (head.seq, head.head_hash, head.log_id)
+        want = None if expected is None else (expected.seq, expected.head_hash, expected.log_id)
         if have != want:
             raise ConcurrencyConflict(
                 ReplayDiagnostic(
@@ -371,12 +371,13 @@ class EventStore:
         existing, _ = self._scan_unlocked()
         if existing.incomplete_tail is not None:
             raise ReplayError(existing.incomplete_tail)
-        if existing.diagnostics:
-            raise ReplayError(existing.diagnostics[0])
-        if existing.quarantined:
-            item = existing.quarantined[0]
-            raise ReplayError(ReplayDiagnostic(str(self.path), item.line, item.offset, item.reason))
+        # Quarantined records (an unknown future event type, an unsupported schema version, an
+        # unapplicable payload) are preserved without authority and are already excluded from the
+        # fold.  Their presence must not brick a new, well-formed transition written by an older
+        # build, so the authority-bearing append paths validate against the fold, not the raw log.
         if any(item.id == event.id for item in existing.events):
+            raise ValueError("duplicate event identity")
+        if any(q.parsed.get("id") == event.id for q in existing.quarantined):
             raise ValueError("duplicate event identity")
         return existing
 
@@ -418,6 +419,7 @@ class EventStore:
             data = serialized.encode("utf-8")
             if self._ends_unterminated():
                 data = b"\n" + data
+            newly_created = not self.path.exists()
             try:
                 with self.path.open("ab") as out:
                     out.write(data)
@@ -426,6 +428,10 @@ class EventStore:
                     size = os.fstat(out.fileno()).st_size
             except OSError as exc:
                 raise ReplayError(ReplayDiagnostic(str(self.path), 0, 0, f"durable append failed: {exc}", record.id)) from exc
+            if newly_created:
+                # Persist the new log inode's directory entry so a crash right after the
+                # first append cannot lose the dentry.  Symmetric with the anchor sink.
+                _fsync_directory(self.path.parent)
             if record.event_hash is not None and record.log_id is not None and record.seq is not None:
                 self._head = _Head(size, record.seq, record.event_hash, record.log_id)
                 self._anchor(self._head)

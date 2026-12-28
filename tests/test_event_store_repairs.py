@@ -31,7 +31,11 @@ from long_haul.events import (
     unapplicable_reason,
 )
 from long_haul.events import store as store_module
-from long_haul.events.integrity import compute_event_hash, genesis_hash
+from long_haul.events.integrity import (
+    compute_event_hash,
+    exclusive_file_lock,
+    genesis_hash,
+)
 
 
 def obs(n: int) -> Event:
@@ -575,6 +579,25 @@ def test_concurrent_processes_produce_one_strictly_sequential_chain(tmp_path: Pa
     assert replay.integrity_status == "locally_consistent_unanchored"
     for w in range(writers):
         assert [e.payload["i"] for e in replay.events if e.payload["writer"] == str(w)] == list(range(each))
+
+
+@pytest.mark.posix_only(reason="requires unprivileged POSIX symlinks")
+def test_a_symlinked_log_shares_the_real_logs_lock_file(tmp_path: Path) -> None:
+    """Two spellings of one log (symlink vs. real path) must open the same lock file.
+
+    Locks were previously derived from the *unresolved* path, so a writer opening the log through a
+    symlink and one opening it directly serialised against different ``.lock`` files and could
+    interleave appends at the byte level.  The canonical lock path closes that gap.
+    """
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real = real_dir / "log.jsonl"
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(real)
+    with exclusive_file_lock(link):
+        # The lock must live beside the resolved file, not beside the symlink.
+        assert (real_dir / "log.jsonl.lock").exists()
+    assert not (tmp_path / "link.jsonl.lock").exists()
 
 
 # ---------------------------------------------------------------- gaps found by mutation analysis of the repair
