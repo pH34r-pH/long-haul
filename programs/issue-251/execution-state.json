@@ -6,13 +6,8 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-28T02:47:38.286Z",
+    "updated_at": "2026-12-28T03:08:26.118Z",
     "active_lanes": [
-      {
-        "repository": "pH34r-pH/long-haul",
-        "task": "lh-64-pilot",
-        "state": "verify_frozen_pilot_choices_and_independent_outcomes"
-      },
       {
         "repository": "pH34r-pH/long-haul-fleet",
         "task": "fleet-1612",
@@ -279,8 +274,8 @@
           "id": "lh-64-pilot",
           "repository": "pH34r-pH/long-haul",
           "issue": 64,
-          "status": "in_progress",
-          "scope": "Known-answer timing in #460 and #462. Paired accounting and verification counts in #463 and #468. Interrupted retry in #469. PR #487 adds ordered synthetic comparison. The public worker passed #245. One constrained CPU proposal trial on public development material has five retained returns. Interactive model-driven Pi, corpus and ablation evidence remain separate.",
+          "status": "completed",
+          "scope": "P0 hermetic fixture and P1 bounded public development task through Pi. Five constrained model proposals, three identical rejected candidates and one checkpoint resume. Interactive model control and the larger study remain outside this pilot.",
           "wheel_pilot": {
             "registration": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8136995589",
             "protocol_commit": "a1f8a920f57885e41e634ee0654d9686c0aaf55e",
@@ -288,7 +283,8 @@
             "returns": "tests/fixtures/wheel-pilot-returns.json",
             "canonical_digest": "sha256:9a187f3b87a4ca3f9f8bbb3a3414e10c5aed09952d9c5ed59c96594449e17725",
             "expansion": false,
-            "training": false
+            "training": false,
+            "readback": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8137504839"
           },
           "depends_on": [
             "lh-243-evaluator",
@@ -4457,6 +4453,25 @@
       "journal": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8137109961",
       "evidence": "The five authorized one-token local CPU proposals all selected the same suffix. No model retry. Only the resolver received peer choices. Independent Pi replay and evaluator results follow separately.",
       "remaining": "Read back all three outcomes, retain charges and report the limits of this public development case. No held-out claim or additional model execution is authorized."
+    },
+    {
+      "at": "2026-12-28T03:08:26.118Z",
+      "task": "lh-64-pilot",
+      "status": "public_development_pilot_completed",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8137508809",
+      "readback": "https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8137504839",
+      "pull_request": 491,
+      "baseline_commit": "da98c0853bc6068a57edaa8d38927d8f222010bb",
+      "head": "fc80856e64948f4690a2a713750673d9041a1642",
+      "merge_commit": "db4d2c2448732128b0215669732e4e60faa0f623",
+      "tree": "8b6978e1286334b708ba9c6ed6b0124fcc0917f1",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/52212186535/job/161458435872",
+      "artifact": "https://github.com/pH34r-pH/long-haul/actions/runs/52212186535/artifacts/18015913708",
+      "artifact_sha256": "cbeab4e439a69dbd6d253b70117c197a8c2fa8389b7ee6921f0d4643d0e308b5",
+      "pilot_report": "programs/issue-251/evidence/issue-64-wheel.json",
+      "pilot_report_sha256": "e93e95abd6ed83a90d67bf5edc90a416b28e0fd04bc9df8197564b95c0fe8aaf",
+      "evidence": "Verified the archive digest, replayed all four semantic traces including the B checkpoint link, checked cleanup receipts and three valid packets, and recomputed charges. A, B and E failed public and sealed checks on the same candidate. All costs retained.",
+      "remaining": "Stop after this public development case. Keep #64 open for the separate matched study, ablations and prospective controls. No expansion, training or further model calls."
     }
   ]
 }
