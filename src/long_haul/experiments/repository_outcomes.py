@@ -165,23 +165,31 @@ def _validate_accounting_tuple(accts: object) -> None:
             seen_ids.add(row.attempt_id)
 
 
+def _validate_task_counts(state: StoppingState) -> None:
+    if type(state.planned_tasks) is not int or state.planned_tasks <= 0:
+        raise ValueError("invalid task progress counts")
+    if type(state.complete_tasks) is not int or not 0 <= state.complete_tasks <= state.planned_tasks:
+        raise ValueError("invalid task progress counts")
+
+
+def _validate_classifications(rows: object) -> None:
+    if type(rows) is not tuple or any(type(r) is not AttemptClassification for r in rows):
+        raise ValueError("classifications must be a tuple of AttemptClassification")
+    if len({r.attempt_id for r in rows}) != len(rows):
+        raise ValueError("duplicate attempt_id in classifications")
+
+
 def _validate_stopping_inputs(rule: StoppingRule, state: StoppingState) -> None:
     if type(rule) is not StoppingRule or type(state) is not StoppingState:
         raise ValueError("invalid stopping rule or state")
     if state.partition not in PARTITIONS:
         raise ValueError("invalid benchmark partition")
-    if type(state.planned_tasks) is not int or state.planned_tasks <= 0:
-        raise ValueError("invalid task progress counts")
-    if type(state.complete_tasks) is not int or not 0 <= state.complete_tasks <= state.planned_tasks:
-        raise ValueError("invalid task progress counts")
+    _validate_task_counts(state)
     if state.paired_net_value_mean is not None and not _is_finite_number(state.paired_net_value_mean):
         raise ValueError("paired_net_value_mean must be a finite number or None")
     if type(state.accounting_complete) is not bool or type(state.measurable_headroom) is not bool:
         raise ValueError("stopping state flags must be booleans")
-    if type(state.classifications) is not tuple or any(type(r) is not AttemptClassification for r in state.classifications):
-        raise ValueError("classifications must be a tuple of AttemptClassification")
-    if len({r.attempt_id for r in state.classifications}) != len(state.classifications):
-        raise ValueError("duplicate attempt_id in classifications")
+    _validate_classifications(state.classifications)
     _validate_accounting_tuple(state.task_accounting)
 
 
@@ -198,6 +206,19 @@ def _has_incomplete_measurement(rule: StoppingRule, rows: tuple[AttemptClassific
     return False
 
 
+def _valid_row_cost(row: AccountedAttempt, cls: AttemptClassification) -> bool:
+    if row.cost is None or not _is_finite_number(row.cost) or row.cost < 0:
+        return False
+    if row.arm != "E":
+        return row.coordination_cost is None
+    return (
+        row.coordination_cost is not None
+        and _is_finite_number(row.coordination_cost)
+        and row.coordination_cost >= 0
+        and cls.cost.coordination_ns is not None
+    )
+
+
 def _row_matches_classification(row: AccountedAttempt, cls: AttemptClassification | None) -> bool:
     if cls is None or cls.arm != row.arm or cls.terminal_status != row.state or cls.accepted != (row.state == "accepted"):
         return False
@@ -205,26 +226,17 @@ def _row_matches_classification(row: AccountedAttempt, cls: AttemptClassificatio
         return False
     if row.result_pin is None or row.packet_pin is None or cls.invalid_run or cls.policy_violation:
         return False
-    if row.cost is None or not _is_finite_number(row.cost) or row.cost < 0:
-        return False
-    if row.arm == "E":
-        return (
-            row.coordination_cost is not None
-            and _is_finite_number(row.coordination_cost)
-            and row.coordination_cost >= 0
-            and cls.cost.coordination_ns is not None
-        )
-    return row.coordination_cost is None
+    return _valid_row_cost(row, cls)
 
 
-def _verify_single_task_accounting(acct: RepositoryAccounting, by_id: dict[str, AttemptClassification]) -> float | None:
-    if not acct.rows or tuple(a.arm for a in acct.arms) != _ARMS:
-        return None
+def _collect_task_replicates(
+    acct: RepositoryAccounting,
+    by_id: dict[str, AttemptClassification],
+) -> tuple[dict[str, dict[str, float]], dict[str, float]] | None:
     reps_by_arm: dict[str, dict[str, float]] = {}
     coord_by_rep: dict[str, float] = {}
     for row in acct.rows:
-        cls = by_id.get(row.attempt_id)
-        if not _row_matches_classification(row, cls):
+        if not _row_matches_classification(row, by_id.get(row.attempt_id)):
             return None
         arm_map = reps_by_arm.setdefault(row.arm, {})
         if row.replicate in arm_map:
@@ -232,18 +244,36 @@ def _verify_single_task_accounting(acct: RepositoryAccounting, by_id: dict[str, 
         arm_map[row.replicate] = float(row.state == "accepted") - float(row.cost)
         if row.arm == "E":
             coord_by_rep[row.replicate] = float(row.coordination_cost)
-    if set(reps_by_arm) != set(_ARMS):
-        return None
-    replicates = set(reps_by_arm["A"])
-    if not replicates or any(set(reps_by_arm[a]) != replicates for a in _ARMS) or set(coord_by_rep) != replicates:
-        return None
-    task = acct.contract_fingerprint
-    recomputed = paired_synergy(
+    return reps_by_arm, coord_by_rep
+
+
+def _recomputed_task_synergy(
+    task: str,
+    reps_by_arm: dict[str, dict[str, float]],
+    coord_by_rep: dict[str, float],
+    replicates: set[str],
+) -> float:
+    return paired_synergy(
         {(task, r): reps_by_arm["E"][r] for r in replicates},
         {(task, r): reps_by_arm["A"][r] for r in replicates},
         {(task, r): reps_by_arm["B"][r] for r in replicates},
         {(task, r): coord_by_rep[r] for r in replicates},
     )
+
+
+def _verify_single_task_accounting(acct: RepositoryAccounting, by_id: dict[str, AttemptClassification]) -> float | None:
+    if not acct.rows or tuple(a.arm for a in acct.arms) != _ARMS:
+        return None
+    collected = _collect_task_replicates(acct, by_id)
+    if collected is None:
+        return None
+    reps_by_arm, coord_by_rep = collected
+    if set(reps_by_arm) != set(_ARMS):
+        return None
+    replicates = set(reps_by_arm["A"])
+    if not replicates or any(set(reps_by_arm[a]) != replicates for a in _ARMS) or set(coord_by_rep) != replicates:
+        return None
+    recomputed = _recomputed_task_synergy(acct.contract_fingerprint, reps_by_arm, coord_by_rep, replicates)
     if acct.paired_net_value is None or not _is_finite_number(acct.paired_net_value):
         return None
     return recomputed if _close_float(recomputed, acct.paired_net_value) else None
@@ -268,14 +298,53 @@ def _verify_accounting(state: StoppingState) -> tuple[float | None, list[str]]:
     return (verified_mean, []) if isfinite(verified_mean) else (None, ["nonfinite_accounting_value"])
 
 
-def _guard_reasons(rule: StoppingRule, state: StoppingState) -> tuple[list[str], int, int, int | None, int | None, float | None, int, int]:
-    rows = state.classifications
-    wall_ns = sum(row.cost.observed_total_ns for row in rows)
-    attempts = len(rows)
+def _summarize_usage(rows: tuple[AttemptClassification, ...]) -> tuple[int, int, int | None, int | None]:
     obs_tokens = sum(row.cost.observed_tokens for row in rows)
     obs_calls = sum(row.cost.model_calls or 0 for row in rows)
     tokens = obs_tokens if all(r.cost.total_tokens is not None for r in rows) else None
     calls = obs_calls if all(r.cost.model_calls is not None for r in rows) else None
+    return obs_tokens, obs_calls, tokens, calls
+
+
+def _is_budget_exceeded(
+    rule: StoppingRule,
+    state: StoppingState,
+    wall_ns: int,
+    obs_tokens: int,
+    obs_calls: int,
+) -> bool:
+    rows = state.classifications
+    return (
+        wall_ns > rule.max_wall_ns
+        or len(rows) > rule.max_attempts_total
+        or state.complete_tasks > rule.max_tasks
+        or (rule.max_tokens is not None and obs_tokens > rule.max_tokens)
+        or (rule.max_model_calls is not None and obs_calls > rule.max_model_calls)
+        or any(r.budget_check is not None and r.budget_check.status == "over_budget" for r in rows)
+    )
+
+
+def _is_budget_exhausted(
+    rule: StoppingRule,
+    state: StoppingState,
+    wall_ns: int,
+    obs_tokens: int,
+    obs_calls: int,
+) -> bool:
+    return (
+        wall_ns >= rule.max_wall_ns
+        or len(state.classifications) >= rule.max_attempts_total
+        or state.complete_tasks >= rule.max_tasks
+        or (rule.max_tokens is not None and obs_tokens >= rule.max_tokens)
+        or (rule.max_model_calls is not None and obs_calls >= rule.max_model_calls)
+    )
+
+
+def _guard_reasons(rule: StoppingRule, state: StoppingState) -> tuple[list[str], int, int, int | None, int | None, float | None, int, int]:
+    rows = state.classifications
+    wall_ns = sum(row.cost.observed_total_ns for row in rows)
+    attempts = len(rows)
+    obs_tokens, obs_calls, tokens, calls = _summarize_usage(rows)
     invalid_rate = sum(row.invalid_run for row in rows) / attempts if attempts else None
     policy_violations = sum(row.policy_violation for row in rows)
     trailing = _trailing_failures(rows)
@@ -284,22 +353,9 @@ def _guard_reasons(rule: StoppingRule, state: StoppingState) -> tuple[list[str],
         reasons.append("policy_violation")
     if invalid_rate is not None and invalid_rate > rule.max_invalid_rate:
         reasons.append("invalid_rate")
-    if (
-        wall_ns > rule.max_wall_ns
-        or attempts > rule.max_attempts_total
-        or state.complete_tasks > rule.max_tasks
-        or (rule.max_tokens is not None and obs_tokens > rule.max_tokens)
-        or (rule.max_model_calls is not None and obs_calls > rule.max_model_calls)
-        or any(r.budget_check is not None and r.budget_check.status == "over_budget" for r in rows)
-    ):
+    if _is_budget_exceeded(rule, state, wall_ns, obs_tokens, obs_calls):
         reasons.append("budget_exceeded")
-    if (
-        wall_ns >= rule.max_wall_ns
-        or attempts >= rule.max_attempts_total
-        or state.complete_tasks >= rule.max_tasks
-        or (rule.max_tokens is not None and obs_tokens >= rule.max_tokens)
-        or (rule.max_model_calls is not None and obs_calls >= rule.max_model_calls)
-    ):
+    if _is_budget_exhausted(rule, state, wall_ns, obs_tokens, obs_calls):
         reasons.append("budget_exhausted")
     if trailing >= rule.max_consecutive_failures:
         reasons.append("consecutive_failures")
@@ -316,19 +372,14 @@ def _partition_blocker(partition: str) -> str | None:
     return None
 
 
-def _completion_status(
-    rule: StoppingRule, state: StoppingState, guard: list[str],
-) -> tuple[StoppingStatus, bool, Literal["negative_scientific_result"] | None, list[str]]:
-    if not state.accounting_complete or state.paired_net_value_mean is None or not state.classifications:
-        return "stop_complete_inconclusive", False, None, ["incomplete_accounting"]
-    verified_mean, acct_blockers = _verify_accounting(state)
-    effective_mean = verified_mean if verified_mean is not None else state.paired_net_value_mean
-    mismatch = verified_mean is not None and not _close_float(verified_mean, state.paired_net_value_mean)
-    if effective_mean <= 0:
-        reasons = ["nonpositive_paired_net_value"]
-        if mismatch:
-            reasons.append("accounting_value_mismatch")
-        return "stop_complete_negative", False, "negative_scientific_result", reasons
+def _expansion_blockers(
+    rule: StoppingRule,
+    state: StoppingState,
+    guard: list[str],
+    effective_mean: float,
+    mismatch: bool,
+    acct_blockers: list[str],
+) -> list[str]:
     blockers = list(acct_blockers)
     if mismatch:
         blockers.append("accounting_value_mismatch")
@@ -345,6 +396,23 @@ def _completion_status(
     part_blocker = _partition_blocker(state.partition)
     if part_blocker is not None:
         blockers.append(part_blocker)
+    return blockers
+
+
+def _completion_status(
+    rule: StoppingRule, state: StoppingState, guard: list[str],
+) -> tuple[StoppingStatus, bool, Literal["negative_scientific_result"] | None, list[str]]:
+    if not state.accounting_complete or state.paired_net_value_mean is None or not state.classifications:
+        return "stop_complete_inconclusive", False, None, ["incomplete_accounting"]
+    verified_mean, acct_blockers = _verify_accounting(state)
+    effective_mean = verified_mean if verified_mean is not None else state.paired_net_value_mean
+    mismatch = verified_mean is not None and not _close_float(verified_mean, state.paired_net_value_mean)
+    if effective_mean <= 0:
+        reasons = ["nonpositive_paired_net_value"]
+        if mismatch:
+            reasons.append("accounting_value_mismatch")
+        return "stop_complete_negative", False, "negative_scientific_result", reasons
+    blockers = _expansion_blockers(rule, state, guard, effective_mean, mismatch, acct_blockers)
     if blockers:
         return "stop_complete_inconclusive", False, None, blockers
     return "stop_complete_positive_eligible", True, None, ["positive_net_value_meets_expansion_gate"]

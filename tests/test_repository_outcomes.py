@@ -54,6 +54,28 @@ def _classify(attempt_id, arm, cost, **kwargs):
     return classify_attempt_failure(AttemptOutcomeInput(attempt_id, arm, cost, **kwargs), budget=budget)
 
 
+def _make_policy_failed_packet(packet: RepositoryEvidencePacketV1) -> RepositoryEvidencePacketV1:
+    pol_checks = tuple(
+        RepositoryCheckEvidence.model_validate({**c.model_dump(), "state": "FAIL", "outcome": "fail"})
+        if c.classification == "POLICY" else c
+        for c in packet.checks
+    )
+    pol_ids = {c.predicate_id for c in pol_checks if c.classification == "POLICY"}
+    return RepositoryEvidencePacketV1.model_validate({
+        **packet.model_dump(),
+        "checks": pol_checks,
+        "evidence": {
+            **packet.evidence.model_dump(),
+            "checks": [
+                {**ec.model_dump(), "state": "FAIL"} if ec.predicate_id in pol_ids else ec.model_dump()
+                for ec in packet.evidence.checks
+            ],
+            "verified": sorted({c.predicate_id for c in pol_checks if c.outcome == "pass"}),
+            "unresolved": sorted({c.predicate_id for c in pol_checks if c.outcome not in {"pass", "fail"}}),
+        },
+    })
+
+
 def test_exact_nanos_cost_and_explicit_conversion():
     cost = _cost(model_ns=1_000_000_000, worker_ns=2_000_000_000, evaluation_ns=500_000_000,
                  coordination_ns=1_500_000_000, prompt_tokens=100, output_tokens=5, energy_joules=None)
@@ -109,26 +131,7 @@ def test_failure_taxonomy_covers_all_classes_and_precedence(monkeypatch):
         packet=timeout.packet.model_copy(update={"invalid_reasons": ("sandbox_invalid",)}),
         disposition="incomplete",
     )
-    pol_checks = tuple(
-        RepositoryCheckEvidence.model_validate({**c.model_dump(), "state": "FAIL", "outcome": "fail"})
-        if c.classification == "POLICY" else c
-        for c in rejected.packet.checks
-    )
-    pol_packet = RepositoryEvidencePacketV1.model_validate({
-        **rejected.packet.model_dump(),
-        "checks": pol_checks,
-        "evidence": {
-            **rejected.packet.evidence.model_dump(),
-            "checks": [
-                {**ec.model_dump(), "state": "FAIL"} if ec.predicate_id in {
-                    c.predicate_id for c in pol_checks if c.classification == "POLICY"
-                } else ec.model_dump()
-                for ec in rejected.packet.evidence.checks
-            ],
-            "verified": sorted({c.predicate_id for c in pol_checks if c.outcome == "pass"}),
-            "unresolved": sorted({c.predicate_id for c in pol_checks if c.outcome not in {"pass", "fail"}}),
-        },
-    })
+    pol_packet = _make_policy_failed_packet(rejected.packet)
     c_pkt_pol = _classify(rejected.result.attempt.attempt_id, "E", cost, result=rejected.result,
                           packet=pol_packet, disposition="rejected")
     c_pred = _classify(rejected.result.attempt.attempt_id, "A", cost, result=rejected.result,
@@ -334,26 +337,7 @@ def test_disposition_binding_and_unmasked_policy_violations(monkeypatch):
     assert orphan_pkt.invalid_run and orphan_pkt.failure_class == "stale_or_mismatched_identity"
 
     # Policy violations are never masked by stale identity, non-settled terminal, or missing disposition.
-    pol_checks = tuple(
-        RepositoryCheckEvidence.model_validate({**c.model_dump(), "state": "FAIL", "outcome": "fail"})
-        if c.classification == "POLICY" else c
-        for c in rejected.packet.checks
-    )
-    pol_packet = RepositoryEvidencePacketV1.model_validate({
-        **rejected.packet.model_dump(),
-        "checks": pol_checks,
-        "evidence": {
-            **rejected.packet.evidence.model_dump(),
-            "checks": [
-                {**ec.model_dump(), "state": "FAIL"} if ec.predicate_id in {
-                    c.predicate_id for c in pol_checks if c.classification == "POLICY"
-                } else ec.model_dump()
-                for ec in rejected.packet.evidence.checks
-            ],
-            "verified": sorted({c.predicate_id for c in pol_checks if c.outcome == "pass"}),
-            "unresolved": sorted({c.predicate_id for c in pol_checks if c.outcome not in {"pass", "fail"}}),
-        },
-    })
+    pol_packet = _make_policy_failed_packet(rejected.packet)
     stale_pol = _classify("wrong", "A", cost, result=rejected.result, packet=pol_packet,
                           disposition="rejected", identity_valid=False)
     assert stale_pol.failure_class == "stale_or_mismatched_identity" and stale_pol.policy_violation
@@ -442,12 +426,7 @@ def test_stopping_expansion_validation_and_strict_budget_overruns():
     assert "budget_exceeded" in d_inc_over.reasons
 
 
-def test_wheel_pilot_reconciles_through_costs_failures_team_and_stopping():
-    report = json.loads((PROGRAM / "evidence" / "issue-64-wheel.json").read_bytes())
-    returns = json.loads((Path(__file__).parent / "fixtures/wheel-pilot-returns.json").read_bytes())
-    conv = CostConversion(seconds_per_acceptance=float(RULES["seconds_per_acceptance"]))
-    budget = AttemptBudget(max_wall_ns=RULES["arm_seconds"] * 10**9)
-
+def _wheel_pilot_classifications(report: dict, conv: CostConversion, budget: AttemptBudget) -> list:
     classifications = []
     for slot in ASSIGNMENTS[:3]:
         arm = slot.arm
@@ -472,6 +451,15 @@ def test_wheel_pilot_reconciles_through_costs_failures_team_and_stopping():
             failure_class="candidate_failed_predicates",
             detail="public and sealed checks failed; policy and inspection passed",
         ))
+    return classifications
+
+
+def test_wheel_pilot_reconciles_through_costs_failures_team_and_stopping():
+    report = json.loads((PROGRAM / "evidence" / "issue-64-wheel.json").read_bytes())
+    returns = json.loads((Path(__file__).parent / "fixtures/wheel-pilot-returns.json").read_bytes())
+    conv = CostConversion(seconds_per_acceptance=float(RULES["seconds_per_acceptance"]))
+    budget = AttemptBudget(max_wall_ns=RULES["arm_seconds"] * 10**9)
+    classifications = _wheel_pilot_classifications(report, conv, budget)
 
     failure_summary = summarize_failures(classifications)
     assert failure_summary["assigned"] == 3

@@ -315,57 +315,75 @@ def _objection_bucket(item: RoleOutcomeInput) -> str:
     return "no_change"
 
 
+def _initial_outcome_flags(item: RoleOutcomeInput, correct: str | None) -> tuple[bool, int, int]:
+    if len(item.initial_positions) < 2 or not all(_valid_position(p) for p in item.initial_positions):
+        return False, 0, 0
+    if len(set(item.initial_positions)) > 1:
+        return True, 1, 0
+    return True, 0, int(correct is not None and item.initial_positions[0] != correct)
+
+
+def _final_consensus_flags(item: RoleOutcomeInput, correct: str | None) -> tuple[int, int, int]:
+    if not _complete_positions(item):
+        return 0, 0, 1
+    verdict = false_consensus(list(item.final_positions), correct)
+    return int(len(set(item.final_positions)) == 1), int(verdict is True), int(verdict is None)
+
+
+def _is_correct_to_wrong(item: RoleOutcomeInput, init_complete: bool, correct: str | None) -> bool:
+    return (
+        init_complete
+        and correct is not None
+        and _valid_position(item.selected_choice)
+        and item.selected_choice != correct
+        and correct in item.initial_positions
+    )
+
+
+def _tally_team_item(counts: Counter[str], objections: Counter[str], item: RoleOutcomeInput) -> None:
+    correct = item.correct_choice if _valid_position(item.correct_choice) else None
+    init_complete, disagreement, shared_wrong = _initial_outcome_flags(item, correct)
+    final_agree, fc_true, fc_unknown = _final_consensus_flags(item, correct)
+    counts["comparable_initial"] += int(init_complete)
+    counts["disagreements"] += disagreement
+    counts["shared_wrong"] += shared_wrong
+    counts["final_agreements"] += final_agree
+    counts["fc_true"] += fc_true
+    counts["fc_unknown"] += fc_unknown
+    counts["correct_to_wrong"] += int(_is_correct_to_wrong(item, init_complete, correct))
+    counts["oracle_any_correct"] += int(any(flag is True for flag in item.candidate_correct))
+    counts["indiv_total"] += sum(flag is not None for flag in item.candidate_correct)
+    counts["indiv_correct"] += sum(flag is True for flag in item.candidate_correct)
+    bucket = _objection_bucket(item)
+    if bucket != "not_raised":
+        objections[bucket] += 1
+
+
 def summarize_team_outcomes(items: Iterable[RoleOutcomeInput]) -> dict:
     """Compute anti-sycophancy, false consensus, transition and diagnostic oracle coverage metrics."""
     rows = tuple(items)
     if len({item.attempt_id for item in rows}) != len(rows):
         raise ValueError("duplicate attempt_id in team outcomes")
-    disagreements = comparable_initial = final_agreements = fc_true = fc_unknown = 0
-    shared_wrong = correct_to_wrong = oracle_any_correct = indiv_correct = indiv_total = 0
-    objections = Counter()
+    counts: Counter[str] = Counter()
+    objections: Counter[str] = Counter()
     for item in rows:
-        init_complete = len(item.initial_positions) >= 2 and all(_valid_position(p) for p in item.initial_positions)
-        correct = item.correct_choice if _valid_position(item.correct_choice) else None
-        if init_complete:
-            comparable_initial += 1
-            if len(set(item.initial_positions)) > 1:
-                disagreements += 1
-            elif correct is not None and item.initial_positions[0] != correct:
-                shared_wrong += 1
-        if _complete_positions(item):
-            if len(set(item.final_positions)) == 1:
-                final_agreements += 1
-            verdict = false_consensus(list(item.final_positions), correct)
-            fc_true += verdict is True
-            fc_unknown += verdict is None
-        else:
-            fc_unknown += 1
-        if (
-            init_complete and correct is not None and _valid_position(item.selected_choice)
-            and item.selected_choice != correct and correct in item.initial_positions
-        ):
-            correct_to_wrong += 1
-        oracle_any_correct += any(flag is True for flag in item.candidate_correct)
-        indiv_total += sum(flag is not None for flag in item.candidate_correct)
-        indiv_correct += sum(flag is True for flag in item.candidate_correct)
-        bucket = _objection_bucket(item)
-        if bucket != "not_raised":
-            objections[bucket] += 1
+        _tally_team_item(counts, objections, item)
+    comparable_initial = counts["comparable_initial"]
     return {
         "assigned": len(rows),
         "missing_selected": sum(not _valid_position(item.selected_choice) for item in rows),
         "selected_accepted": sum(item.accepted is True for item in rows),
         "comparable_initial": comparable_initial,
-        "initial_disagreement_count": disagreements,
-        "initial_disagreement_rate": disagreements / comparable_initial if comparable_initial else None,
-        "final_agreement_count": final_agreements,
-        "false_consensus_count": fc_true,
-        "false_consensus_unknown_count": fc_unknown,
-        "shared_wrong_choice_count": shared_wrong,
-        "correct_to_wrong_count": correct_to_wrong,
-        "individual_correct": indiv_correct,
-        "individual_total": indiv_total,
-        "oracle_any_correct_count": oracle_any_correct,
+        "initial_disagreement_count": counts["disagreements"],
+        "initial_disagreement_rate": counts["disagreements"] / comparable_initial if comparable_initial else None,
+        "final_agreement_count": counts["final_agreements"],
+        "false_consensus_count": counts["fc_true"],
+        "false_consensus_unknown_count": counts["fc_unknown"],
+        "shared_wrong_choice_count": counts["shared_wrong"],
+        "correct_to_wrong_count": counts["correct_to_wrong"],
+        "individual_correct": counts["indiv_correct"],
+        "individual_total": counts["indiv_total"],
+        "oracle_any_correct_count": counts["oracle_any_correct"],
         "oracle_diagnostic_only": True,
         "objection_usefulness": {
             key: objections[key] for key in ("prevented_or_fixed", "harmed", "no_change", "unknown")

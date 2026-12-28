@@ -177,6 +177,9 @@ class TaskPartition:
             _clone_ref(ref)
         if self.decontamination_receipt is not None:
             _clone_ref(self.decontamination_receipt)
+        self._check_partition_constraints()
+
+    def _check_partition_constraints(self) -> None:
         if self.partition in {"held_out", "external_public"}:
             if self.decontamination_receipt is None:
                 raise ValueError("held-out and external partitions require a decontamination receipt")
@@ -306,26 +309,16 @@ def _differing_factors(reference: TreatmentSpec, candidate: TreatmentSpec, field
     return [name for name in fields if getattr(reference, name) != getattr(candidate, name)]
 
 
-def _snapshot_task_unit(entry: StudyTaskUnit) -> tuple[StudyTaskUnit, dict, dict[str, list[str]]]:
-    if type(entry) is not StudyTaskUnit or type(entry.partition) is not TaskPartition:
-        raise ValueError("invalid study task unit")
-    contract = WorkContract.model_validate(entry.contract.model_dump())
-    profile = RepositoryEvaluationProfileV1.model_validate(entry.profile.model_dump())
-    _require_task(contract, profile)
-    if type(entry.treatments) is not tuple or not entry.treatments:
-        raise ValueError("each task unit needs at least one treatment")
-    if any(type(t) is not TreatmentSpec for t in entry.treatments):
-        raise ValueError("invalid treatment spec")
-    arms = [t.arm for t in entry.treatments]
-    if len(set(arms)) != len(arms):
-        raise ValueError("duplicate arm in task unit")
-    _require_unique_str_tuple(entry.replicates, "replicates")
-    reference = entry.treatments[0]
+def _check_task_treatments(
+    contract: WorkContract,
+    treatments: tuple[TreatmentSpec, ...],
+) -> dict[str, list[str]]:
+    reference = treatments[0]
     declared_diffs: dict[str, list[str]] = {}
     ext_net = contract.repository_work.network_policy
     contract_wall_ns = Decimal(str(contract.budget.wall_seconds)) * _NS_PER_SECOND
     contract_max_tokens = contract.budget.max_tokens_per_attempt
-    for treatment in entry.treatments:
+    for treatment in treatments:
         if treatment.network_policy != ext_net:
             raise ValueError("treatment network_policy conflicts with frozen WorkContract")
         if Decimal(treatment.max_wall_ns) > contract_wall_ns:
@@ -341,6 +334,24 @@ def _snapshot_task_unit(entry: StudyTaskUnit) -> tuple[StudyTaskUnit, dict, dict
             )
         if diffs or treatment.preregistered_differences:
             declared_diffs[treatment.arm] = sorted(set(diffs) | set(treatment.preregistered_differences))
+    return declared_diffs
+
+
+def _snapshot_task_unit(entry: StudyTaskUnit) -> tuple[StudyTaskUnit, dict, dict[str, list[str]]]:
+    if type(entry) is not StudyTaskUnit or type(entry.partition) is not TaskPartition:
+        raise ValueError("invalid study task unit")
+    contract = WorkContract.model_validate(entry.contract.model_dump())
+    profile = RepositoryEvaluationProfileV1.model_validate(entry.profile.model_dump())
+    _require_task(contract, profile)
+    if type(entry.treatments) is not tuple or not entry.treatments:
+        raise ValueError("each task unit needs at least one treatment")
+    if any(type(t) is not TreatmentSpec for t in entry.treatments):
+        raise ValueError("invalid treatment spec")
+    arms = [t.arm for t in entry.treatments]
+    if len(set(arms)) != len(arms):
+        raise ValueError("duplicate arm in task unit")
+    _require_unique_str_tuple(entry.replicates, "replicates")
+    declared_diffs = _check_task_treatments(contract, entry.treatments)
     identity = {
         "task_digest": profile.task.digest,
         "contract": work_contract_fingerprint(contract),
