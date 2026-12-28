@@ -18,8 +18,9 @@ from .contracts import (
     WorkDisposition,
     evaluate_work,
 )
-from .local_context import Source, TaskContext, implement
+from .local_context import Source, TaskContext, implement, resolve_mode
 from .local_git import LocalGit, windows_path
+from .local_slots import Slot, resolve_slot
 from .local_tools import CandidateEdits
 
 
@@ -38,6 +39,7 @@ class LocalTask(BaseModel):
     evidence: list[str | SourceLines] = Field(default_factory=list)
     superseded_evidence: list[str] = Field(default_factory=list)
     research: list[str] = Field(default_factory=list)
+    slot: Slot | None = None
     output_reserve: int = Field(default=2048, ge=512, le=6144)
 
 
@@ -165,7 +167,12 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
     targets = ()
     if all(path in entries for path in contract.allowed_paths):
         targets = tuple(path for path in contract.allowed_paths if contract.permits_path(path))
-    return TaskContext(specification, core, evidence, task.research, targets)
+    slot = None
+    if task.slot is not None:
+        if not contract.permits_path(windows_path(task.slot.path)):
+            raise ValueError("slot outside the approved edit scope")
+        slot = resolve_slot(task.slot, core)
+    return TaskContext(specification, core, evidence, task.research, targets, slot)
 
 
 def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory) -> dict:
@@ -178,6 +185,7 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
     entries = {path: (permissions, oid) for path, permissions, oid in git.entries(base)}
     _validate_checks(contract, entries)
     initial_context = context = _task_context(git, task, entries)
+    mode = resolve_mode(mode, context.slot)
     out.mkdir(parents=True, exist_ok=True)
     _json(out / "task.json", task.model_dump(mode="json"))
     deadline = time.monotonic() + contract.budget.wall_seconds
@@ -217,8 +225,8 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         details = "\n".join(item.detail for item in observations if item.state is EvidenceState.FAIL)
         context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
                           core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
-                          research=initial_context.research if mode in ("guided", "structured", "compute") else [])
-        if mode not in ("inspect", "guided", "structured", "compute"):
+                          research=initial_context.research if mode in ("guided", "structured", "compute", "targeted") else [])
+        if mode not in ("inspect", "guided", "structured", "compute", "targeted"):
             mode = "auto"
     _json(out / "result.json", summary)
     return summary

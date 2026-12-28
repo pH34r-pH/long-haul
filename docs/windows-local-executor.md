@@ -85,6 +85,30 @@ The decision is limited to 96 generated tokens and at most half the remaining at
 
 Completed attempts record the requested grammar digest and per-call profile fingerprint in `route.json`. Computation records the skip or the proposed expression and result. Treat receipts as task data. The runtime profile remains unqualified. See the [computation and structured generation review](computation-and-structured-edits.md) for research and evaluation design.
 
+## Bind an edit to a source slot
+
+For one known destination, add a `slot` to the task and use `--mode targeted` or leave the default `auto`. The task owner selects the tool by declaring the slot type. Source text and model output cannot select a different tool, path or range. A task without a slot keeps the previous automatic policy. Explicit modes other than `targeted` and `auto` reject a slot.
+
+For example, suppose the tracked file `config.py` contains `VALUE = -1`. The objective asks for a payout for 139 units and the reference states a price of 29 per complete group of 13. Include these fields alongside the revision and contract, with `config.py` allowed for edits.
+
+```json
+{
+  "core": ["config.py"],
+  "evidence": ["pricing.md"],
+  "slot": {"kind": "calculate", "path": "config.py", "name": "VALUE"}
+}
+```
+
+| Intended change | Slot | Model output and host action |
+| --- | --- | --- |
+| Fixed arithmetic | `calculate` | One expression, for example `(139 // 13) * 29`. The host writes `290` directly. A skipped or invalid calculation fails without an editor call. |
+| Integer lookup | `integer` | One object such as `{"value":37}`. The host validates a signed 64-bit integer and writes it without invoking the calculator. |
+| Code or text | `lines` | One object with a `replacement` string. The host supplies the existing lines from the pinned file. It removes common indentation from the replacement, restores the indentation of the first selected line and checks Python syntax for `.py` files. |
+
+For a code change, a slot such as `{"kind":"lines","path":"src/counter.py","start":2,"end":3}` replaces exactly those whole lines. Line numbers are one-based and inclusive. Include the complete target file once in `core`. Slots require a unique nonempty original span and uniform newlines. The host retains the line ending after the span, if present. Integer slots support a single plain module-level decimal assignment in a Python file. The host preserves surrounding spaces and a trailing comment.
+
+Research questions accompany a calculation request. For integer and line slots they trigger the same preliminary reasoning call as structured mode. A repair uses the same pinned slot. Completed routes record the slot kind, location and SHA-256 of the matched text. The target and proposed edit still pass through the usual Git and independent acceptance checks. A well-formed expression can still select the wrong numbers. A code replacement can parse successfully and still fail the tests.
+
 ## Inspect references on demand
 
 For a pinned `local run` task, try `--mode inspect` with a nonempty `evidence` list. For example, add these fields to the task above if the corresponding files exist at the base commit.
