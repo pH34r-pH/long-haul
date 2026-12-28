@@ -48,6 +48,26 @@ The executor applies unique exact replacements to the pinned base, verifies the 
 
 The command prints the output directory, candidate commit, and acceptance evidence. An accepted result includes a detached review worktree. Use `--out` to select a new output directory. A failed check leaves its attempt record and patch there for inspection.
 
+For an existing file with uniform LF or CRLF endings, the executor converts the proposed `before` and `after` spans to that convention before matching. Everything outside the span stays byte-for-byte identical. Whitespace and the final newline still matter. Overlapping matches, changes to line endings alone and bare carriage returns in a replacement are rejected. For files with mixed endings, use a replacement containing no line breaks.
+
+## Let the controller select references
+
+Use `--mode guided` with `local run` when the task names identifiers or reference documents. In this example the controller can follow a quoted value such as `ACTIVE = "RETAIL"` from code to the corresponding rule.
+
+```json
+{
+  "evidence": ["src/settings.py", "docs/old.md", "docs/counts.md"],
+  "superseded_evidence": ["docs/old.md"],
+  "research": ["Which count rule in docs/counts.md applies to ACTIVE in src/settings.py?"]
+}
+```
+
+In every mode, `superseded_evidence` removes all selections for each named supporting path before loading source text. Use exact repository paths from `evidence`. Unknown paths and conflicts with `core` fail validation. The task owner decides which references are obsolete. Active documents can still contain misleading instructions. Filtering affects model inputs only. Checks still run on the entire candidate.
+
+Guided selection ranks ten-line passages by distinct words shared with the task and questions. It follows quoted identifiers on matching lines once, within the admitted catalog. A second passage from the same entry must add a new term. A named entry of at most ten lines can be included even without a content match. A filename alone cannot select a long manual. The controller returns up to eight passages, at most two per entry and 16 KiB per passage. A missing match or an oversized packet fails the attempt. An omitted passage does not prove a rule is absent.
+
+Omit `research` for a single edit call. With questions, one preliminary call receives the questions and selected passages. The editor receives the original passages and the unverified answer. Repairs repeat selection and any requested reasoning against the pinned revision. Both `guided` and `inspect` enforce the input and generation budgets described below. Neither runs model-supplied code during retrieval.
+
 ## Inspect references on demand
 
 For a pinned `local run` task, try `--mode inspect` with a nonempty `evidence` list. For example, add these fields to the task above if the corresponding files exist at the base commit.
@@ -63,9 +83,11 @@ The model sees the task, required source and a numbered catalog. It can spend up
 
 Each read allows 40 lines and 16 KiB of UTF-8. Only the selected excerpts accompany the task and required source into the final edit call. Every call must fit the smaller of 4,096 input tokens and the window left after the output reserve. The attempt shares its generation budget across calls. Invalid actions and oversized prompts fail the run. Narrow the catalog or required source if it does not fit.
 
-The local executor still loads the selected files in host memory. It sends no complete optional packet for token counting in this mode. A repair starts a fresh inspection of the same pinned evidence. Each completed attempt's `route.json` records call costs and excerpt IDs, relative ranges, UTF-8 sizes and SHA-256 digests. Resolve IDs against the ordered `evidence` list in `task.json`. These records establish what the editor saw. Independent checks still determine acceptance.
+The controller offers only actions available at the current step. It accepts a listed ID as a string or integer and records the canonical string. Repeating an identical read ends inspection and sends the existing excerpts to the editor. A repair starts a fresh inspection of the same pinned evidence.
 
-This opt-in experiment leaves `auto` unchanged. See the [research audit and comparison plan](reasoning-core-audit.md) for scope and limitations.
+For both `guided` and `inspect`, the host loads admitted references in memory and sends only selected excerpts for token counting. Each completed attempt's `route.json` records call costs and excerpt IDs, relative ranges, UTF-8 sizes and SHA-256 digests. Resolve IDs against the ordered `evidence` list in `task.json` after excluding superseded paths. These records establish what the editor saw. Independent checks still determine acceptance.
+
+Both modes are opt-in and leave `auto` routing unchanged. See the [research audit and comparison plan](reasoning-core-audit.md) for scope and limitations.
 
 ## Build the tester ZIP
 

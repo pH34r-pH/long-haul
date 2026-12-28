@@ -15,7 +15,7 @@ import pytest
 from long_haul.adapters.local_llama import SingleCudaOptions, _server_config
 from long_haul.local_cli import add_commands
 from long_haul.work.local_context import Source, TaskContext, implement
-from long_haul.work.local_executor import _replacements, demo, run_task
+from long_haul.work.local_executor import SourceLines, _replace_text, _replacements, _task_context, demo, run_task
 from long_haul.work.local_git import windows_path
 
 WINDOWS = pytest.mark.skipif(os.name != "nt", reason="native AppContainer test")
@@ -116,6 +116,100 @@ class InspectionSession(FixtureCompletion):
         return super().complete(prompt, count)
 
 
+@pytest.mark.parametrize("ending,model", [("\r\n", "\n"), ("\n", "\r\n")])
+@pytest.mark.skipif(shutil.which("git") is None, reason="Git fixture is required")
+def test_native_edit_preserves_target_newlines(tmp_path, ending, model):
+    git, task = demo(tmp_path / "repo")
+    original = ending.join(["# café", "a", "b", "c"])
+    (git.repo / "counter.py").write_bytes(original.encode())
+    git.run("add", "--", "counter.py")
+    git.run("commit", "--quiet", "-m", "Pin line endings")
+    entries = {p: (m, oid) for p, m, oid in git.entries(git.run("rev-parse", "HEAD").decode().strip())}
+    change = _reply("a" + model + "b", "d" + model + "e")
+    result = _replacements(git, task.contract, entries, change)
+    assert result["counter.py"][1] == ending.join(["# café", "d", "e", "c"]).encode()
+    with pytest.raises(ValueError):
+        _replacements(git, task.contract, entries, _reply("a" + model + "b", "a" + ending + "b"))
+
+
+def test_line_ending_conversion_keeps_unambiguous_exact_edits_only():
+    assert _replace_text("a\r\nb\n", "b", "B", "p") == b"a\r\nB\n"
+    assert _replace_text("a\r\nb", "a", "A\nc", "p") == b"A\r\nc\r\nb"
+    for text, before, after in [
+        ("a\r\nb\n", "a\nb", "x"), ("a\r\n", "\r", ""), ("a", "a", "b\r"),
+        ("aaa", "aa", "b"), ("a\r\nb\r\na\r\nb", "a\nb", "b"), ("a  b", "a b", "x"),
+    ]:
+        with pytest.raises(ValueError):
+            _replace_text(text, before, after, "p")
+
+
+def test_guided_selects_distinct_matches_and_follows_reference():
+    doc = "unselected\n" * 20 + "EMBER: 55\r\n" + "filler\n" * 20 + "TAX: 4\n"
+    ctx = TaskContext("Use ACTIVE and TAX in rates.md", [], [
+        Source("state.py", "ACTIVE = 'EMBER'"), Source("rates.md", doc)], ["Calculate sum"])
+    session = InspectionSession(["59", _reply("old", "new")])
+    _, route = implement(session, ctx, mode="guided", reserve=2048, max_tokens=80)
+    assert session.limits == [80, 57]
+    assert all("EMBER: 55\r\n" in p and "TAX: 4" in p for p in session.prompts)
+    assert "59" in session.prompts[-1]
+    assert len(route["reads"]) == 3
+    assert "EMBER" not in json.dumps(route)
+
+
+def test_guided_follows_core_identifier_once_and_limits_total_reads():
+    docs = [Source(f"{i}.md", "unselected\n" * 10 + 'EMBER = "FROST"\n') for i in range(9)]
+    docs.insert(0, Source("ignored.md", "FROST is unselected"))
+    ctx = TaskContext("Update ACTIVE", [Source("config.py", 'ACTIVE = "EMBER"')], docs, [])
+    session = InspectionSession([_reply("old", "new")])
+    _, route = implement(session, ctx, mode="guided", reserve=2048)
+    assert [r["id"] for r in route["reads"]] == [str(i) for i in range(2, 10)]
+    assert session.prompts[0].count('EMBER = "FROST"') == 8
+
+
+def test_guided_bounds_and_named_document_fallback():
+    docs = [Source("table.md", "absent\n"), Source("list.md", "unselected\n" * 90 + "KEY 5\r\n")]
+    ctx = TaskContext("Check KEY in table.md and list.md", [], docs, [])
+    worker = InspectionSession([_reply("old", "new")])
+    _, route = implement(worker, ctx, mode="guided", reserve=2048)
+    assert [r["start"] for r in route["reads"]] == [91, 1]
+    assert route["reads"][0]["sha256"] == hashlib.sha256(b"KEY 5\r\n").hexdigest()
+    assert len(worker.prompts) == 1
+    for data, error in [("unselected\n" * 20, "matching"), ("KEY " * 5000, "byte"), ("KEY " * 3000, "budget")]:
+        with pytest.raises(ValueError, match=error):
+            implement(InspectionSession([]), TaskContext("KEY in list.md", [], [Source("list.md", data)], []),
+                      mode="guided", reserve=6144)
+    with pytest.raises(ValueError, match="generation budget"):
+        implement(InspectionSession(["5"]), TaskContext("KEY", [], docs, ["KEY?"]),
+                  mode="guided", reserve=2048, max_tokens=23)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="Git fixture is required")
+def test_guided_drops_superseded_sources_before_loading(tmp_path):
+    git, task = demo(tmp_path / "origin")
+    task.evidence = ["verify.py", "missing.md", SourceLines(path="missing.md", start=1, end=2)]
+    task.superseded_evidence = ["missing.md"]
+    entries = {p: (m, oid) for p, m, oid in git.entries(task.revision)}
+    ctx = _task_context(git, task, entries)
+    assert [e.label for e in ctx.evidence] == ["verify.py"]
+    task.superseded_evidence = ["typo"]
+    with pytest.raises(ValueError, match="superseded"):
+        _task_context(git, task, entries)
+    task.evidence.append("counter.py")
+    task.superseded_evidence = ["counter.py", "missing.md"]
+    with pytest.raises(ValueError, match="superseded"):
+        _task_context(git, task, entries)
+
+
+def test_inspection_repeated_read_stops_without_duplicate_evidence():
+    read = {"id": "1", "start": 1, "end": 1}
+    session = InspectionSession([{**read, "id": 1}, read, _reply("old", "new")])
+    _, route = implement(session, TaskContext("Fix", [], [Source("doc", "data")], []),
+                         mode="inspect", reserve=2048)
+    assert len(route["reads"]) == 1
+    assert route["reads"][0]["id"] == "1"
+    assert '"done"' not in session.prompts[0]
+
+
 def test_inspect_follows_code_to_exact_document_lines_without_sending_full_sources():
     patch = _reply("old", "new")
     session = InspectionSession([{"id": "1", "find": "LABEL"}, {"id": "1", "start": 5001, "end": 5001},
@@ -136,6 +230,8 @@ def test_inspect_follows_code_to_exact_document_lines_without_sending_full_sourc
 
 
 @pytest.mark.parametrize("action", [
+    {"id": True, "start": 1, "end": 1}, {"id": 1.0, "start": 1, "end": 1},
+    {"id": 0, "start": 1, "end": 1}, {"id": 2, "start": 1, "end": 1},
     {"id": "../other", "start": 1, "end": 1}, {"id": "1", "find": " "},
     {"id": "1", "start": True, "end": 1}, {"id": "1", "start": 1, "end": 2},
     {"id": "1", "start": 1, "end": 1, "path": "private"}, {"done": True},
@@ -162,6 +258,7 @@ def test_inspect_bounds_search_and_requires_read_before_edit():
     with pytest.raises(ValueError, match="inspect"):
         implement(session, TaskContext("Fix", [], [Source("doc", "hit\n" * 100)], []), mode="inspect", reserve=2048)
     assert "[1, 2, 3, 4, 5, 6, 7, 8]" in session.prompts[1] and len(session.prompts) == 3
+    assert '"find":"symbol"' not in session.prompts[-1]
     with pytest.raises(ValueError, match="byte budget"):
         implement(InspectionSession([{"id": "1", "start": 1, "end": 1}]),
                   TaskContext("Fix", [], [Source("doc", "é" * 8193)], []), mode="inspect", reserve=2048)
@@ -169,31 +266,35 @@ def test_inspect_bounds_search_and_requires_read_before_edit():
 
 @WINDOWS
 @pytest.mark.skipif(shutil.which("git") is None, reason="Git fixture is required")
-def test_inspection_repair_keeps_pinned_evidence_and_independent_check(tmp_path):
+@pytest.mark.parametrize("mode", ["inspect", "guided"])
+def test_inspection_repair_keeps_pinned_evidence_and_independent_check(tmp_path, mode):
     parser = argparse.ArgumentParser()
     add_commands(parser.add_subparsers(required=True))
-    args = parser.parse_args(["local", "run", "--mode", "inspect", "--repo", ".", "--task", "task.json",
+    args = parser.parse_args(["local", "run", "--mode", mode, "--repo", ".", "--task", "task.json",
                               "--model", "model.gguf", "--llama-server", "server.exe"])
     git, task = demo(tmp_path / "origin")
     rules = git.repo / "rules.md"
-    rules.write_bytes(b"unselected\nOnly one is singular.\n")
+    rules.write_bytes(b"unselected\n" * 10 + b"Only one is singular.\n")
     git.run("add", "--", "rules.md")
     git.run("commit", "--quiet", "-m", "Pin counter rules")
     task.revision = git.run("rev-parse", "HEAD").decode().strip()
-    task.evidence = ["rules.md"]
+    task.evidence = ["retired.md", "rules.md"]
+    task.superseded_evidence = ["retired.md"]
+    task.research = ["Which count is singular?"]
     rules.write_bytes(b"unselected\nUse the plural everywhere.\n")
     before = 'return f"{count} items"'
     edits = iter([_reply(before, 'return "wrong"'), _reply(before, 'return "1 item" if count == 1 else f"{count} items"')])
 
     @contextmanager
     def session(attempt, deadline):
-        worker = InspectionSession([{"id": "1", "start": 2, "end": 2}, {"done": True}, next(edits)])
+        actions = [{"id": "1", "start": 11, "end": 11}, {"done": True}] if mode == "inspect" else ["One"]
+        worker = InspectionSession([*actions, next(edits)])
         yield worker
         assert "Only one is singular." in worker.prompts[-1]
 
     result = run_task(git, task, tmp_path / "run", mode=args.mode, session_factory=session)
     assert [a["evaluation"]["disposition"] for a in result["attempts"]] == ["REJECTED", "ACCEPTED"]
-    assert all(a["route"]["mode"] == "inspect" for a in result["attempts"])
+    assert all(a["route"]["mode"] == mode for a in result["attempts"])
 
 
 @pytest.mark.parametrize("value", [".GIT/config", "aux.txt", "src/end.", "src/data:stream", "../escape", "x\\f"])

@@ -29,7 +29,7 @@ def add_commands(parent) -> None:
         command.add_argument("--kv-cache", choices=("f16", "q8_0"), help="single-cuda: target KV cache type (default f16)")
         command.add_argument("--expert-io", choices=("mmap", "direct"), help="single-cuda: host-backed expert reads (default mmap)")
         command.add_argument("--out", type=Path, help="new output directory")
-        command.add_argument("--mode", choices=(*MODES, "inspect") if action == "run" else MODES, default="auto")
+        command.add_argument("--mode", choices=(*MODES, "inspect", "guided") if action == "run" else MODES, default="auto")
         if action == "run":
             command.add_argument("--repo", type=Path, required=True)
             command.add_argument("--task", type=Path, required=True, help="local task JSON")

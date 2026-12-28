@@ -35,6 +35,7 @@ class LocalTask(BaseModel):
     contract: WorkContract
     core: list[str | SourceLines] = Field(min_length=1)
     evidence: list[str | SourceLines] = Field(default_factory=list)
+    superseded_evidence: list[str] = Field(default_factory=list)
     research: list[str] = Field(default_factory=list)
     output_reserve: int = Field(default=2048, ge=512, le=6144)
 
@@ -55,8 +56,12 @@ def _json(path, data):
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def _path(selection: str | SourceLines) -> str:
+    return windows_path(selection if isinstance(selection, str) else selection.path)
+
+
 def _source(git, entries, selection):
-    path = windows_path(selection if isinstance(selection, str) else selection.path)
+    path = _path(selection)
     if path not in entries:
         raise ValueError(f"source is absent from the pinned revision: {path}")
     text = git.source_text(entries[path])
@@ -66,6 +71,24 @@ def _source(git, entries, selection):
     if not selection.start <= selection.end <= len(lines):
         raise ValueError(f"invalid source range for {path}")
     return Source(f"{path}:{selection.start}-{selection.end}", "".join(lines[selection.start - 1:selection.end]))
+
+
+def _replace_text(old: str, before: str, after: str, path: str) -> bytes:
+    # Convert the proposed span only. Bytes outside the match stay untouched.
+    if any("\r" in value.replace("\r\n", "") for value in (before, after)):
+        raise ValueError(f"unsupported bare carriage return in edit: {path}")
+    plain = old.replace("\r\n", "")
+    if "\r" in plain or ("\n" in plain and "\r\n" in old):
+        if any(c in before or c in after for c in "\r\n"):
+            raise ValueError(f"ambiguous target line endings: {path}")
+    elif "\n" in old:
+        ending = "\r\n" if "\r\n" in old else "\n"
+        before = before.replace("\r\n", "\n").replace("\n", ending)
+        after = after.replace("\r\n", "\n").replace("\n", ending)
+    first = old.find(before)
+    if not before or first < 0 or first != old.rfind(before) or before == after:
+        raise ValueError(f"candidate edit needs a unique exact match and a change: {path}")
+    return old.replace(before, after, 1).encode("utf-8")
 
 
 def _replacements(git, contract, entries, proposal):
@@ -84,9 +107,7 @@ def _replacements(git, contract, entries, proposal):
         if path not in entries:
             raise ValueError(f"candidate replacement target is missing: {path}")
         old = git.source_text(entries[path])
-        if not edit.before or old.count(edit.before) != 1 or edit.before == edit.after:
-            raise ValueError(f"candidate edit needs a unique exact match and a change: {path}")
-        replacements[path] = (entries[path][0], old.replace(edit.before, edit.after, 1).encode("utf-8"))
+        replacements[path] = (entries[path][0], _replace_text(old, edit.before, edit.after, path))
     return replacements
 
 
@@ -142,8 +163,11 @@ def _evaluate(git, commit, contract, out, deadline):
 
 def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
     contract = task.contract
+    excluded = {windows_path(path) for path in task.superseded_evidence}
+    if excluded - {_path(item) for item in task.evidence} or excluded & {_path(item) for item in task.core}:
+        raise ValueError("superseded evidence must name supporting paths outside the required source")
     core = [_source(git, entries, item) for item in task.core]
-    evidence = [_source(git, entries, item) for item in task.evidence]
+    evidence = [_source(git, entries, item) for item in task.evidence if _path(item) not in excluded]
     specification = (contract.objective + "\n" + contract.context +
                      "\nAllowed paths: " + ", ".join(contract.allowed_paths) +
                      "\nAcceptance: " + "\n".join(item.description for item in contract.success_predicates))
@@ -199,8 +223,8 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         details = "\n".join(item.detail for item in observations if item.state is EvidenceState.FAIL)
         context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
                           core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
-                          research=[])
-        if mode != "inspect":
+                          research=initial_context.research if mode == "guided" else [])
+        if mode not in ("inspect", "guided"):
             mode = "auto"
     _json(out / "result.json", summary)
     return summary
