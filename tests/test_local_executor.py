@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -96,6 +97,103 @@ def test_rlm_reads_only_listed_sources_and_combines_duplicate_reads():
     with pytest.raises(ValueError, match="listed catalog"):
         implement(FixtureCompletion([{"reads": [{"id": "../../private", "question": "read"}]}]),
                   context, mode="rlm", reserve=2048)
+
+
+class InspectionSession(FixtureCompletion):
+    def __init__(self, replies):
+        super().__init__(replies)
+        self.prompts = []
+        self.limits = []
+
+    def prepare(self, messages):
+        prompt, count = super().prepare(messages)
+        assert "unselected" not in prompt
+        return prompt, count
+
+    def complete(self, prompt, count, max_output=None):
+        self.prompts.append(prompt)
+        self.limits.append(max_output)
+        return super().complete(prompt, count)
+
+
+def test_inspect_follows_code_to_exact_document_lines_without_sending_full_sources():
+    patch = _reply("old", "new")
+    session = InspectionSession([{"id": "1", "find": "LABEL"}, {"id": "1", "start": 5001, "end": 5001},
+                                 {"id": "2", "start": 2, "end": 3}, patch])
+    context = TaskContext("Fix label", [Source("counter.py", "old")], [
+        Source("api.py", "unselected\n" * 5000 + "label = rule_7\n"),
+        Source("rules.md:20-23", "unselected\nrule_7:\r\n  use new\nunselected"),
+    ], ["What is the rule?"])
+    result, route = implement(session, context, mode="inspect", reserve=2048, max_tokens=110)
+    assert result == patch and session.limits == [110, 87, 64, 41]
+    assert "5001" in session.prompts[1] and "rule_7" not in session.prompts[1]
+    assert "label = rule_7" in session.prompts[2]
+    assert "rule_7:\r\n  use new\n" in session.prompts[-1] and "old" in session.prompts[-1]
+    assert "rule_7" not in json.dumps(route)
+    assert route["reads"][1]["sha256"] == hashlib.sha256(b"rule_7:\r\n  use new\n").hexdigest()
+    assert [(r["id"], r["start"], r["end"]) for r in route["reads"]] == [("1", 5001, 5001), ("2", 2, 3)]
+    assert all(call["input_tokens"] <= 4096 for call in route["calls"])
+
+
+@pytest.mark.parametrize("action", [
+    {"id": "../other", "start": 1, "end": 1}, {"id": "1", "find": " "},
+    {"id": "1", "start": True, "end": 1}, {"id": "1", "start": 1, "end": 2},
+    {"id": "1", "start": 1, "end": 1, "path": "private"}, {"done": True},
+])
+def test_inspect_refuses_invalid_or_empty_inspection(action):
+    with pytest.raises(ValueError, match="inspect"):
+        implement(InspectionSession([action]), TaskContext("Fix", [], [Source("doc", "data")], []),
+                  mode="inspect", reserve=2048)
+
+
+def test_inspect_stops_early_and_refuses_to_drop_over_budget_evidence():
+    read = {"id": "1", "start": 1, "end": 1}
+    session = InspectionSession([read, {"done": True}, _reply("old", "new")])
+    implement(session, TaskContext("Fix", [], [Source("doc", "exact")], []), mode="inspect", reserve=2048)
+    assert len(session.prompts) == 3 and "exact" in session.prompts[-1]
+    with pytest.raises(ValueError, match="budget"):
+        implement(InspectionSession([read]), TaskContext("Fix", [], [Source("doc", "word " * 3000)], []),
+                  mode="inspect", reserve=6144)
+
+
+def test_inspect_bounds_search_and_requires_read_before_edit():
+    find = {"id": "1", "find": "hit"}
+    session = InspectionSession([find] * 3)
+    with pytest.raises(ValueError, match="inspect"):
+        implement(session, TaskContext("Fix", [], [Source("doc", "hit\n" * 100)], []), mode="inspect", reserve=2048)
+    assert "[1, 2, 3, 4, 5, 6, 7, 8]" in session.prompts[1] and len(session.prompts) == 3
+    with pytest.raises(ValueError, match="byte budget"):
+        implement(InspectionSession([{"id": "1", "start": 1, "end": 1}]),
+                  TaskContext("Fix", [], [Source("doc", "é" * 8193)], []), mode="inspect", reserve=2048)
+
+
+@WINDOWS
+@pytest.mark.skipif(shutil.which("git") is None, reason="Git fixture is required")
+def test_inspection_repair_keeps_pinned_evidence_and_independent_check(tmp_path):
+    parser = argparse.ArgumentParser()
+    add_commands(parser.add_subparsers(required=True))
+    args = parser.parse_args(["local", "run", "--mode", "inspect", "--repo", ".", "--task", "task.json",
+                              "--model", "model.gguf", "--llama-server", "server.exe"])
+    git, task = demo(tmp_path / "origin")
+    rules = git.repo / "rules.md"
+    rules.write_bytes(b"unselected\nOnly one is singular.\n")
+    git.run("add", "--", "rules.md")
+    git.run("commit", "--quiet", "-m", "Pin counter rules")
+    task.revision = git.run("rev-parse", "HEAD").decode().strip()
+    task.evidence = ["rules.md"]
+    rules.write_bytes(b"unselected\nUse the plural everywhere.\n")
+    before = 'return f"{count} items"'
+    edits = iter([_reply(before, 'return "wrong"'), _reply(before, 'return "1 item" if count == 1 else f"{count} items"')])
+
+    @contextmanager
+    def session(attempt, deadline):
+        worker = InspectionSession([{"id": "1", "start": 2, "end": 2}, {"done": True}, next(edits)])
+        yield worker
+        assert "Only one is singular." in worker.prompts[-1]
+
+    result = run_task(git, task, tmp_path / "run", mode=args.mode, session_factory=session)
+    assert [a["evaluation"]["disposition"] for a in result["attempts"]] == ["REJECTED", "ACCEPTED"]
+    assert all(a["route"]["mode"] == "inspect" for a in result["attempts"])
 
 
 @pytest.mark.parametrize("value", [".GIT/config", "aux.txt", "src/end.", "src/data:stream", "../escape", "x\\f"])

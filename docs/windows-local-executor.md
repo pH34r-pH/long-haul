@@ -48,6 +48,25 @@ The executor applies unique exact replacements to the pinned base, verifies the 
 
 The command prints the output directory, candidate commit, and acceptance evidence. An accepted result includes a detached review worktree. Use `--out` to select a new output directory. A failed check leaves its attempt record and patch there for inspection.
 
+## Inspect references on demand
+
+For a pinned `local run` task, try `--mode inspect` with a nonempty `evidence` list. For example, add these fields to the task above if the corresponding files exist at the base commit.
+
+```json
+{
+  "evidence": ["docs/counts.md", {"path": "src/format.py", "start": 31, "end": 60}],
+  "research": ["Which plural rule does the formatter use?"]
+}
+```
+
+The model sees the task, required source and a numbered catalog. It can spend up to three serial actions finding a literal or reading exact lines. A search such as `{"id":"2","find":"plural"}` returns the first eight case-insensitive matching line numbers. A read such as `{"id":"2","start":1,"end":3}` returns lines 31–33 of the file in this example. Positions are one-based and relative to the admitted selection. The last action must be a read or `{"done":true}` after a read.
+
+Each read allows 40 lines and 16 KiB of UTF-8. Only the selected excerpts accompany the task and required source into the final edit call. Every call must fit the smaller of 4,096 input tokens and the window left after the output reserve. The attempt shares its generation budget across calls. Invalid actions and oversized prompts fail the run. Narrow the catalog or required source if it does not fit.
+
+The local executor still loads the selected files in host memory. It sends no complete optional packet for token counting in this mode. A repair starts a fresh inspection of the same pinned evidence. Each completed attempt's `route.json` records call costs and excerpt IDs, relative ranges, UTF-8 sizes and SHA-256 digests. Resolve IDs against the ordered `evidence` list in `task.json`. These records establish what the editor saw. Independent checks still determine acceptance.
+
+This opt-in experiment leaves `auto` unchanged. See the [research audit and comparison plan](reasoning-core-audit.md) for scope and limitations.
+
 ## Build the tester ZIP
 
 From a maintainer checkout, archive the commit you want testers to run. `git archive` packages committed files, so the ZIP includes the lockfile and omits the virtual environment, models, logs, and untracked files.

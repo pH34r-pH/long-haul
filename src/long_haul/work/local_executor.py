@@ -200,7 +200,8 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
                           core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
                           research=[])
-        mode = "auto"
+        if mode != "inspect":
+            mode = "auto"
     _json(out / "result.json", summary)
     return summary
 
