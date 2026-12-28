@@ -250,6 +250,33 @@ or confidence interval from one task. Do not expand the crew or search.
 An interactive model-driven Pi trial, broader corpus and ablations require
 separate admission.
 
+#### Recorded result
+
+The [first qualified replay](https://github.com/pH34r-pH/long-haul/actions/runs/52212186535/job/161458435872)
+produced [three rejected assignments](../programs/issue-251/evidence/issue-64-wheel.json).
+All five choices selected `.zip` for a task requiring `.whl`. All three
+workers settled with the same candidate. B resumed and read the edit once.
+All three candidates passed policy and inspection and failed both public
+and sealed checks. No attempt was discarded.
+
+A used 5.315 charged seconds, B used 7.936 and E used 9.212, including
+3.944 for coordination. With zero acceptances, the crew's paired net
+value relative to A was −0.016235 acceptance units. The difference is
+entirely due to elapsed cost. Stop here. Replaying the same frozen
+choices in CI adds no independent observations.
+
+The [main replay](https://github.com/pH34r-pH/long-haul/actions/runs/52214072907/job/161464476558)
+reproduced the candidate tree and all three rejections. Its environment,
+context and contract fingerprints differed. The contract is part of the
+candidate identity, so keep those evidence packets separate. The figures
+above use only the original run.
+
+The [readback](https://github.com/pH34r-pH/long-haul/issues/64#issuecomment-8137504839)
+records verification of the original archive. The checked-in report
+preserves outcome and trace fingerprints and the measured charges.
+The [offline test](../tests/test_wheel_pilot_readback.py) checks these
+charges against the five retained returns without invoking the model.
+
 ### Public selection before sealed evaluation
 
 For a future multi-candidate protocol, pin the ordered slots, recovery

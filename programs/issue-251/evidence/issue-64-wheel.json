@@ -1,0 +1,333 @@
+{
+  "qualification": "public-wheel-pilot-v1",
+  "model_returns": "sha256:9a187f3b87a4ca3f9f8bbb3a3414e10c5aed09952d9c5ed59c96594449e17725",
+  "plan": "sha256:40a793806d7ca69373b31876faa845c21bf2a120982ff60fe583ecc601d30373",
+  "execution": "retained-model-choices-pi-replay",
+  "held_out": false,
+  "expansion": false,
+  "rows": {
+    "A": {
+      "attempt": "wheel-v1-A",
+      "model_ns": 1814057900,
+      "coordination_ns": 0,
+      "prompt_tokens": 141,
+      "output_tokens": 1,
+      "model_calls": 1,
+      "worker_ns": 2619302703,
+      "traces": [
+        {
+          "result": "sha256:62e5a0ee4944e7004f946f648a45fbab10054d866fddf6bc770da1b961cecfbf",
+          "attempt": "wheel-v1-A",
+          "trace": "sha256:d1671c4fdf2531c720f3c2380ef844c6d9551af0f51d1e52c062dbe739a38a34",
+          "terminal": "settled",
+          "tools": [
+            "read",
+            "edit"
+          ]
+        }
+      ],
+      "worker_receipt": "sha256:bcc5250cec54f13e2da9d49206f2ffec5bee604001342561fb5ee3265bea3b52",
+      "candidate": "sha256:71767e047cbc597ef9acf843260f739cea285d266053c2ae15e3c6d7bff861d8",
+      "tree": "85423896de6008756c14197db00699ab2c0f7249",
+      "files_changed": 1,
+      "size_delta": 8,
+      "evaluation_ns": 882091352,
+      "checks": {
+        "PUBLIC": [
+          "fail",
+          0.357713
+        ],
+        "SEALED": [
+          "fail",
+          0.354387
+        ],
+        "POLICY": [
+          "pass",
+          1e-06
+        ],
+        "INSPECTION": [
+          "pass",
+          3.9e-05
+        ]
+      },
+      "packet": "sha256:7376f48c061e2b357c357f4ac57ef1b7d1155d3166208931b12eb8c161cd8964",
+      "within_budget": true
+    },
+    "B": {
+      "attempt": "wheel-v1-B",
+      "model_ns": 1840790200,
+      "coordination_ns": 0,
+      "prompt_tokens": 147,
+      "output_tokens": 1,
+      "model_calls": 1,
+      "worker_ns": 5213017830,
+      "traces": [
+        {
+          "result": "sha256:453387c731602502401597090cb3c4150aaa97fffbba69eac0db88a4fc68a187",
+          "attempt": "wheel-v1-B-initial",
+          "trace": "sha256:7800a821b2970d348f200d0d8595c098d145e0f5f5e824c8dc1a0bbe7b1156f2",
+          "terminal": "settled",
+          "tools": [
+            "read",
+            "edit"
+          ]
+        },
+        {
+          "result": "sha256:5e77e5a4646bb27ee38f30102ee71a79e834071179b4814bec8c5761de42cd7e",
+          "attempt": "wheel-v1-B",
+          "trace": "sha256:5aca65373eb0fad33a763f77c1cb53f477baccea314b2846597893d867bf12ad",
+          "terminal": "settled",
+          "tools": [
+            "read"
+          ]
+        }
+      ],
+      "worker_receipt": "sha256:9d184598889e4d85f2bb3acdc614047392acc9b2f96ab902c6e6b6a72f8184ac",
+      "candidate": "sha256:71767e047cbc597ef9acf843260f739cea285d266053c2ae15e3c6d7bff861d8",
+      "tree": "85423896de6008756c14197db00699ab2c0f7249",
+      "files_changed": 1,
+      "size_delta": 8,
+      "evaluation_ns": 882158153,
+      "checks": {
+        "PUBLIC": [
+          "fail",
+          0.368328
+        ],
+        "SEALED": [
+          "fail",
+          0.344546
+        ],
+        "POLICY": [
+          "pass",
+          1e-06
+        ],
+        "INSPECTION": [
+          "pass",
+          3.1e-05
+        ]
+      },
+      "packet": "sha256:8509d54d96058d313b6140bee0adbdd314567948233c91f0b132f317695f5b0b",
+      "within_budget": true
+    },
+    "E": {
+      "attempt": "wheel-v1-E",
+      "model_ns": 1806429200,
+      "coordination_ns": 3943748700,
+      "prompt_tokens": 462,
+      "output_tokens": 3,
+      "model_calls": 3,
+      "worker_ns": 2598663457,
+      "traces": [
+        {
+          "result": "sha256:a6ded8832bb51f4769bb15146ac8e4282e113069eb84b644c6fcdde356fe326d",
+          "attempt": "wheel-v1-E",
+          "trace": "sha256:5af7752265ac2f9796d9a776de9c7a3929b6b1891b710dafd0f52e25d6fa604d",
+          "terminal": "settled",
+          "tools": [
+            "read",
+            "edit"
+          ]
+        }
+      ],
+      "worker_receipt": "sha256:a6fa50f86b2dcda3bb29b893067ead3cdca9dfc86c74a2e87f38f1ad3b577148",
+      "candidate": "sha256:71767e047cbc597ef9acf843260f739cea285d266053c2ae15e3c6d7bff861d8",
+      "tree": "85423896de6008756c14197db00699ab2c0f7249",
+      "files_changed": 1,
+      "size_delta": 8,
+      "evaluation_ns": 862940839,
+      "checks": {
+        "PUBLIC": [
+          "fail",
+          0.336895
+        ],
+        "SEALED": [
+          "fail",
+          0.355112
+        ],
+        "POLICY": [
+          "pass",
+          1e-06
+        ],
+        "INSPECTION": [
+          "pass",
+          3.6e-05
+        ]
+      },
+      "packet": "sha256:27cb0bd5f9c03e781ad0c425174dfee99bf0db43f443d3a0c5f327a121c6438a",
+      "within_budget": true
+    }
+  },
+  "complete": true,
+  "initial_disagreement": false,
+  "decision": "sha256:9ad071de634281f57fcfd55dab472c0a8b05695b15fd0c2ec5f7ebe6663965f2",
+  "comparison": "sha256:937de85a96fa6a6122d01b208cc08a12b205d285bb9e44b52f91d3db90cfec9d",
+  "environment": "sha256:591dc69ba29fc2ec303bddaba60f992c07880a1af0334ef54dc4260b8eaf2e3f",
+  "context": "sha256:c5be357a1d0842ab95f5b29d8000904a72bc3ba8384c35ab6ee0d174d37d2002",
+  "evaluator": "sha256:68e2eb06b82eca08cc3398b4b71b172b0924a1fac85f7b9bd8cd30d4a67874d2",
+  "verification": {
+    "scope": "post-run-repository-verification-v1",
+    "public_configured": true,
+    "sealed_configured": true,
+    "paired_value_available": true,
+    "arms": {
+      "A": {
+        "assigned": 1,
+        "settled": 1,
+        "outcomes": {
+          "rejected": 1
+        },
+        "public_passed": 0,
+        "comparable": 1,
+        "paired": [
+          {
+            "public": "fail",
+            "sealed": "fail",
+            "accepted": 0,
+            "rejected": 1
+          }
+        ]
+      },
+      "B": {
+        "assigned": 1,
+        "settled": 1,
+        "outcomes": {
+          "rejected": 1
+        },
+        "public_passed": 0,
+        "comparable": 1,
+        "paired": [
+          {
+            "public": "fail",
+            "sealed": "fail",
+            "accepted": 0,
+            "rejected": 1
+          }
+        ]
+      },
+      "E": {
+        "assigned": 1,
+        "settled": 1,
+        "outcomes": {
+          "rejected": 1
+        },
+        "public_passed": 0,
+        "comparable": 1,
+        "paired": [
+          {
+            "public": "fail",
+            "sealed": "fail",
+            "accepted": 0,
+            "rejected": 1
+          }
+        ]
+      }
+    }
+  },
+  "accounting": {
+    "scope": "matched-repository-tasks-v1",
+    "protocol_digest": "sha256:40a793806d7ca69373b31876faa845c21bf2a120982ff60fe583ecc601d30373",
+    "comparison_fingerprint": "sha256:937de85a96fa6a6122d01b208cc08a12b205d285bb9e44b52f91d3db90cfec9d",
+    "task_weight": "equal",
+    "task_count": 1,
+    "tasks": [
+      {
+        "task_digest": "sha256:230e149e4f1b19eed5efe0afd1c0b219d764dc9a388fade7e6ab2f83877accbf",
+        "scope": "single-repository-task-accounting-v1",
+        "contract_fingerprint": "sha256:b837cc7cbb79df2905234b11815785c2cd049457bfc427ed84099338389d3edb",
+        "evaluator_fingerprint": "sha256:68e2eb06b82eca08cc3398b4b71b172b0924a1fac85f7b9bd8cd30d4a67874d2",
+        "roster_fingerprint": "sha256:18e9000c5a67986c9d7a4dd59f1b78cd5887b4fd258737beecd9f9a03f10b0d4",
+        "assignments": [
+          {
+            "replicate": "development-1",
+            "arm": "A",
+            "attempt_id": "wheel-v1-A",
+            "state": "rejected",
+            "terminal": "settled",
+            "result_pin": "sha256:62e5a0ee4944e7004f946f648a45fbab10054d866fddf6bc770da1b961cecfbf",
+            "packet_pin": "sha256:7376f48c061e2b357c357f4ac57ef1b7d1155d3166208931b12eb8c161cd8964",
+            "cost": 0.022147716479166666,
+            "coordination_cost": null
+          },
+          {
+            "replicate": "development-1",
+            "arm": "B",
+            "attempt_id": "wheel-v1-B",
+            "state": "rejected",
+            "terminal": "settled",
+            "result_pin": "sha256:5e77e5a4646bb27ee38f30102ee71a79e834071179b4814bec8c5761de42cd7e",
+            "packet_pin": "sha256:8509d54d96058d313b6140bee0adbdd314567948233c91f0b132f317695f5b0b",
+            "cost": 0.0330665257625,
+            "coordination_cost": null
+          },
+          {
+            "replicate": "development-1",
+            "arm": "E",
+            "attempt_id": "wheel-v1-E",
+            "state": "rejected",
+            "terminal": "settled",
+            "result_pin": "sha256:a6ded8832bb51f4769bb15146ac8e4282e113069eb84b644c6fcdde356fe326d",
+            "packet_pin": "sha256:27cb0bd5f9c03e781ad0c425174dfee99bf0db43f443d3a0c5f327a121c6438a",
+            "cost": 0.021950139566666665,
+            "coordination_cost": 0.01643228625
+          }
+        ],
+        "cost_unit": "one-acceptance",
+        "cost_source": "caller-supplied",
+        "weights": {
+          "accepted": 1,
+          "rejected": 0,
+          "execution": -1,
+          "crew_coordination": -1
+        },
+        "arms": {
+          "A": {
+            "assigned": 1,
+            "states": {
+              "rejected": 1
+            },
+            "execution_cost": 0.022147716479166666,
+            "observed_execution_cost": 0.022147716479166666,
+            "unknown_execution_costs": 0,
+            "coordination_cost": 0.0,
+            "observed_coordination_cost": 0.0,
+            "unknown_coordination_costs": 0,
+            "net_value_sum": -0.022147716479166666
+          },
+          "B": {
+            "assigned": 1,
+            "states": {
+              "rejected": 1
+            },
+            "execution_cost": 0.0330665257625,
+            "observed_execution_cost": 0.0330665257625,
+            "unknown_execution_costs": 0,
+            "coordination_cost": 0.0,
+            "observed_coordination_cost": 0.0,
+            "unknown_coordination_costs": 0,
+            "net_value_sum": -0.0330665257625
+          },
+          "E": {
+            "assigned": 1,
+            "states": {
+              "rejected": 1
+            },
+            "execution_cost": 0.021950139566666665,
+            "observed_execution_cost": 0.021950139566666665,
+            "unknown_execution_costs": 0,
+            "coordination_cost": 0.01643228625,
+            "observed_coordination_cost": 0.01643228625,
+            "unknown_coordination_costs": 0,
+            "net_value_sum": -0.03838242581666666
+          }
+        },
+        "comparison": "mean(E) - max(mean(A), mean(B)) - mean(E coordination)",
+        "paired_net_value_mean": -0.0162347093375
+      }
+    ],
+    "complete_tasks": 1,
+    "paired_net_value_mean": -0.0162347093375,
+    "task_sample_sd": null,
+    "leave_one_task_out": null
+  },
+  "shared_wrong_choice": true
+}
