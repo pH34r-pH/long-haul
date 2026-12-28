@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypedDict, Unpack
@@ -10,6 +9,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field, ValidationInfo, model_serializer, model_validator
 
 from ..hardware import HardwareFingerprint
+from ..jsonl import append_utf8_jsonl_line
 from ..models import ExecutionMode, InferenceProfile
 from ..runtime import RuntimeIdentity, Timing
 
@@ -112,11 +112,7 @@ class BenchmarkStore:
 
     def append(self, observation: BenchmarkObservation) -> BenchmarkObservation:
         observation.validate_placement_evidence()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8", newline="\n") as f:
-            f.write(observation.model_dump_json() + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+        append_utf8_jsonl_line(self.path, observation.model_dump_json() + "\n")
         return observation
 
     def _records(self) -> list[str]:

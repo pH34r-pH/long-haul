@@ -93,6 +93,53 @@ def test_validated_append_rejects_duplicate_event_identity(tmp_path):
     assert len(store.events()) == 1
 
 
+def test_decision_record_projection_is_cached_until_the_store_head_moves(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "events.jsonl")
+    lifecycle = DecisionLifecycle.create(
+        store, DecisionRecord(id="cached", proposal="test", participants={"ENG"}), actor="ENG", source="test",
+    )
+    calls = 0
+    original_events = store.events
+
+    def counted_events(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_events(*args, **kwargs)
+
+    monkeypatch.setattr(store, "events", counted_events)
+    first = lifecycle.record
+    assert lifecycle.record is first
+    assert calls == 1
+
+    EventStore(store.path).append(Event(event_type="observation", payload={"external": True}))
+    assert lifecycle.record == first and calls == 2
+
+
+def test_objection_projection_is_cached_until_the_store_head_moves(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "events.jsonl")
+    decision = DecisionLifecycle.create(
+        store, DecisionRecord(id="cached-objection", proposal="test", participants={"ENG"}), actor="ENG", source="test",
+    )
+    ledger = ObjectionLifecycle(store, decision.record)
+    calls = 0
+    original_events = store.events
+
+    def counted_events(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_events(*args, **kwargs)
+
+    monkeypatch.setattr(store, "events", counted_events)
+    first = ledger.projection
+    assert ledger.projection is first
+    assert calls == 1
+
+    EventStore(store.path).append(Event(event_type="observation", payload={"external": True}))
+    refreshed = ledger.projection
+    assert refreshed.objections == first.objections and refreshed.metrics.events_scanned == 2
+    assert calls == 2
+
+
 def test_validated_append_rejects_candidate_mutation_before_write(tmp_path):
     store = EventStore(tmp_path / "events.jsonl")
     event = Event(event_type="observation", payload={"value": "original"})
