@@ -143,21 +143,42 @@ class LocalCompletion:
         prompt = self.adapter.apply_template(messages, deadline=self.deadline, template_kwargs=TEMPLATE)
         return prompt, len(self.adapter.tokenize(prompt, deadline=self.deadline))
 
-    def complete(self, prompt: str, prompt_tokens: int, *, max_output: int | None = None) -> tuple[str, dict]:
+    def _constrained(self, schema: dict) -> tuple[LlamaServerAdapter, InferenceProfile]:
+        # Each grammar changes the profile fingerprint. Only the local owner can
+        # create this unqualified binding. Never inherit a measured validation.
+        if self.adapter.validate(self.profile).state is not ValidationState.UNKNOWN:
+            raise ValueError("schema changes require an owned unqualified local profile")
+        profile = self.profile.model_copy(deep=True)
+        profile.options["json_schema"] = schema
+        binding = ProfileValidation.for_profile(
+            profile, runtime=self.adapter.identity(), state=ValidationState.UNKNOWN,
+            rationale="request-specific grammar on the owned local server, unverified placement",
+        )
+        return LlamaServerAdapter(self.adapter.port, binding, observe=self.adapter.observe,
+                                  max_json_bytes=self.adapter.max_json_bytes), profile
+
+    def complete(self, prompt: str, prompt_tokens: int, *, max_output: int | None = None,
+                 json_schema: dict | None = None) -> tuple[str, dict]:
         available = min(4096, CONTEXT - prompt_tokens)
         if max_output is not None:
             available = min(available, max_output)
+        adapter, profile = ((self.adapter, self.profile) if json_schema is None else self._constrained(json_schema))
         request = ExecutionRequest(
-            request_id=uuid.uuid4().hex, profile=self.profile, prompt=prompt, prompt_mode="rendered",
+            request_id=uuid.uuid4().hex, profile=profile, prompt=prompt, prompt_mode="rendered",
             context_tokens=CONTEXT, max_tokens=available, temperature=.6, seed=83,
             timeout_seconds=min(240, max(.001, self.deadline - time.monotonic())), allow_unknown_runtime=True,
         )
-        result = self.adapter.execute(request)
+        self.generation = {}
+        result = adapter.execute(request)
         if not result.success or result.output is None:
             raise RuntimeError(result.error_detail or "local Qwen inference failed")
         if self.generation.get("finish") != "eos":
             raise RuntimeError("the model did not reach a natural stop; narrow the task")
-        return result.output, result.timings.model_dump() | self.generation
+        timing = result.timings.model_dump() | self.generation
+        if json_schema is not None:
+            timing["profile_fingerprint"] = adapter.binding.profile_fingerprint
+            timing["schema_sha256"] = hashlib.sha256(json.dumps(json_schema, sort_keys=True).encode()).hexdigest()
+        return result.output, timing
 
 
 @contextmanager

@@ -77,6 +77,24 @@ def setup(port, *, observe=None, json_schema=None, **kwargs):
     return LlamaServerAdapter(port, binding, observe=observe, **kwargs), req
 
 
+def test_local_completion_binds_schema_per_call_without_mutating_the_owner(monkeypatch):
+    from long_haul.adapters import local_llama
+
+    monkeypatch.setattr(local_llama, "CONTEXT", 64)
+    with server_fixture() as (port, calls):
+        adapter, req = setup(port)
+        session = local_llama.LocalCompletion(adapter, req.profile, time.monotonic() + 5)
+        schema = {"type": "object", "additionalProperties": False}
+        _, timing = session.complete("text", 3, max_output=12, json_schema=schema)
+        session.complete("text", 3, max_output=12)
+        assert timing["profile_fingerprint"] != adapter.binding.profile_fingerprint
+        assert len(timing["schema_sha256"]) == 64
+        assert "json_schema" not in req.profile.options
+        constrained, plain = [body for path, body in calls if path == "/completion"]
+        assert constrained.pop("json_schema") == schema
+        assert constrained == plain
+
+
 def test_clean_content_and_predicted_count_are_preserved_without_heuristics():
     retained = []
     with server_fixture() as (port, calls):

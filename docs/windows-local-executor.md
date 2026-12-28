@@ -70,6 +70,21 @@ A second passage from the same entry must add a new term. A named entry of at mo
 
 Omit `research` for a single edit call. With questions, one preliminary call receives the questions and selected passages. The editor receives the original passages and the unverified answer. Repairs repeat selection and any requested reasoning against the pinned revision. Both `guided` and `inspect` enforce the input and generation budgets described below. Neither runs model-supplied code during retrieval.
 
+## Constrain edits and delegate arithmetic
+
+Two additional opt-in modes for `local run` use the same passage selection as `guided`. Both also accept tasks with only required source. Leave `auto` in place to use the existing automatic policy.
+
+- `--mode structured` constrains the final edit JSON. As in guided mode, `research` enables one preliminary reasoning call. That call has no grammar.
+- `--mode compute` uses one constrained calculator decision followed by a constrained edit. The decision replaces the free-form reasoning call. It sees the task, questions, required code and selected passages. An empty expression skips arithmetic. This still costs a decision call.
+
+For example, a reference can specify 12 credits for each complete group of four crates. For 23 crates, a valid decision is `{"expression":"(23 // 4) * 12"}`. The host computes 60 and adds the formula and value to the editor's evidence alongside the original passages. The editor still proposes the edit. A request to implement a function over arbitrary inputs generally needs no fixed result.
+
+The calculator accepts decimal integers, parentheses, unary minus, addition, subtraction, multiplication, floor division, remainder and two-argument `min` and `max`. Numeric literals must occur in the supplied data, except for zero and one. Occurrence cannot tell the controller whether a number is relevant. Labels and the system prompt are excluded from the operand check. The host interprets only these operations, with at most 128 characters, 48 syntax tree nodes and signed 64-bit intermediate results. Invalid expressions fail the attempt. No generated program is executed during calculation.
+
+The decision is limited to 96 generated tokens and at most half the remaining attempt allowance. Actual usage is deducted before the edit. The controller requests a [JSON schema from llama.cpp](https://github.com/ggml-org/llama.cpp/blob/b13041/grammars/README.md#json-schemas--gbnf) separately for each constrained call. When the contract names only existing files, the schema enumerates permitted paths and requires an existing text span. Directory scopes and new files retain the general edit schema. The host independently checks the decoded object, scope, exact matches and candidate. A syntactically valid edit can still be wrong.
+
+Completed attempts record the requested grammar digest and per-call profile fingerprint in `route.json`. Computation records the skip or the proposed expression and result. Treat receipts as task data. The runtime profile remains unqualified. See the [computation and structured generation review](computation-and-structured-edits.md) for research and evaluation design.
+
 ## Inspect references on demand
 
 For a pinned `local run` task, try `--mode inspect` with a nonempty `evidence` list. For example, add these fields to the task above if the corresponding files exist at the base commit.

@@ -20,6 +20,7 @@ from .contracts import (
 )
 from .local_context import Source, TaskContext, implement
 from .local_git import LocalGit, windows_path
+from .local_tools import CandidateEdits
 
 
 class SourceLines(BaseModel):
@@ -38,18 +39,6 @@ class LocalTask(BaseModel):
     superseded_evidence: list[str] = Field(default_factory=list)
     research: list[str] = Field(default_factory=list)
     output_reserve: int = Field(default=2048, ge=512, le=6144)
-
-
-class Edit(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    path: str
-    before: str | None
-    after: str
-
-
-class CandidateEdits(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    edits: list[Edit] = Field(min_length=1)
 
 
 def _json(path, data):
@@ -171,7 +160,12 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
     specification = (contract.objective + "\n" + contract.context +
                      "\nAllowed paths: " + ", ".join(contract.allowed_paths) +
                      "\nAcceptance: " + "\n".join(item.description for item in contract.success_predicates))
-    return TaskContext(specification, core, evidence, task.research)
+    # Only enumerate exact tracked files. Directory scopes and new files stay open
+    # until the normal scope and existence checks at candidate construction.
+    targets = ()
+    if all(path in entries for path in contract.allowed_paths):
+        targets = tuple(path for path in contract.allowed_paths if contract.permits_path(path))
+    return TaskContext(specification, core, evidence, task.research, targets)
 
 
 def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory) -> dict:
@@ -223,8 +217,8 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         details = "\n".join(item.detail for item in observations if item.state is EvidenceState.FAIL)
         context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
                           core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
-                          research=initial_context.research if mode == "guided" else [])
-        if mode not in ("inspect", "guided"):
+                          research=initial_context.research if mode in ("guided", "structured", "compute") else [])
+        if mode not in ("inspect", "guided", "structured", "compute"):
             mode = "auto"
     _json(out / "result.json", summary)
     return summary
