@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "feature": "freight",
+  "status": "local-reviewed",
+  "tasks": {
+    "T001": {
+      "parents": [],
+      "tests": [
+        "CASE-001"
+      ],
+      "paths": [
+        "helper.py"
+      ],
+      "expected": "Return the specified result for every valid input."
+    },
+    "T002": {
+      "parents": [
+        "T001"
+      ],
+      "tests": [
+        "CASE-002"
+      ],
+      "paths": [
+        "app.py"
+      ],
+      "expected": "Return the specified result for every valid input."
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "revision": "PINNED_COMMIT",
+  "feature": "freight",
+  "slots": {
+    "T001": {
+      "kind": "lines",
+      "path": "helper.py",
+      "start": 2,
+      "end": 2
+    },
+    "T002": {
+      "kind": "lines",
+      "path": "app.py",
+      "start": 5,
+      "end": 5
+    }
+  },
+  "checks": {
+    "CASE-001": "check1.py",
+    "CASE-002": "check2.py"
+  },
+  "budget": {
+    "wall_seconds": 120.0,
+    "max_attempts": 1,
+    "max_tokens_per_attempt": 384,
+    "max_no_progress_steps": null
+  }
+}

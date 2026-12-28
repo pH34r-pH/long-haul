@@ -1,5 +1,7 @@
 # Windows local executor
 
+For dependent tasks with requirement-level evidence, see [Execute a reviewed Specified Development plan](local-specified-development.md).
+
 Open PowerShell at the root of the extracted source ZIP or your Long Haul checkout. Run the CLI with `uv run --locked long-haul`. On the first run, uv sets up the project's `.venv` from `uv.lock` and installs Long Haul in editable mode. Subsequent runs use Python files directly from the folder. Edits to those files take effect on the next invocation.
 
 Use Windows CPython, Git on PATH, a compatible graphics driver, and a local llama.cpp executable and GGUF model. The Anchorage profile uses the Windows x64 CUDA 12.4 build of [llama.cpp b13041](https://github.com/ggml-org/llama.cpp/releases/tag/b13041) with its CUDA DLLs and the two [Qwen4 35B A3B UD-IQ2_XXS shards](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF). The two Pascal profiles use the embedded MTP head and two CUDA devices. The GGUF files occupy about 22 GiB. Keep the shards together on a drive with space for the model and the temporary repository files.

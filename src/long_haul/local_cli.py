@@ -16,7 +16,8 @@ def add_commands(parent) -> None:
     local = parent.add_parser("local", help="implement and evaluate a local task on Windows")
     sub = local.add_subparsers(dest="action", required=True)
     for action, description in (("demo", "implement the bundled counter task"),
-                                ("run", "implement a pinned repository task")):
+                                ("run", "implement a pinned repository task"),
+                                ("plan", "execute reviewed Specified Development tasks")):
         command = sub.add_parser(action, help=description)
         command.add_argument("--llama-server", type=Path, required=True)
         command.add_argument("--model", type=Path, required=True, help="GGUF file or first shard")
@@ -30,7 +31,12 @@ def add_commands(parent) -> None:
         command.add_argument("--expert-io", choices=("mmap", "direct"), help="single-cuda: host-backed expert reads (default mmap)")
         command.add_argument("--out", type=Path, help="new output directory")
         modes = (*MODES, "inspect", "guided", "structured", "compute", "targeted") if action == "run" else MODES
-        command.add_argument("--mode", choices=modes, default="auto")
+        if action != "plan":
+            command.add_argument("--mode", choices=modes, default="auto")
+        if action == "plan":
+            command.add_argument("--kit", type=Path, required=True, help="trusted Specified Development checkout")
+            command.add_argument("--repo", type=Path, required=True)
+            command.add_argument("--admission", type=Path, required=True, help="owner-approved local plan bindings")
         if action == "run":
             command.add_argument("--repo", type=Path, required=True)
             command.add_argument("--task", type=Path, required=True, help="local task JSON")
@@ -61,7 +67,14 @@ def run(args: argparse.Namespace) -> int:
             return local_completion(binary=args.llama_server, model=args.model, strategy=args.profile,
                                     devices=args.devices, out=attempt, deadline=deadline, options=cuda_options)
 
-        result = run_task(git, task, out, mode=args.mode, session_factory=session)
+        if args.action == "plan":
+            from .work.local_context import proposal
+            from .work.local_specified import Admission, run_plan
+
+            admission = Admission.model_validate(proposal(args.admission.read_text(encoding="utf8"), strict=True))
+            result = run_plan(LocalGit(args.repo), admission, out, kit=args.kit, session_factory=session)
+        else:
+            result = run_task(git, task, out, mode=args.mode, session_factory=session)
     except (OSError, ValueError, RuntimeError) as error:
         print(f"long-haul local: {error}\nRun directory: {out}", file=sys.stderr)
         return 2

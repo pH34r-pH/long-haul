@@ -15,7 +15,14 @@ import pytest
 from long_haul.adapters.local_llama import SingleCudaOptions, _server_config
 from long_haul.local_cli import add_commands
 from long_haul.work.local_context import Source, TaskContext, implement
-from long_haul.work.local_executor import SourceLines, _replace_text, _replacements, _task_context, demo, run_task
+from long_haul.work.local_executor import (
+    SourceLines,
+    _replace_text,
+    _replacements,
+    _task_context,
+    demo,
+    run_task,
+)
 from long_haul.work.local_git import windows_path
 
 WINDOWS = pytest.mark.skipif(os.name != "nt", reason="native AppContainer test")

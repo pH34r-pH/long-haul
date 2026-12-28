@@ -175,7 +175,8 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
     return TaskContext(specification, core, evidence, task.research, targets, slot)
 
 
-def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory) -> dict:
+def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory,
+             include_check_details: bool = True) -> dict:
     if os.name != "nt":
         raise NotImplementedError("native local evaluation currently requires Windows")
     base = git.require_commit(task.revision)
@@ -222,7 +223,8 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
             break
         if not any(item.state is EvidenceState.FAIL for item in observations):
             break
-        details = "\n".join(item.detail for item in observations if item.state is EvidenceState.FAIL)
+        details = "\n".join(item.detail if include_check_details else f"Failed case {item.predicate_id}"
+                            for item in observations if item.state is EvidenceState.FAIL)
         context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
                           core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
                           research=initial_context.research if mode in ("guided", "structured", "compute", "targeted") else [])

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "items": [
+    {
+      "label": "Overview",
+      "document": "pilot/overview"
+    },
+    {
+      "label": "Freight",
+      "document": "pilot/freight"
+    }
+  ]
+}
