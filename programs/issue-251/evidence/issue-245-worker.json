@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "issue": 245,
+  "scope": "Public arithmetic fixture with actual Pi and gVisor. The provider is synthetic.",
+  "source": {
+    "pull_request": 489,
+    "base": "ba491efc9b095d06965333d8b18c94530a03c3d6",
+    "head": "0fc0a8c37decb8074164559e16bce9a3aee90cff",
+    "merge": "3e4daaff5b3c5de0c5e53b5d2d8b9c36c3ed3e9a",
+    "tree": "d2bf4c6fa4f0a3a2a32eaf5dccfd81598dbbe012",
+    "review": "owner_authorized_admin_bypass"
+  },
+  "worker": {
+    "job": "https://github.com/pH34r-pH/long-haul/actions/runs/52162397904/job/161298144529",
+    "pi": "1.5.2",
+    "image": "docker.io/library/node:24.22.3-bookworm-slim@sha256:0e2646ab57e77b7a384a0cb59b6815b182c77e1f9c3ba36bd8435bd9c4e6680e",
+    "lock": "sha256:0c01bde5838e242aeb80022c15d6426a7a1ee5be7f0afe59d21109f8ac29366e",
+    "toolchain": "sha256:f84076504c68fe1331447cf36e5f80b519a52615d24b35c87703d8f41c537e87",
+    "receipts": [
+      {
+        "receipt": {
+          "profile": "repository-worker-v1",
+          "dependencies": "offline-frozen",
+          "network": "none",
+          "environment": "sha256:2f2594d4f36433f5837277c1b100ea0e629fd0fdd8867fe6d2e6392d4a9246c3",
+          "implementation": "sha256:6bc14c930212f76608d9ae62c29c8f181071f521e0f2c1e2726a93e4ca47c36e",
+          "runtime_tree": "sha256:6ee0c7f979b803c3b63ddbd92aba1a9ee55af271f687bc1fac33a49b69081db4",
+          "attempt": "hmac-sha256:f9ac730286a972513da7917d675d7c054618e4f27a3078c72e55ac98d5176058",
+          "decisions": [
+            {
+              "request": "hmac-sha256:743d2d33f8a14c770e47c49fedf95d752ed8493bbf483a094b359f5b145c6e0d",
+              "stage": "extension_ui_request",
+              "decision": "authorized",
+              "admission": "hmac-sha256:dbc018bb9a19aa407839f2745d35baf974a8fda074d5c796159b7dd769e54378"
+            },
+            {
+              "request": "hmac-sha256:efbadfc577052c67bcbb0cd15de94e6a60004b26ceb48bedd9dc8d250cfb77ee",
+              "stage": "extension_ui_request",
+              "decision": "authorized",
+              "admission": "hmac-sha256:6df42ec4293b90e7db6824e9a8485769e45d3c031424941b7da0309eaed06708"
+            }
+          ],
+          "terminal": "settled",
+          "cleanup": "hmac-sha256:880ff7397890796ca9de6811c9410cd13ead325e4bc47d2fdadde1a07ea63ad9",
+          "process_tree_stopped": true,
+          "container_absent": true,
+          "staging_removed": true,
+          "acceptance": "not_evaluated",
+          "release_authorized": false
+        },
+        "receipt_fingerprint": "sha256:94af2d081e8e2c153d527bf54ee8326e6456da582b52a109da004483a4bc2a62",
+        "result_fingerprint": "sha256:52dcdab29731071ce3efa06eab4a5da4c20966944debc781d2cc6b3d553587a5",
+        "candidate_disposition": "frozen"
+      },
+      {
+        "receipt": {
+          "profile": "repository-worker-v1",
+          "dependencies": "offline-frozen",
+          "network": "none",
+          "environment": "sha256:2f2594d4f36433f5837277c1b100ea0e629fd0fdd8867fe6d2e6392d4a9246c3",
+          "implementation": "sha256:6bc14c930212f76608d9ae62c29c8f181071f521e0f2c1e2726a93e4ca47c36e",
+          "runtime_tree": "sha256:6ee0c7f979b803c3b63ddbd92aba1a9ee55af271f687bc1fac33a49b69081db4",
+          "attempt": "hmac-sha256:6667f695797e4a99e0c584d536a95dcf018719252c7957cffc34aeeaee941264",
+          "decisions": [
+            {
+              "request": "hmac-sha256:6b4b669e6ed1e9aea9398edeaaf15e4a886eabc160bfd480618a89e63a8642b6",
+              "stage": "extension_ui_request",
+              "decision": "policy_denied",
+              "admission": null
+            }
+          ],
+          "terminal": "policy_denied",
+          "cleanup": "hmac-sha256:cc2a83f80be7a7700cf8a93bf0169cb2cdf4241fe9c597df248d18a9c80ed965",
+          "process_tree_stopped": true,
+          "container_absent": true,
+          "staging_removed": true,
+          "acceptance": "not_evaluated",
+          "release_authorized": false
+        },
+        "receipt_fingerprint": "sha256:ed4a10a9181de9a52018ddb2a7e44b426ab8727e5f089901f076ebacf6c287ba",
+        "result_fingerprint": "sha256:22519ee14fbc589a54c2de66a953913dac385df7fa35a110ed64c89e14b0b3f8",
+        "candidate_disposition": "none"
+      }
+    ],
+    "other_terminals": [
+      "protocol_error",
+      "provider_failure",
+      "timed_out",
+      "cancelled",
+      "policy_denied"
+    ],
+    "readback": {
+      "task_fingerprint": "sha256:ef5bb74bd5f41ed2db292144ca654f560ae2168713597fa20b0ee3c008c0d29a",
+      "trace_digest": "sha256:316f325f99a9a51c52e2ef1a020c93672bd86fdfd3869a2de31148f596d8840d",
+      "observed_events": 5,
+      "candidate_fingerprint": "sha256:56e7e3900fae0508ee3a91a3b0868e9a9f52fe1302c2f9fd42dd0612612de634",
+      "evaluator_fingerprint": "sha256:23191d25d830db925709ebdd68d1eea86c8eaec433cc48a526935af67ebb975b",
+      "packet_fingerprint": "sha256:3662d34838334f6a95ee400b5b9bf152ac9fc6b5cff039cc9fdcf8e2ae3dc84c",
+      "sealed_disposition": "ACCEPTED",
+      "evaluator": {
+        "evaluator_id": "fixture-arithmetic",
+        "version": "1",
+        "runtime": "sha256:7fb8fd5a604c89ce062f15db235885f867b2a97f0c996f775b1cc802e929d163"
+      }
+    }
+  },
+  "evaluator": {
+    "job": "https://github.com/pH34r-pH/long-haul/actions/runs/52162397967/job/161298144636",
+    "image": "sha256:22653983114e747bb621877ab73b2454ff4e302743bdc0af019acf0a64ab51de",
+    "observations": [
+      {
+        "qualification": "readonly-network-secrets",
+        "outcome": "completed",
+        "cleanup": "removed",
+        "process_stopped": true,
+        "startup_verified": true
+      },
+      {
+        "qualification": "timeout-cleanup",
+        "outcome": "timeout",
+        "cleanup": "removed",
+        "process_stopped": true,
+        "startup_verified": true
+      },
+      {
+        "qualification": "output_limit-cleanup",
+        "outcome": "output_limit",
+        "cleanup": "removed",
+        "process_stopped": true,
+        "startup_verified": true
+      },
+      {
+        "qualification": "resource_exhausted-cleanup",
+        "outcome": "resource_exhausted",
+        "cleanup": "removed",
+        "process_stopped": true,
+        "startup_verified": true
+      }
+    ],
+    "tool_shadow_packet": "sha256:3c9f2797e40619c156b4757969a5c967ae7c65dd0deebadbb402ce95f0ad3975"
+  },
+  "verification": "Replayed the successful and denied semantic traces from the public job. Checked the attempt and cleanup tags with the synthetic fixture key, verified producer fingerprints for the successful result, task and sealed packet, and matched the candidate, evaluator and attempt. The denial result fingerprint was computed locally.",
+  "limits": "Private admission, production recovery, real-model competence, publication and deployment are outside this qualification."
+}

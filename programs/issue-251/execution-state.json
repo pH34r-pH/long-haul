@@ -6,12 +6,12 @@
     "control_issue": "https://github.com/pH34r-pH/long-haul/issues/252",
     "handoff": "docs/programs/issue-251-work-mode-handoff.md",
     "status": "in_progress",
-    "updated_at": "2026-12-27T06:40:12.000+00:00",
+    "updated_at": "2026-12-27T20:00:45.065Z",
     "active_lanes": [
       {
         "repository": "pH34r-pH/long-haul",
-        "task": "lh-245-security",
-        "state": "qualify_worker_lifecycle_and_current_admission"
+        "task": "lh-64-pilot",
+        "state": "prepare_controlled_pilot_pending_separate_admission"
       },
       {
         "repository": "pH34r-pH/long-haul-fleet",
@@ -180,7 +180,7 @@
           "id": "lh-245-security",
           "repository": "pH34r-pH/long-haul",
           "issue": 245,
-          "status": "in_progress",
+          "status": "completed",
           "depends_on": [
             "lh-242-context",
             "lh-243-evaluator",
@@ -188,8 +188,26 @@
           ],
           "acceptance": "Repository worker profile fails safely under prompt injection, path, dependency, tool-shim, credential, network, and resource attacks.",
           "baseline_commit": "6de4e4be835c92e5bdad35e284b81e9f51f92662",
-          "local_scope": "A shared evaluation deadline and synthetic recovery checks retain unresolved holds. Live ownership, reclamation, private admission and independent host safety remain open.",
+          "local_scope": "Public offline repository-worker-v1 on a disposable Linux host. Live gVisor qualification used Pi with a synthetic provider. Private workloads, host restart recovery and real models require separate admission.",
+          "implementation_pr": 489,
+          "checked_head": "0fc0a8c37decb8074164559e16bce9a3aee90cff",
+          "merge_commit": "3e4daaff5b3c5de0c5e53b5d2d8b9c36c3ed3e9a",
+          "default_branch_checks": "passed",
+          "evidence": [
+            "programs/issue-251/evidence/issue-245-worker.json",
+            "https://github.com/pH34r-pH/long-haul/issues/245#issuecomment-8129204827"
+          ],
           "last_merged_slice": {
+            "pull_request": 489,
+            "checked_head": "0fc0a8c37decb8074164559e16bce9a3aee90cff",
+            "merge_commit": "3e4daaff5b3c5de0c5e53b5d2d8b9c36c3ed3e9a",
+            "pi_gvisor_run": 52162397904,
+            "evaluator_run": 52162397967,
+            "main_checks": "CI 52162397903, Pi, evaluator, governance, requirements and Azure passed",
+            "issue": "closed",
+            "review_rule": "owner_authorized_admin_bypass"
+          },
+          "synthetic_cleanup_slice": {
             "pull_request": 464,
             "checked_head": "4b8540a94d6fcb03a809df656b7f420eb4e4340c",
             "merge_commit": "162826888549dadbc10d4b1d9a72cd5603c11235",
@@ -239,11 +257,11 @@
             "review_rule": "owner_authorized_admin_bypass",
             "issue": "open"
           },
-          "current_draft": {
+          "archived_draft": {
             "pull_request": 265,
             "head": "e53aa887cc279bbd320e10af917b2fcf1e753b7c",
-            "status": "draft",
-            "remaining": "Diverged from main. Review disjoint changes on current source. Preserve negative quota and timeout evidence."
+            "status": "closed_unmerged",
+            "remaining": "Keep the prior quota and timeout failures. Private evaluator commitments, key authority and host recovery were outside the public qualification."
           },
           "historical_draft_checkpoint": {
             "pull_request": 265,
@@ -262,7 +280,7 @@
           "repository": "pH34r-pH/long-haul",
           "issue": 64,
           "status": "in_progress",
-          "scope": "Known-answer timing in #460 and #462. Paired accounting and verification counts in #463 and #468. Interrupted retry in #469. Real-model admission and controlled workloads still depend on #245. PR #487 adds ordered synthetic comparison. Real-model use remains gated.",
+          "scope": "Known-answer timing in #460 and #462. Paired accounting and verification counts in #463 and #468. Interrupted retry in #469. PR #487 adds ordered synthetic comparison. The public worker passed #245. Real-model use still requires separate task, model, provider and budget admission.",
           "depends_on": [
             "lh-243-evaluator",
             "lh-244-pi-trace",
@@ -4404,6 +4422,23 @@
       "source_review_sha256": "ed55add1b1b8eb7853e1aa9a886484f58bbf92b661db280012d2ffa89a482ffa",
       "evidence": "Reviewed 38 scopes against 24 checked default branches. 11 are complete. 7 require code or integration, 5 require further evidence, 7 await an owner or approved input, 2 need hardware and 6 remain queued. No task or issue was closed by this checkpoint.",
       "remaining": "Keep the pause active. Source verification alone cannot clear study, owner, device, service, promotion or independent-review gates."
+    },
+    {
+      "at": "2026-12-27T20:00:45.065Z",
+      "task": "lh-245-security",
+      "status": "public_worker_qualified",
+      "journal": "https://github.com/pH34r-pH/long-haul/issues/252#issuecomment-8129205670",
+      "closeout": "https://github.com/pH34r-pH/long-haul/issues/245#issuecomment-8129204827",
+      "pull_request": 489,
+      "baseline_commit": "ba491efc9b095d06965333d8b18c94530a03c3d6",
+      "head": "0fc0a8c37decb8074164559e16bce9a3aee90cff",
+      "merge_commit": "3e4daaff5b3c5de0c5e53b5d2d8b9c36c3ed3e9a",
+      "tree": "d2bf4c6fa4f0a3a2a32eaf5dccfd81598dbbe012",
+      "checks_evidence": "https://github.com/pH34r-pH/long-haul/actions/runs/52162397904/job/161298144529",
+      "worker_evidence": "programs/issue-251/evidence/issue-245-worker.json",
+      "worker_evidence_sha256": "8dc8a4ffbb7641686b3ea7acfc410fb06ef07c7529c6e85a671ba2496bcd56df",
+      "evidence": "Both action traces replayed. The admitted repair produced a frozen candidate accepted by the independent evaluator. Fake approval produced a denial and no candidate. Both receipts confirm process termination, container absence, staging removal and no release authority.",
+      "remaining": "Keep private and protected use gated. A fresh task, independent review and provider approval are required before a real-model pilot under #64."
     }
   ]
 }

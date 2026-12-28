@@ -93,12 +93,27 @@ def test_noncanonical_arguments_preserve_rejection(tmp_path):
     assert all(not item.get("confirmed") for item in sent)
 
 
-def test_authorized_action_retains_only_keyed_request_and_admission(tmp_path):
+@pytest.mark.parametrize("source", [
+    "snapshot",
+    pytest.param("disk", marks=pytest.mark.posix_only(reason="requires stable lstat/fstat file identity")),
+])
+def test_authorized_action_retains_only_keyed_request_and_admission(tmp_path, monkeypatch, source):
     harness, records, sent = adapter(tmp_path, lambda _: "reviewed fixture")
+    if source == "snapshot":
+        from long_haul.adapters import pi_admission, pi_harness
+
+        def contents(root):
+            assert root == harness.worker
+            return {"fixture/code.py": b"before\n"}
+
+        monkeypatch.setattr(pi_harness, "regular_contents", contents)
+        monkeypatch.setattr(pi_admission, "regular_contents", contents)
+
     attempt = harness.projector.state.attempt
     records.extend([prompt_response(), start(), request(attempt)])
     for tick in (4, 5, 6):
         harness.poll(NOW, tick)
+    assert not records and harness.projector.state.terminal is None
     assert sent[-1]["confirmed"] is True
     decision, = harness.worker_decisions
     assert decision.decision == "authorized" and decision.admission is not None

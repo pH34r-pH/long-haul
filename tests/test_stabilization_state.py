@@ -5,6 +5,8 @@ from graphlib import TopologicalSorter
 from hashlib import sha256
 from pathlib import Path
 
+from long_haul.adapters.pi_security import WorkerSecurityReceipt
+
 STATE = (
     Path(__file__).resolve().parents[1]
     / "programs"
@@ -20,6 +22,30 @@ def test_phase_status_reflects_work_already_in_progress():
             assert phase["status"] == "in_progress", phase["id"]
         if phase["status"] == "completed":
             assert statuses == {"completed"}, phase["id"]
+
+
+def test_public_worker_qualification_retains_both_control_outcomes():
+    state = json.loads(STATE.read_bytes())
+    event = next(item for item in state["transitions"] if item.get("pull_request") == 489
+                 and item["task"] == "lh-245-security")
+    path = STATE.parent / "evidence" / "issue-245-worker.json"
+    raw = path.read_bytes().replace(b"\r\n", b"\n")
+    assert sha256(raw).hexdigest() == event["worker_evidence_sha256"]
+    bundle = json.loads(raw)
+    assert bundle["source"]["merge"] == event["merge_commit"]
+    assert bundle["source"]["tree"] == event["tree"]
+    successful, denied = bundle["worker"]["receipts"]
+    for row, outcome, disposition, decisions in (
+        (successful, "settled", "frozen", ["authorized", "authorized"]),
+        (denied, "policy_denied", "none", ["policy_denied"]),
+    ):
+        receipt = WorkerSecurityReceipt.model_validate_json(json.dumps(row["receipt"]))
+        assert receipt.fingerprint == row["receipt_fingerprint"]
+        assert receipt.terminal == outcome and row["candidate_disposition"] == disposition
+        assert [item.decision for item in receipt.decisions] == decisions
+        assert receipt.process_tree_stopped and receipt.container_absent and receipt.staging_removed
+        assert receipt.acceptance == "not_evaluated" and not receipt.release_authorized
+    assert bundle["worker"]["readback"]["sealed_disposition"] == "ACCEPTED"
 
 
 def test_program_identity_dependencies_and_current_work():
