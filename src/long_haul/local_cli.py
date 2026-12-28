@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import uuid
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .adapters.local_llama import PROFILES, SingleCudaOptions
@@ -50,10 +51,29 @@ def add_commands(parent) -> None:
             command.add_argument("--reply", type=Path, help="review reply JSON bound to the escalation")
             command.add_argument("--kit", type=Path, required=True, help="trusted Specified Development checkout")
             command.add_argument("--repo", type=Path, required=True)
-            command.add_argument("--admission", type=Path, required=True, help="owner-approved local plan bindings")
+            command.add_argument("--admission", type=Path, required=True, help="owner-approved plan or local-project-v1 bindings")
         if action == "run":
             command.add_argument("--repo", type=Path, required=True)
             command.add_argument("--task", type=Path, required=True, help="local task JSON")
+
+
+@contextmanager
+def _project_session(factory, out):
+    """One lazy local lease per project run. Replays need no model."""
+    with ExitStack() as resources:
+        active = None
+
+        @contextmanager
+        def session(attempt, deadline):
+            nonlocal active
+            if active is None:
+                runtime = out / "project-runtime.logs"
+                runtime.mkdir()
+                active = resources.enter_context(factory(runtime, deadline))
+            active.deadline = deadline
+            yield active
+
+        yield session
 
 
 def run(args: argparse.Namespace) -> int:
@@ -98,12 +118,16 @@ def run(args: argparse.Namespace) -> int:
             return chat(args, out, session)
         if args.action == "plan":
             from .work.local_handoff import Reply, load_record
-            from .work.local_specified import Admission, run_plan
+            from .work.local_project import Project, ProjectReply, read_admission
+            from .work.local_specified import run_plan
 
-            admission = Admission.model_validate(load_record(args.admission))
-            reply = Reply.model_validate(load_record(args.reply)) if args.reply else None
-            result = run_plan(LocalGit(args.repo), admission, out, kit=args.kit, session_factory=session,
-                              audience=args.audience, resume=args.resume, reply=reply)
+            admission = read_admission(args.admission)
+            response = ProjectReply if isinstance(admission, Project) else Reply
+            reply = response.model_validate(load_record(args.reply)) if args.reply else None
+            with ExitStack() as stack:
+                factory = stack.enter_context(_project_session(session, out)) if isinstance(admission, Project) else session
+                result = run_plan(LocalGit(args.repo), admission, out, kit=args.kit, session_factory=factory,
+                                  audience=args.audience, resume=args.resume, reply=reply)
         else:
             result = run_task(git, task, out, mode=args.mode, session_factory=session)
     except (OSError, ValueError, RuntimeError) as error:

@@ -1,5 +1,6 @@
 # Execute a reviewed Specified Development plan
 
+For dependency ordering and cross-feature checks, see the [project supervisor](local-projects.md).
 For background jobs and interactive review, see [agent delegation and chat](local-delegation.md).
 
 The Windows [local executor](windows-local-executor.md) supports a small, opt-in

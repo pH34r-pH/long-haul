@@ -1,5 +1,7 @@
 # Hand a plan to Long Haul or work through chat
 
+For multiple features in one repository, use the [project supervisor](local-projects.md).
+
 The native Windows runner has two local entry points. A supervising agent
 can submit a reviewed plan and leave the worker running between calls.
 A person can open a terminal chat to direct that same plan, ask about
@@ -67,10 +69,10 @@ $result = long-haul local wait --out $job.output | ConvertFrom-Json
 
 A reply is a new run, with fresh checks of the retained inputs and any
 new edit. Preserve unsuccessful attempts. A changed test or requirement
-requires a new commit and admission. Use a new feature admission on the
-cumulative candidate for another feature. The supervising agent owns
-cross-feature integration tests and delivery. A single job covers one
-admitted feature. Local jobs depend on the Windows session and available
+requires a new commit and admission. Admit all related features together to run the
+project integration checks. For work beyond the approved set, prepare
+a new admission on the cumulative candidate. The supervising agent owns
+final review and delivery. Local jobs depend on the Windows session and available
 model slot. There is no unattended reboot recovery or multi-host queue.
 The worker reports local results and does not publish branches.
 

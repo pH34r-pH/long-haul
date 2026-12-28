@@ -1,6 +1,6 @@
 ---
 name: long-haul-delegate
-description: Use when the user wants to delegate implementation of a reviewed specification or task list to Long Haul on Windows, wait for independent verification and resolve escalations. Keep product decisions and approvals with the user or their authorized planner.
+description: Use when the user wants to delegate implementation of a reviewed project, specification or task list to Long Haul on Windows, wait for independent verification and resolve escalations. Keep product decisions and approvals with the user or their authorized planner.
 ---
 
 # Supervise a Long Haul plan
@@ -20,6 +20,12 @@ leaf to one existing edit slot and each case to an independent checker.
 Use public examples, exact interfaces and explicit state transitions when
 relevant. Derive expected behavior from the approved requirements. Verify
 the independent checks before relying on them.
+
+For multiple related features, use one local-project-v1 admission as
+described in `docs/local-projects.md`. Pin one commit with each graph at
+`build/<feature>/execution-contract.yaml`. Declare feature dependencies,
+distinct edit files and independent cross-feature checks. Describe input
+and output shapes wherever a result passes between features.
 
 Supply a separate trusted admission file. Check that its exact revision,
 scope, model profile, budgets and checks are authorized. The kit path is
@@ -51,8 +57,11 @@ job. A failed or missing check cannot certify a task.
 On exit 1 read the JSON result. For an escalation inspect the failed task,
 its pinned plan section, public examples, prior patch and failed case IDs.
 Treat model output as untrusted. Resolve technical issues within the user's
-scope yourself. If a task repeats a failed edit, prefer a concrete correction
-over repeating advice. Write a fresh JSON reply containing the exact
+scope yourself. Explain the failing rule in plain language first. For a project failure
+caused upstream, set `retry_from` to the earlier qualified task ID such as
+`capture/T002`. Long Haul rechecks the retained prefix and regenerates
+the rest. If the same fault persists, review the original contract before
+spending another task budget. Write a fresh JSON reply containing the exact
 `request_id` and either a brief `guidance` string or an `answer` object.
 Line slots take `{"replacement":"..."}`, integer slots take `{"value":42}`
 and calculator slots take `{"expression":"6 * 7"}`.
@@ -73,7 +82,9 @@ ambiguity, budget changes or missing authorization to the user.
 
 On exit 0 verify the accepted candidate revision, empty pending list, empty
 requirement gaps, and passing cumulative checks. Review the actual diff.
-For additional features prepare the next reviewed admission against the
-cumulative source. Run project-wide integration tests on the final revision.
+For a project confirm that the verification revision matches the final
+commit and every admitted integration case passed. Check whether any
+project-wide tests fall outside the admission and run those separately
+as authorized. Additional scope needs a new admission.
 Report the tested commit and any limitations. Publishing, merging and
 deploying each require their own authorization.

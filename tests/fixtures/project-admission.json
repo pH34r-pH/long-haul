@@ -1,0 +1,103 @@
+{
+  "kind": "local-project-v1",
+  "revision": "PINNED_COMMIT",
+  "features": [
+    {
+      "feature": "agenda",
+      "slots": {
+        "T001": {
+          "kind": "lines",
+          "path": "select_today.py",
+          "start": 6,
+          "end": 6
+        },
+        "T002": {
+          "kind": "lines",
+          "path": "agenda.py",
+          "start": 5,
+          "end": 5
+        }
+      },
+      "checks": {
+        "CASE-001": "check_select_today.py",
+        "CASE-002": "check_agenda.py"
+      },
+      "budget": {
+        "wall_seconds": 180.0,
+        "max_attempts": 1,
+        "max_tokens_per_attempt": 384,
+        "max_no_progress_steps": null
+      },
+      "depends_on": [
+        "capture",
+        "dependencies"
+      ]
+    },
+    {
+      "feature": "capture",
+      "slots": {
+        "T001": {
+          "kind": "lines",
+          "path": "normalize.py",
+          "start": 2,
+          "end": 2
+        },
+        "T002": {
+          "kind": "lines",
+          "path": "collect.py",
+          "start": 5,
+          "end": 5
+        }
+      },
+      "checks": {
+        "CASE-001": "check_normalize.py",
+        "CASE-002": "check_collect.py"
+      },
+      "budget": {
+        "wall_seconds": 180.0,
+        "max_attempts": 1,
+        "max_tokens_per_attempt": 384,
+        "max_no_progress_steps": null
+      },
+      "depends_on": []
+    },
+    {
+      "feature": "dependencies",
+      "slots": {
+        "T001": {
+          "kind": "lines",
+          "path": "ready.py",
+          "start": 2,
+          "end": 2
+        },
+        "T002": {
+          "kind": "lines",
+          "path": "eligible.py",
+          "start": 5,
+          "end": 5
+        }
+      },
+      "checks": {
+        "CASE-001": "check_ready.py",
+        "CASE-002": "check_eligible.py"
+      },
+      "budget": {
+        "wall_seconds": 180.0,
+        "max_attempts": 1,
+        "max_tokens_per_attempt": 384,
+        "max_no_progress_steps": null
+      },
+      "depends_on": []
+    }
+  ],
+  "integration": {
+    "flow": {
+      "path": "check_flow.py",
+      "requirements": [
+        "capture#FR-002",
+        "dependencies#FR-002",
+        "agenda#FR-002"
+      ]
+    }
+  }
+}

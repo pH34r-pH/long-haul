@@ -9,6 +9,7 @@ from pathlib import Path
 from .work.local_executor import LocalTask, run_task
 from .work.local_git import LocalGit, windows_path
 from .work.local_handoff import Reply, Review, load_record
+from .work.local_project import Project, ProjectReply, read_admission
 from .work.local_specified import Admission, run_plan
 
 HELP = (
@@ -98,7 +99,7 @@ class Conversation:
         out: Path,
         session,
         *,
-        binding: Admission | None = None,
+        binding: Admission | Project | None = None,
         kit=None,
         checker=None,
         resume=None,
@@ -134,8 +135,9 @@ class Conversation:
         if self.retry:
             return "The small edit failed. Describe a correction or say cancel to discard the proposal."
         if self.binding and not self.done:
+            name = "the project" if isinstance(self.binding, Project) else self.binding.feature
             return (
-                f"Ready to implement {self.binding.feature} ({len(self.binding.slots)} tasks). Say run the plan."
+                f"Ready to implement {name} ({len(self.binding.slots)} tasks). Say run the plan."
             )
         return (
             f"Current checked candidate {self.head}." if self.head != self.start else f"Starting at {self.head}."
@@ -147,6 +149,14 @@ class Conversation:
         folder.mkdir()
         return folder
 
+    def _reply(self, message):
+        if isinstance(self.binding, Project):
+            match = re.fullmatch(r"retry (?:from )?([a-z][a-z0-9-]*/T[0-9]{3})[,:]? (.+)", message, re.IGNORECASE)
+            if match:
+                key = match[1].lower().replace("/t", "/T")
+                return ProjectReply(request_id=self.pending.request_id, guidance=match[2], retry_from=key)
+        return Reply(request_id=self.pending.request_id, guidance=message)
+
     def _plan(self, message):
         if self.done:
             return self.status()
@@ -156,7 +166,7 @@ class Conversation:
             re.IGNORECASE,
         ):
             return self.status()
-        reply = Reply(request_id=self.pending.request_id, guidance=message) if self.pending else None
+        reply = self._reply(message) if self.pending else None
         dest = self._next()
         result = run_plan(
             self.git,
@@ -288,7 +298,7 @@ class Conversation:
 
 
 def chat(args, out, session):
-    binding = Admission.model_validate(load_record(args.admission)) if args.admission else None
+    binding = read_admission(args.admission) if args.admission else None
     conversation = Conversation(
         LocalGit(args.repo), out, session, binding=binding, kit=args.kit, checker=args.check, resume=args.resume
     )

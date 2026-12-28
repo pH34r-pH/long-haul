@@ -1,4 +1,4 @@
-"""Execute a reviewed, single-feature Specified Development local profile."""
+"""Execute a reviewed feature or project in the Specified Development local profile."""
 
 from __future__ import annotations
 
@@ -9,7 +9,10 @@ import sys
 import tempfile
 from graphlib import TopologicalSorter
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
+
+if TYPE_CHECKING:
+    from .local_project import Project
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -17,7 +20,7 @@ from .contracts import WorkBudget
 from .local_context import proposal
 from .local_executor import LocalTask, _json, _task_context, _validate_checks, run_task
 from .local_git import LocalGit, windows_path
-from .local_handoff import Audience, Behavior, Reply, Review, continuation
+from .local_handoff import Audience, Behavior, Reply, Review, continuation, digest
 from .local_slots import Slot
 
 TaskId = Annotated[str, Field(pattern=r"^T[0-9]{3}$")]
@@ -27,14 +30,17 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class Admission(_Strict):
+class Feature(_Strict):
     """Trusted caller input, separate from the repository and generated drafts."""
 
-    revision: str
     feature: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
     slots: dict[TaskId, Slot] = Field(min_length=1)
     checks: dict[str, str] = Field(min_length=1)
     budget: WorkBudget
+
+
+class Admission(Feature):
+    revision: str
 
 
 class Leaf(_Strict):
@@ -69,8 +75,9 @@ def _kit(path: Path):
     return gaps, layout, spec_validation
 
 
-def _graph(root: Path, binding: Admission, cases: dict) -> Graph:
-    raw = (root / "build/execution-contract.yaml").read_text(encoding="utf8")
+def _graph(root: Path, binding: Admission, cases: dict, *, project=False) -> Graph:
+    folder = root / "build" / binding.feature if project else root / "build"
+    raw = (folder / "execution-contract.yaml").read_text(encoding="utf8")
     graph = Graph.model_validate(proposal(raw, strict=True))
     if graph.feature != binding.feature or graph.tasks.keys() != binding.slots.keys():
         raise ValueError("execution graph and admitted task set disagree")
@@ -88,10 +95,11 @@ def _graph(root: Path, binding: Admission, cases: dict) -> Graph:
     return graph
 
 
-def _documents(root: Path, binding: Admission, kit: Path):
+def _documents(root: Path, binding: Admission, kit: Path, *, reviewed=None):
     gaps, layout, spec = _kit(kit)
     feature = binding.feature
-    info = layout.check_layout(root)["features"].get(feature)
+    index = reviewed if reviewed is not None else layout.check_layout(root)["features"]
+    info = index.get(feature)
     if not info or info["untested"]:
         raise ValueError("feature is missing or has untested requirements")
     hashes = gaps.requirement_texts(root, [feature])
@@ -106,7 +114,7 @@ def _documents(root: Path, binding: Admission, kit: Path):
             for row in table.rows:
                 requirements[row[0]] = row[1]
     cases = layout._test_contract(root, feature, set(requirements))
-    graph = _graph(root, binding, cases)
+    graph = _graph(root, binding, cases, project=reviewed is not None)
     folder = root / "build" / feature
     plan, tasks = [
         spec.sections(spec.frontmatter((folder / name).read_text(encoding="utf8"))[1])
@@ -192,7 +200,29 @@ def _bound_task(git, task, base, receipt):
     return current
 
 
+def _trace(binding, graph, cases):
+    return {
+        "features": [binding.feature],
+        "cases": {k: {"requirements": sorted(f"{binding.feature}#{r}" for r in v)} for k, v in cases.items()},
+        "tasks": {k: {"cases": v.tests} for k, v in graph.tasks.items()},
+    }
+
+
+def _prepare(root, binding, kit):
+    if not isinstance(binding, Admission):
+        from .local_project import compile_project
+
+        return compile_project(root, binding, kit)
+    gaps, graph, hashes, requirements, cases, plan, tasks = _documents(root, binding, kit)
+    queue = _compile(binding, graph, requirements, cases, plan, tasks)
+    return gaps, queue, hashes, _trace(binding, graph, cases)
+
+
 def _evidence(binding, graph, hashes, cases, result):
+    return _observations(_trace(binding, graph, cases), hashes, result)
+
+
+def _observations(trace, hashes, result):
     latest = result["attempts"][-1] if result["attempts"] else None
     revision = latest["commit"] if latest else result["base_commit"]
     results = None
@@ -207,9 +237,7 @@ def _evidence(binding, graph, hashes, cases, result):
         "schema_version": 1,
         "kind": "requirement-evidence",
         "revision": revision,
-        "features": [binding.feature],
-        "cases": {k: {"requirements": sorted(f"{binding.feature}#{r}" for r in v)} for k, v in cases.items()},
-        "tasks": {k: {"cases": v.tests} for k, v in graph.tasks.items()},
+        **trace,
         "results": results,
     }
 
@@ -232,9 +260,30 @@ def _direct(current, reply, key, target, retained):
     return current, reply.answer
 
 
+def _resume(resume, reply, binding, validators, audience, queue):
+    retained, target = continuation(resume, reply, binding, validators, audience, queue)
+    rewind = getattr(reply, "retry_from", None)
+    if rewind is None or rewind == target:
+        return retained, target
+    if isinstance(binding, Admission) or rewind not in retained:
+        raise ValueError("retry_from must identify a completed project task or the current escalation")
+    prefix = list(retained)[:list(retained).index(rewind)]
+    return {key: retained[key] for key in prefix}, rewind
+
+
+def _finish(out, binding, summary):
+    if not summary["gaps"]:
+        if not isinstance(binding, Admission):
+            from .local_project import project_receipt
+
+            summary["verification"] = project_receipt(out, summary)
+        summary["disposition"] = "ACCEPTED"
+    _json(out / "plan-result.json", summary)
+
+
 def run_plan(
     git: LocalGit,
-    binding: Admission,
+    binding: Admission | Project,
     out: Path,
     *,
     kit: Path,
@@ -262,13 +311,15 @@ def run_plan(
     with tempfile.TemporaryDirectory(prefix="long-haul-spec-") as tmp:
         root = Path(tmp)
         git.materialize(base, root)
-        gaps, graph, hashes, requirements, cases, plan, tasks = _documents(root, binding, kit)
-        queue = _compile(binding, graph, requirements, cases, plan, tasks)
+        gaps, queue, hashes, trace = _prepare(root, binding, kit)
+        if not isinstance(binding, Admission):
+            summary.update(kind=binding.kind, features=trace["features"], admission=digest(binding.model_dump(mode="json")))
         slots = _validate(git, binding, queue)
         summary.update(pending=list(queue), audience=audience)
+        _json(out / "plan-result.json", summary)
         retained, target = {}, None
         if resume is not None:
-            retained, target = continuation(resume, reply, binding, validators, audience, queue)
+            retained, target = _resume(resume, reply, binding, validators, audience, queue)
             summary["reply_to"] = reply.request_id
             _json(out / "reply.json", reply.model_dump())
         answers = {}
@@ -294,7 +345,7 @@ def run_plan(
                 return _escalate(
                     out, summary, binding, validators, audience, key, answers, {"stop_reason": "execution_error"}
                 )
-            evidence = _evidence(binding, graph, hashes, cases, result)
+            evidence = _observations(trace, hashes, result)
             report = gaps.build_report(root, evidence, previous)
             previous = report
             _json(dest / "evidence.json", evidence)
@@ -308,7 +359,5 @@ def run_plan(
             summary["pending"].remove(key)
             summary.update(candidate_commit=base, disposition="INCOMPLETE", worktree=result["worktree"])
             _json(out / "plan-result.json", summary)
-        if not summary["gaps"]:
-            summary["disposition"] = "ACCEPTED"
-        _json(out / "plan-result.json", summary)
+        _finish(out, binding, summary)
     return summary

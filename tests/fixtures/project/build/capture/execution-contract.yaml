@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "feature": "capture",
+  "status": "local-reviewed",
+  "tasks": {
+    "T001": {
+      "parents": [],
+      "tests": [
+        "CASE-001"
+      ],
+      "paths": [
+        "normalize.py"
+      ],
+      "expected": "Return a string with all whitespace runs replaced by single spaces, trimming ends. Preserve case. None becomes empty.",
+      "behavior": {
+        "interface": "normalize(title)",
+        "invariants": [
+          "Split on whitespace and join words. Handle None first."
+        ],
+        "examples": [
+          {
+            "case": "CASE-001",
+            "given": "'  Call   Mei '",
+            "expected": "'Call Mei'"
+          }
+        ]
+      }
+    },
+    "T002": {
+      "parents": [
+        "T001"
+      ],
+      "tests": [
+        "CASE-002"
+      ],
+      "paths": [
+        "collect.py"
+      ],
+      "expected": "Input is a list of (id, title) pairs with nonempty string IDs. Return a list of (id, normalized title) tuples. Keep only the first nonblank title per ID in encounter order. Do not change records.",
+      "behavior": {
+        "interface": "collect(records)",
+        "invariants": [
+          "Use normalize. A blank does not consume the ID.",
+          "The raw title may be None. Normalize every incoming title first using the helper already in scope. Test the normalized result for emptiness. Record an ID only after accepting a nonempty normalized title. Keep the first such pair in order."
+        ],
+        "examples": [
+          {
+            "case": "CASE-002",
+            "given": "[('b',' '), ('b',' Hi '), ('b','Bye')]",
+            "expected": "[('b','Hi')]"
+          }
+        ]
+      }
+    }
+  }
+}

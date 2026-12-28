@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "items": [
+    {
+      "label": "Overview",
+      "document": "pilot/overview"
+    },
+    {
+      "label": "Capture",
+      "document": "pilot/capture"
+    },
+    {
+      "label": "Dependencies",
+      "document": "pilot/dependencies"
+    },
+    {
+      "label": "Agenda",
+      "document": "pilot/agenda"
+    }
+  ]
+}

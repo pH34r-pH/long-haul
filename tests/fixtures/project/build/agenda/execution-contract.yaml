@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "feature": "agenda",
+  "status": "local-reviewed",
+  "tasks": {
+    "T001": {
+      "parents": [],
+      "tests": [
+        "CASE-001"
+      ],
+      "paths": [
+        "select_today.py"
+      ],
+      "expected": "Return a list of up to limit (id, title) tuples for the first eligible collected tasks. Respect original order. Nonpositive integer limit yields []. No input mutation.",
+      "behavior": {
+        "interface": "select_today(records, needs, done, limit)",
+        "invariants": [
+          "Call collect(records) then eligible on collected IDs. Keep the corresponding tuples. Apply the limit last.",
+          "The two helpers use different shapes. collect returns pairs of ID and title. eligible accepts only a list of ID strings as its first argument, never pairs, and returns ID strings. Project the collected pairs onto just their IDs before passing that list to eligible. Keep matching pairs in original order. Nonpositive limits return no pairs."
+        ],
+        "examples": [
+          {
+            "case": "CASE-001",
+            "given": "[('x',' '), ('z',' Zoom ')], {}, set(), 1",
+            "expected": "[('z','Zoom')]"
+          }
+        ]
+      }
+    },
+    "T002": {
+      "parents": [
+        "T001"
+      ],
+      "tests": [
+        "CASE-002"
+      ],
+      "paths": [
+        "agenda.py"
+      ],
+      "expected": "Render select_today results as a single string with one line per task. Number from 1. Format each line as number, dot, space, title. No trailing newline. Return 'Clear' when empty.",
+      "behavior": {
+        "interface": "agenda(records, needs, done, limit)",
+        "invariants": [
+          "Call select_today once. Use enumeration and join the formatted titles with newlines."
+        ],
+        "examples": [
+          {
+            "case": "CASE-002",
+            "given": "[('a','go')], {}, set(), 1",
+            "expected": "'1. go'"
+          }
+        ]
+      }
+    }
+  }
+}

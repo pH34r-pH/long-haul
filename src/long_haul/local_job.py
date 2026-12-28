@@ -98,6 +98,24 @@ def _wait_for_pid(pid, created, timeout):
         _winapi.CloseHandle(handle)
 
 
+def _running(folder, job):
+    # A concurrent write may leave the optional progress snapshot unreadable.
+    state = {**job, "state": "RUNNING"}
+    try:
+        summary = load_record(folder / "run" / "plan-result.json")
+        if summary.get("kind") == "local-project-v1":
+            pending = {key.partition("/")[0] for key in summary["pending"]}
+            state["progress"] = {
+                "completed_tasks": len(summary["completed"]),
+                "total_tasks": len(summary["completed"]) + len(summary["pending"]),
+                "completed_features": len(set(summary["features"]) - pending),
+                "total_features": len(summary["features"]),
+            }
+    except (OSError, ValueError, KeyError):
+        pass
+    return state
+
+
 def wait(folder: Path, timeout: int | None):
     if timeout is not None and not 0 <= timeout <= 4294967:
         raise ValueError("timeout must be between 0 and 4294967 seconds")
@@ -106,7 +124,7 @@ def wait(folder: Path, timeout: int | None):
     if not marker.exists():
         exited = _wait_for_pid(job["pid"], job["created"], timeout)
         if not marker.exists():
-            return (2, {**job, "state": "INTERRUPTED"}) if exited else (3, {**job, "state": "RUNNING"})
+            return (2, {**job, "state": "INTERRUPTED"}) if exited else (3, _running(folder, job))
     final = load_record(marker)
     if final["job_id"] != job["job_id"]:
         raise ValueError("worker receipt belongs to another job")
@@ -118,6 +136,11 @@ def wait(folder: Path, timeout: int | None):
     accepted = result["disposition"] == "ACCEPTED"
     if accepted != (final["exit_code"] == 0) or (accepted and (result.get("gaps") != [] or result["pending"])):
         raise ValueError("worker exit and plan disposition disagree")
+    if accepted and result.get("kind") == "local-project-v1":
+        from .work.local_project import project_receipt
+
+        if project_receipt(folder / "run", result) != result.get("verification"):
+            raise ValueError("project evidence changed after worker completion")
     state = "ESCALATED" if "escalation" in result else result["disposition"]
     return final["exit_code"], {**job, "state": state, "run": str(folder / "run"), "result": result}
 
