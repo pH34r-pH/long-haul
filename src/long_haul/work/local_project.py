@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import Field, model_serializer, model_validator
 
 from .contracts import AcceptancePredicate
+from .local_design import Design, attach
 from .local_git import windows_path
 from .local_handoff import Reply, digest, load_record
 from .local_review import Clarification, enrich, review
@@ -32,12 +33,15 @@ class Project(_Strict):
     features: list[Member] = Field(min_length=2)
     integration: dict[Case, Integration] = Field(min_length=1)
 
+    design: Design | None = None
     clarifications: dict[str, Clarification] | None = None
 
     @model_serializer(mode="wrap")
     def _record(self, handler):
         # Keep existing unprepared admissions and resume digests byte-compatible.
         record = handler(self)
+        if self.design is None:
+            record.pop("design", None)
         if self.clarifications is None:
             record.pop("clarifications", None)
         return record
@@ -75,6 +79,8 @@ class Project(_Strict):
     @model_validator(mode="after")
     def reviewed(self):
         self.ordered()
+        if self.design and not self.clarifications:
+            raise ValueError("design requires reviewed project clarifications")
         paths = [windows_path(slot.path).casefold() for slot in self.slots.values()]
         _disjoint(self.slots.values())
         checks = [windows_path(p).casefold() for p in self.checks.values()]
@@ -201,6 +207,8 @@ def compile_project(root, project, kit, *, report=None):
             )
         if not assessment["findings"]:
             enrich(project, queue, leaves)
+            if project.design:
+                attach(project, queue, leaves, cases, traces)
     return gaps, queue, hashes, {"features": order, "cases": cases, "tasks": traces}
 
 
@@ -221,6 +229,9 @@ def project_receipt(out, summary):
     gaps = load_record(folder / "gaps.json")
     results = evidence["results"]
     required = dict.fromkeys(project.checks, "pass")
+    if project.design:
+        required.update({"@public/" + key: "pass" for key in project.slots})
+        required.update({"@checkpoint/" + key: "pass" for key in project.design.checkpoints})
     if (
         revision != evidence["revision"]
         or revision != gaps["revision"]

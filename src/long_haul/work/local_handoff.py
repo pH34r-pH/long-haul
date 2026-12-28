@@ -154,4 +154,4 @@ def continuation(folder: Path, reply: Reply, binding, validators, audience, orde
         or request.remaining[0] != request.task
     ):
         raise ValueError("invalid accepted prefix")
-    return answers, request.task
+    return answers, request

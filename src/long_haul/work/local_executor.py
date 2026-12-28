@@ -9,7 +9,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from .contracts import (
     EvidenceState,
@@ -34,6 +34,9 @@ class SourceLines(BaseModel):
 
 class LocalTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    _functions: list[tuple[str, str]] = PrivateAttr(default_factory=list)
+    _scripts: dict[str, str] = PrivateAttr(default_factory=dict)
+    _plan_first: bool = PrivateAttr(False)
     revision: str
     contract: WorkContract
     core: list[str | SourceLines] = Field(min_length=1)
@@ -103,7 +106,7 @@ def _replacements(git, contract, entries, proposal):
     return replacements
 
 
-def _validate_checks(contract, entries):
+def _validate_checks(contract, entries, scripts=None):
     if conflict := contract.action_conflict():
         raise ValueError(conflict)
     for predicate in contract.success_predicates:
@@ -111,6 +114,8 @@ def _validate_checks(contract, entries):
             windows_path(predicate.artifact_path)
             continue
         command = predicate.command
+        if scripts and predicate.predicate_id in scripts and command[0] == "public-examples":
+            continue
         if len(command) < 2 or command[0] != "python":
             raise ValueError(f"{predicate.predicate_id} requires a pinned Python check entry point")
         program = windows_path(command[1])
@@ -119,7 +124,7 @@ def _validate_checks(contract, entries):
             raise ValueError(f"checker must be a tracked file outside candidate edit scope: {program}")
 
 
-def _evaluate(git, commit, contract, out, deadline):
+def _evaluate(git, commit, contract, out, deadline, scripts=None):
     from .windows_local_check import python_check
 
     evidence = []
@@ -136,8 +141,14 @@ def _evaluate(git, commit, contract, out, deadline):
                 state, detail = EvidenceState.UNKNOWN, "wall budget expired before check"
             else:
                 _, program, *arguments = predicate.command
-                result = python_check(arena, candidate, program, arguments, timeout=max(.001, deadline - time.monotonic()))
                 index = len(evidence) + 1
+                if scripts and predicate.predicate_id in scripts:
+                    runner = arena / f"public-{index}.py"
+                    code = scripts[predicate.predicate_id]
+                    runner.write_text(code, encoding="utf8")
+                    (out / runner.name).write_text(code, encoding="utf8")
+                    program = str(runner)
+                result = python_check(arena, candidate, program, arguments, timeout=max(.001, deadline - time.monotonic()))
                 (out / f"check-{index}.stdout").write_bytes(result.stdout)
                 (out / f"check-{index}.stderr").write_bytes(result.stderr)
                 if result.status != "completed":
@@ -173,7 +184,11 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
         if not contract.permits_path(windows_path(task.slot.path)):
             raise ValueError("slot outside the approved edit scope")
         slot = resolve_slot(task.slot, core)
-    return TaskContext(specification, core, evidence, task.research, targets, slot)
+    if task._functions:
+        from .local_design import focus
+
+        core = focus(core, task._functions)
+    return TaskContext(specification, core, evidence, task.research, targets, slot, task._plan_first)
 
 
 def _request(context, mode, task, session_factory, attempt, deadline, supplied, origin):
@@ -203,7 +218,7 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
     if contract.repository_work is not None or contract.flash_execution is not None:
         raise ValueError("use a local work contract with locally defined checks")
     entries = {path: (permissions, oid) for path, permissions, oid in git.entries(base)}
-    _validate_checks(contract, entries)
+    _validate_checks(contract, entries, task._scripts)
     initial_context = context = _task_context(git, task, entries)
     mode = resolve_mode(mode, context.slot)
     out.mkdir(parents=True, exist_ok=True)
@@ -230,7 +245,7 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         if git.changed(base, commit) != replacements.keys():
             raise ValueError("actual Git commit fails the edit scope check")
         (attempt / "candidate.patch").write_bytes(git.run("diff", "--binary", "--no-ext-diff", "--no-textconv", base, commit))
-        observations = _evaluate(git, commit, contract, attempt, deadline)
+        observations = _evaluate(git, commit, contract, attempt, deadline, **({"scripts": task._scripts} if task._scripts else {}))
         result = evaluate_work(contract, observations)
         receipt = {"commit": commit, "route": route, "evaluation": result.model_dump(mode="json"),
                    "evidence": [item.model_dump(mode="json") for item in observations]}

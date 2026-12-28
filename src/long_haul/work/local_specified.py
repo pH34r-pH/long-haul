@@ -187,7 +187,7 @@ def _validate(git, binding, tasks):
         path = task.contract.allowed_paths[0].casefold()
         if path in protected or path.startswith(("build/", "spec/")):
             raise ValueError("outputs may not change checks or authority")
-        _validate_checks(task.contract, entries)
+        _validate_checks(task.contract, entries, task._scripts)
         slots[task.contract.contract_id] = _task_context(git, task, entries).slot.receipt()
     return slots
 
@@ -277,8 +277,12 @@ def _direct(current, reply, key, target, retained):
 
 
 def _resume(resume, reply, binding, validators, audience, queue):
-    retained, target = continuation(resume, reply, binding, validators, audience, queue)
+    retained, request = continuation(resume, reply, binding, validators, audience, queue)
+    target = request.task
     rewind = getattr(reply, "retry_from", None)
+    if rewind is None and reply.guidance and getattr(binding, "design", None):
+        # Routing is derived from the digest-bound request, never a mutable summary.
+        rewind = next((k for k in retained if "@checkpoint/" + k in request.failed_cases), None)
     if rewind is None or rewind == target:
         return retained, target
     if isinstance(binding, Admission) or rewind not in retained:
@@ -337,6 +341,7 @@ def run_plan(
         if resume is not None:
             retained, target = _resume(resume, reply, binding, validators, audience, queue)
             summary["reply_to"] = reply.request_id
+            summary["resume_task"] = target
             _json(out / "reply.json", reply.model_dump())
         answers = {}
         previous = None
@@ -368,6 +373,11 @@ def run_plan(
             _json(dest / "gaps.json", report)
             summary.update(disposition=result["disposition"], last_task=key, gaps=report["gaps"])
             if result["disposition"] != "ACCEPTED":
+                from .local_design import localize
+
+                failed = [k for k, v in (evidence["results"] or {}).get("cases", {}).items() if v == "fail"]
+                summary["localization"] = localize(trace, failed, [*answers, key])
+
                 return _escalate(out, summary, binding, validators, audience, key, answers, result)
             answers[key] = result["attempts"][-1]["route"]["answer"]
             _advance(git, binding, slots, key, base, result["candidate_commit"], summary["pending"])

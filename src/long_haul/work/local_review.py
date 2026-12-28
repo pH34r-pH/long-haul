@@ -247,7 +247,7 @@ def enrich(project, queue, leaves):
         task.contract.context += "\n" + "\n".join(lines)
 
 
-def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | None):
+def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | None, design: Path | None = None):
     from .local_project import Project, compile_project
 
     raw = load_record(admission)
@@ -256,6 +256,8 @@ def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | N
         if type(raw) is not dict or type(details) is not dict:
             raise ValueError("project and clarifications must be JSON objects")
         raw = {**raw, "clarifications": details}
+    if design:
+        raw = {**raw, "design": load_record(design)}
     project = Project.model_validate(raw)
     git.require_commit(project.revision)
     if kit.resolve().is_relative_to(git.repo):

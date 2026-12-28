@@ -50,6 +50,62 @@ input or a setup failure. Keep the original input, review directory and
 approved clarifications. A passing scan grants no permission to run or
 publish a candidate.
 
+## Supply a task design
+
+Use the [Specified Development design review](https://github.com/pH34r-pH/specified-development/blob/research/long-haul-design/kit/design-review.md)
+to settle observable behavior with the owner. Record implementation choices
+in the plan. Derive independent checkers from accepted requirements. An
+agent or human can then supply a [design file](../tests/fixtures/project-design.json)
+alongside the clarifications for the same fixture.
+
+```powershell
+$designed = Join-Path $homeDir 'designed'
+$design = 'tests/fixtures/project-design.json'
+long-haul local prepare @plan --clarifications $notes --design $design --out $designed
+if ($LASTEXITCODE -ne 0) { throw 'Review the task design' }
+$prepared = Join-Path $designed 'prepared.json'
+```
+
+Each admitted task needs a state description, one to twelve ordered steps
+and an invariant. Name initial values, ties, guards and unconditional
+updates. Trace a boundary input before approving the plan. Keep each field
+or step within 1024 characters. The optional design uses one of two modes.
+
+- `focused` gives the worker the target function, local parent functions
+  and functions from direct prerequisite features. The host retains the
+  original file for slot checks. Include relevant imports and constants in
+  the plan if the worker needs them.
+- `plan-first` also requests a short structured draft before each edit.
+  The draft is advisory. It spends at most 224 tokens and at most half
+  the configured attempt allowance. The implementation uses the remaining
+  budget. Measure this mode on the workload before enabling it routinely.
+
+With either mode the runner executes the public examples from both
+the task and its clarifications on each cumulative revision. Use
+importable Python modules and synchronous top-level functions. Encode
+`given` as a literal tuple of positional arguments. A non-tuple literal
+means a single argument. To pass one tuple, use `((1, 2),)`. Use a Python
+literal for `expected`. The check requires the same top-level type and
+equal value. It does not establish nested types, exception behavior,
+side effects or general correctness. Keep independent checks for those.
+Preparation parses literals without running candidate code. Execution
+uses the same Windows AppContainer policy as the other Python checks.
+
+Optional `checkpoints` map a producer task to one to sixteen additional
+examples referencing its own case IDs. The host keeps their data out of
+the generation prompts and tests them on the final candidate. They remain
+visible in the admission and evidence files. A checkpoint failure can
+identify a producer even when the integration case spans many tasks.
+
+The result's `localization` lists direct owners in execution order. An
+integration failure alone cannot select a producer. When replying with
+guidance and no explicit `retry_from`, a failed checkpoint rewinds to
+the earliest completed producer with a failing checkpoint. Explicit
+selection takes priority. A proposed replacement stays with the current
+task unless explicitly redirected. Check `resume_task` for the chosen
+target. Retained answers are revalidated and the suffix is rerun.
+Changing the design or expected outcomes requires a fresh admission.
+
 ## Delegate the reviewed revision
 
 After approval, supply the prepared admission to the usual job or chat
@@ -80,7 +136,7 @@ direct feature dependency needs at least one integration check tracing
 both sides. A declared link cannot establish that a check exercises that
 behavior. The planner still reviews the checker and expected results.
 
-The model sees complete selected files. In a shared module a neighboring
+Without a design the model sees complete selected files. In a shared module a neighboring
 function may be visible even when it is outside the dependency graph.
 Make the intended calls explicit. The host only applies the approved
 span. Judge results by the final cumulative evidence. Extra detail can
