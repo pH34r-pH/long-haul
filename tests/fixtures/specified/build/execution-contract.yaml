@@ -11,7 +11,20 @@
       "paths": [
         "helper.py"
       ],
-      "expected": "Return the specified result for every valid input."
+      "expected": "Return the specified result for every valid input.",
+      "behavior": {
+        "interface": "units(grams: int) -> int",
+        "invariants": [
+          "Return a whole number of blocks."
+        ],
+        "examples": [
+          {
+            "case": "CASE-001",
+            "given": "501 grams",
+            "expected": "3 blocks"
+          }
+        ]
+      }
     },
     "T002": {
       "parents": [
@@ -23,7 +36,20 @@
       "paths": [
         "app.py"
       ],
-      "expected": "Return the specified result for every valid input."
+      "expected": "Return the specified result for every valid input.",
+      "behavior": {
+        "interface": "quote(grams: int) -> int",
+        "invariants": [
+          "Return one integer in cents."
+        ],
+        "examples": [
+          {
+            "case": "CASE-002",
+            "given": "750 grams",
+            "expected": "91 cents including handling"
+          }
+        ]
+      }
     }
   }
 }

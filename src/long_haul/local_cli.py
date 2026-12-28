@@ -34,6 +34,9 @@ def add_commands(parent) -> None:
         if action != "plan":
             command.add_argument("--mode", choices=modes, default="auto")
         if action == "plan":
+            command.add_argument("--audience", choices=("agent", "human"), default="human")
+            command.add_argument("--resume", type=Path, help="prior escalated run directory")
+            command.add_argument("--reply", type=Path, help="review reply JSON bound to the escalation")
             command.add_argument("--kit", type=Path, required=True, help="trusted Specified Development checkout")
             command.add_argument("--repo", type=Path, required=True)
             command.add_argument("--admission", type=Path, required=True, help="owner-approved local plan bindings")
@@ -68,11 +71,13 @@ def run(args: argparse.Namespace) -> int:
                                     devices=args.devices, out=attempt, deadline=deadline, options=cuda_options)
 
         if args.action == "plan":
-            from .work.local_context import proposal
+            from .work.local_handoff import Reply, load_record
             from .work.local_specified import Admission, run_plan
 
-            admission = Admission.model_validate(proposal(args.admission.read_text(encoding="utf8"), strict=True))
-            result = run_plan(LocalGit(args.repo), admission, out, kit=args.kit, session_factory=session)
+            admission = Admission.model_validate(load_record(args.admission))
+            reply = Reply.model_validate(load_record(args.reply)) if args.reply else None
+            result = run_plan(LocalGit(args.repo), admission, out, kit=args.kit, session_factory=session,
+                              audience=args.audience, resume=args.resume, reply=reply)
         else:
             result = run_task(git, task, out, mode=args.mode, session_factory=session)
     except (OSError, ValueError, RuntimeError) as error:

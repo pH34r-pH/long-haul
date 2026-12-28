@@ -244,3 +244,118 @@ def test_cli_repairs_with_case_id_only(sample, tmp_path, monkeypatch):
     assert "AssertionError" not in prompts[1] and "check1.py" not in prompts[1]
     assert "AssertionError" in (out / "T001/attempt-1/check-1.stderr").read_text()
     assert json.loads((out / "plan-result.json").read_bytes())["gaps"] == []
+
+
+def machine_rows():
+    return [
+        {
+            "case": "CASE-001",
+            "state": state,
+            "event": event,
+            "target": "done" if event == "complete" or state == "done" else "open",
+            "effect": "retain once",
+        }
+        for state in ("open", "done")
+        for event in ("complete", "reopen")
+    ]
+
+
+@pytest.mark.parametrize("change", ["duplicate", "absent", "unknown", "foreign"])
+def test_transition_contract_is_total_and_case_bound(change):
+    rows = machine_rows()
+    if change == "duplicate":
+        rows.append(rows[0])
+    elif change == "absent":
+        rows.pop()
+    elif change == "foreign":
+        rows[1]["case"] = "other"
+    else:
+        rows[0]["target"] = "missing"
+    with pytest.raises(ValueError):
+        sd.Behavior(
+            interface="step(event)",
+            machine={"states": ["open", "done"], "events": ["complete", "reopen"], "transitions": rows},
+        ).render(["CASE-001"])
+
+
+def test_public_rules_are_scoped_to_the_leaf(sample):
+    root, binding = sample
+    path = graph_file(root)
+    raw = json.loads(path.read_bytes())
+    raw["tasks"]["T001"]["behavior"]["machine"] = {
+        "states": ["open", "done"],
+        "events": ["complete", "reopen"],
+        "transitions": machine_rows(),
+    }
+    path.write_text(json.dumps(raw))
+    queue = compile_tasks(root, binding)
+    assert "done + reopen -> done" in queue["T001"].contract.context
+    assert "501 grams" in queue["T001"].contract.context
+    assert "501 grams" not in queue["T002"].contract.context
+
+
+def test_answer_or_guidance_required():
+    for value in [{}, {"guidance": " "}, {"guidance": "help", "answer": {"value": 3}}]:
+        with pytest.raises(ValueError):
+            sd.Reply(request_id="a" * 64, **value)
+
+
+@pytest.mark.skipif(
+    not KIT or os.name != "nt" or not shutil.which("git"), reason="Needs Windows, Git and trusted kit"
+)
+def test_duplicate_escalation_and_rechecked_continuation(sample, tmp_path):
+    root, binding = sample
+    git = pin(root, binding)
+    binding.budget.max_attempts = 3
+    prompts = []
+    replies = iter(
+        [
+            "return (grams+249)//250",
+            "return 1",
+            "return 1",
+            "return min(180, 40 + 17 * units(grams)) if grams else 0",
+        ]
+    )
+
+    class Session:
+        def prepare(self, messages):
+            prompts.append(json.dumps(messages))
+            return "prompt", 90
+
+        def complete(self, *args, **kwargs):
+            return json.dumps({"replacement": next(replies)}), {"generated_tokens": 12}
+
+    @contextmanager
+    def session(*args):
+        yield Session()
+
+    def run(name, audience="agent", **kwargs):
+        dest = tmp_path / name
+        dest.mkdir()
+        return sd.run_plan(git, binding, dest, kit=Path(KIT), session_factory=session, audience=audience, **kwargs)
+
+    failed = run("first")
+    request = failed["escalation"]
+    assert request["reason"] == "repeated_edit" and request["failed_cases"] == ["CASE-002"]
+    assert request["completed"] == ["T001"] and request["remaining"] == ["T002"]
+    assert len(prompts) == 3
+    prior = tmp_path / "first"
+    original = (prior / "plan-result.json").read_bytes()
+    reply = sd.Reply(request_id=request["request_id"], guidance="Include handling once.")
+    with pytest.raises(ValueError, match="match escalation"):
+        run("stale", resume=prior, reply=reply.model_copy(update={"request_id": "0" * 64}))
+    with pytest.raises(ValueError, match="owner"):
+        run("owner", audience="human", resume=prior, reply=reply)
+    success = run("continued", resume=prior, reply=reply)
+    assert success["disposition"] == "ACCEPTED"
+    assert "Include handling once." in prompts[-1] and len(prompts) == 4
+    assert (prior / "plan-result.json").read_bytes() == original
+    replay = json.loads((tmp_path / "continued/T001/result.json").read_bytes())["attempts"][0]
+    assert replay["route"]["origin"] == "revalidated" and replay["evidence"][0]["state"] == "PASS"
+    bad = run(
+        "wrong", resume=prior, reply=sd.Reply(request_id=request["request_id"], answer={"replacement": "return 2"})
+    )
+    assert bad["disposition"] == "REJECTED" and len(prompts) == 4
+    (prior / "accepted-answers.json").write_text("{}")
+    with pytest.raises(ValueError, match="prefix"):
+        run("tamper", resume=prior, reply=reply)

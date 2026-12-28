@@ -17,6 +17,7 @@ from .contracts import WorkBudget
 from .local_context import proposal
 from .local_executor import LocalTask, _json, _task_context, _validate_checks, run_task
 from .local_git import LocalGit, windows_path
+from .local_handoff import Audience, Behavior, Reply, Review, continuation
 from .local_slots import Slot
 
 TaskId = Annotated[str, Field(pattern=r"^T[0-9]{3}$")]
@@ -41,6 +42,7 @@ class Leaf(_Strict):
     tests: list[str] = Field(min_length=1)
     paths: list[str] = Field(min_length=1, max_length=1)
     expected: str = Field(min_length=1)
+    behavior: Behavior | None = None
 
 
 class Graph(_Strict):
@@ -145,6 +147,8 @@ def _compile(binding, graph, requirements, cases, plan, tasks):
                 "command": ["python", windows_path(binding.checks[case])],
             }
         context = "\n".join([*(f"{r} {requirements[r]}" for r in refs), step, leaf.expected])
+        if leaf.behavior:
+            context += "\n" + leaf.behavior.render(leaf.tests)
         core = list(dict.fromkeys([slot.path, *(binding.slots[p].path for p in leaf.parents)]))
         result[key] = LocalTask.model_validate(
             {
@@ -210,21 +214,49 @@ def _evidence(binding, graph, hashes, cases, result):
     }
 
 
-def run_plan(git: LocalGit, binding: Admission, out: Path, *, kit: Path, session_factory) -> dict:
+def _escalate(out, summary, binding, validators, audience, key, answers, result):
+    request = Review.issue(binding, validators, audience, key, summary, answers, result)
+    _json(out / "accepted-answers.json", answers)
+    _json(out / "escalation.json", request.model_dump())
+    summary.update(last_task=key, escalation=request.model_dump())
+    _json(out / "plan-result.json", summary)
+    return summary
+
+
+def _direct(current, reply, key, target, retained):
+    if key != target:
+        return current, retained.get(key)
+    if reply.guidance:
+        current = current.model_copy(deep=True)
+        current.contract.context += "\nReviewer guidance: " + reply.guidance
+    return current, reply.answer
+
+
+def run_plan(
+    git: LocalGit,
+    binding: Admission,
+    out: Path,
+    *,
+    kit: Path,
+    session_factory,
+    audience: Audience = "human",
+    resume: Path | None = None,
+    reply: Reply | None = None,
+) -> dict:
+    if (resume is None) != (reply is None):
+        raise ValueError("continuation requires both the prior run and a reply")
     base = git.require_commit(binding.revision)
     if kit.resolve().is_relative_to(git.repo):
         raise ValueError("the trusted validator must be outside the candidate repository")
     summary = {"disposition": "INCOMPLETE", "base_commit": base, "completed": [], "pending": list(binding.slots)}
     if any(out.iterdir()):
         raise ValueError("plan output must be empty")
-    _json(
-        out / "validators.json",
-        {
-            p.relative_to(kit).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-            for pattern in ("tools/*.py", "schemas/*.json")
-            for p in sorted(kit.glob(pattern))
-        },
-    )
+    validators = {
+        p.relative_to(kit).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for pattern in ("tools/*.py", "schemas/*.json")
+        for p in sorted(kit.glob(pattern))
+    }
+    _json(out / "validators.json", validators)
     _json(out / "admission.json", binding.model_dump(mode="json"))
     _json(out / "plan-result.json", summary)
     with tempfile.TemporaryDirectory(prefix="long-haul-spec-") as tmp:
@@ -233,11 +265,19 @@ def run_plan(git: LocalGit, binding: Admission, out: Path, *, kit: Path, session
         gaps, graph, hashes, requirements, cases, plan, tasks = _documents(root, binding, kit)
         queue = _compile(binding, graph, requirements, cases, plan, tasks)
         slots = _validate(git, binding, queue)
+        summary.update(pending=list(queue), audience=audience)
+        retained, target = {}, None
+        if resume is not None:
+            retained, target = continuation(resume, reply, binding, validators, audience, queue)
+            summary["reply_to"] = reply.request_id
+            _json(out / "reply.json", reply.model_dump())
+        answers = {}
         previous = None
         for key, task in queue.items():
             dest = out / key
             try:
                 current = _bound_task(git, task, base, slots[key])
+                current, supplied = _direct(current, reply, key, target, retained)
                 result = run_task(
                     git,
                     current,
@@ -245,11 +285,15 @@ def run_plan(git: LocalGit, binding: Admission, out: Path, *, kit: Path, session
                     mode="targeted",
                     session_factory=session_factory,
                     include_check_details=False,
+                    stop_on_repeat=True,
+                    supplied=supplied,
+                    origin="revalidated" if key in retained else "reviewer",
                 )
             except (ValueError, RuntimeError, OSError) as exc:
                 summary.update(last_task=key, error=str(exc))
-                _json(out / "plan-result.json", summary)
-                raise
+                return _escalate(
+                    out, summary, binding, validators, audience, key, answers, {"stop_reason": "execution_error"}
+                )
             evidence = _evidence(binding, graph, hashes, cases, result)
             report = gaps.build_report(root, evidence, previous)
             previous = report
@@ -257,8 +301,8 @@ def run_plan(git: LocalGit, binding: Admission, out: Path, *, kit: Path, session
             _json(dest / "gaps.json", report)
             summary.update(disposition=result["disposition"], last_task=key, gaps=report["gaps"])
             if result["disposition"] != "ACCEPTED":
-                _json(out / "plan-result.json", summary)
-                return summary
+                return _escalate(out, summary, binding, validators, audience, key, answers, result)
+            answers[key] = result["attempts"][-1]["route"]["answer"]
             base = result["candidate_commit"]
             summary["completed"].append(key)
             summary["pending"].remove(key)

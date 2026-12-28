@@ -1,6 +1,7 @@
 """Run a specified local task against pinned Git source on Windows."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -18,7 +19,7 @@ from .contracts import (
     WorkDisposition,
     evaluate_work,
 )
-from .local_context import Source, TaskContext, implement, resolve_mode
+from .local_context import Source, TaskContext, implement, resolve_mode, supplied_edit
 from .local_git import LocalGit, windows_path
 from .local_slots import Slot, resolve_slot
 from .local_tools import CandidateEdits
@@ -175,8 +176,26 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
     return TaskContext(specification, core, evidence, task.research, targets, slot)
 
 
+def _request(context, mode, task, session_factory, attempt, deadline, supplied, origin):
+    if supplied is not None:
+        return supplied_edit(context, supplied, origin)
+    with session_factory(attempt, deadline) as session:
+        return implement(session, context, mode=mode, reserve=task.output_reserve,
+                         max_tokens=task.contract.budget.max_tokens_per_attempt)
+
+
+def _duplicate(rejected, replacements):
+    fingerprint = tuple(sorted((path, mode, hashlib.sha256(data).digest())
+                               for path, (mode, data) in replacements.items()))
+    if fingerprint in rejected:
+        return True
+    rejected.add(fingerprint)
+    return False
+
+
 def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory,
-             include_check_details: bool = True) -> dict:
+             include_check_details: bool = True, supplied: dict | None = None,
+             origin: str = "reviewer", stop_on_repeat: bool = False) -> dict:
     if os.name != "nt":
         raise NotImplementedError("native local evaluation currently requires Windows")
     base = git.require_commit(task.revision)
@@ -191,6 +210,7 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
     _json(out / "task.json", task.model_dump(mode="json"))
     deadline = time.monotonic() + contract.budget.wall_seconds
     attempts = []
+    rejected = set()
     summary = {"contract": contract.contract_id, "base_commit": base, "attempts": attempts,
                "disposition": WorkDisposition.INCOMPLETE.value}
     _json(out / "result.json", summary)
@@ -199,12 +219,13 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
             break
         attempt = out / f"attempt-{index}"
         attempt.mkdir()
-        with session_factory(attempt, deadline) as session:
-            proposal, route = implement(session, context, mode=mode,
-                                        reserve=task.output_reserve, max_tokens=contract.budget.max_tokens_per_attempt)
+        proposal, route = _request(context, mode, task, session_factory, attempt, deadline, supplied, origin)
         _json(attempt / "proposal.json", proposal)
         _json(attempt / "route.json", route)
         replacements = _replacements(git, contract, entries, proposal)
+        if stop_on_repeat and _duplicate(rejected, replacements):
+            summary.update(stop_reason="repeated_edit", repeated_attempt=index)
+            break
         commit = git.commit(base, replacements, attempt / "candidate.index")
         if git.changed(base, commit) != replacements.keys():
             raise ValueError("actual Git commit fails the edit scope check")
@@ -221,7 +242,7 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
             git.review_worktree(commit, worktree)
             summary["worktree"] = str(worktree)
             break
-        if not any(item.state is EvidenceState.FAIL for item in observations):
+        if supplied is not None or not any(item.state is EvidenceState.FAIL for item in observations):
             break
         details = "\n".join(item.detail if include_check_details else f"Failed case {item.predicate_id}"
                             for item in observations if item.state is EvidenceState.FAIL)

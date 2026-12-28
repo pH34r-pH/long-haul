@@ -64,7 +64,7 @@ and implements pricing. Both cases must pass on the final candidate.
    as the sole ordering authority. This local profile accepts the JSON subset
    of YAML, version 1, status `local-reviewed`, one feature and task IDs
    of the form `T001`. Only parents, tests, one existing output path and an
-   expected outcome are supported per task. Missing parents, cycles, missing
+   expected outcome are required per task. An optional `behavior` record supplies public examples and transitions. Missing parents, cycles, missing
    cases and unknown fields block dispatch. Repository commands are forbidden.
 6. Supply a trusted [admission](../tests/fixtures/specified-admission.json)
    outside the candidate. Pin the exact reviewed commit, feature, case-to-check
@@ -91,3 +91,68 @@ specification snapshots remain separate owner actions.
 The kit integration is version-sensitive. Set `SPECIFIED_DEVELOPMENT_KIT`
 to the trusted root and run `python -m pytest -q tests/test_local_specified.py`
 in an environment containing the validator dependencies to exercise it.
+
+## Public behavior and state changes
+
+Use `behavior` on a task to show the worker its interface, invariants and
+public examples. Keep private case data in the checker. For example, a
+stateful task can carry this object.
+
+```json
+{
+  "interface": "step(state, event) -> next state",
+  "invariants": ["A completed item stays completed."],
+  "examples": [
+    {"case": "CASE-001", "given": "done then reopen", "expected": "done"}
+  ],
+  "machine": {
+    "states": ["open", "done"],
+    "events": ["complete", "reopen"],
+    "transitions": [
+      {"case": "CASE-001", "state": "open", "event": "complete", "target": "done", "effect": "Remove from pending."},
+      {"case": "CASE-001", "state": "open", "event": "reopen", "target": "open", "effect": "Keep pending."},
+      {"case": "CASE-001", "state": "done", "event": "complete", "target": "done", "effect": "No change."},
+      {"case": "CASE-001", "state": "done", "event": "reopen", "target": "done", "effect": "No change."}
+    ]
+  }
+}
+```
+
+Every state and event pair needs exactly one row and a declared target.
+Examples and transitions together must trace exactly the leaf's case IDs.
+The runner checks structure before inference. The independent checks must
+exercise the specified behavior, including the effects of state changes.
+
+## Delegate, wait and reply
+
+Run the plan command with `--audience agent` for agent delegation or the
+default `human` for direct review. The invoking process waits through the
+task sequence. Exit 0 denotes acceptance, 1 a returned nonacceptance and 2
+a setup or input error. A failed task stops dispatch. Repeating an identical
+rejected edit stops retries before another check. Read `plan-result.json`
+and `escalation.json` for the failing task, failed or unknown case IDs,
+remaining work, run identity and reason. Inspect the local patch as needed.
+Keep checker output and private cases out of model conversations.
+
+To continue, reuse the same base admission, trusted validator checkout and
+audience, choose a fresh output directory and add `--resume PRIOR_DIRECTORY
+--reply reply.json`. Provide the request ID and exactly one reply field.
+
+```json
+{"request_id":"<64 hex characters from escalation.json>","guidance":"Preserve the literal prefix before the lane number."}
+```
+
+A reviewer can instead submit an `answer` object containing a string
+`replacement` for a line slot, an integer `value` for an integer slot or
+an `expression` for a calculator slot. Every answer goes through the slot
+validator and independent checks. A submitted answer gets one evaluation.
+A guidance reply starts a new bounded inference budget for that task.
+The runner replays earlier accepted slot inputs from the pinned base and
+rechecks them without model calls before resuming. Never treat a prior
+verdict as current evidence. The old directory remains intact.
+
+An escalation is a local exchange with a trusted operator. Digests detect
+mismatches and the audience selects the review channel. Neither authenticates
+a remote principal. Keep these directories private. A changed specification,
+scope or checkout needs a new admission. Cancellation or a host crash
+without a complete escalation requires a fresh run.
