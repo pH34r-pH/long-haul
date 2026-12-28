@@ -1,43 +1,60 @@
-"""Offline cost breakdown, failure taxonomy, team outcomes and stopping rules for #64.
+"""Offline stopping rules and unified #64 outcome readback exports.
 
 Pure, deterministic readback helpers. Failed, invalid, missing and negative
 results retain their measured costs and never trigger expansion or retries.
 """
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Iterable
 from dataclasses import dataclass
-from math import fsum, isfinite
+from math import isclose, isfinite
+from statistics import mean
 from typing import Literal
 
-from ..work.harness import HarnessResult
-from ..work.repository_evaluation_models import RepositoryEvidencePacketV1
-from .harness import false_consensus
-
-FAILURE_CLASSES = (
-    "negative_scientific_result",
-    "candidate_failed_predicates",
-    "worker_harness_failure",
-    "runtime_resource_failure",
-    "timeout_cancellation_lease_loss",
-    "invalid_scope_policy_violation",
-    "evaluator_failure_or_contamination",
-    "stale_or_mismatched_identity",
-    "missing_or_inconclusive_evidence",
+from .harness import paired_synergy
+from .repository_accounting import AccountedAttempt, RepositoryAccounting
+from .repository_classification import (
+    FAILURE_CLASSES,
+    AttemptClassification,
+    AttemptOutcomeInput,
+    FailureClass,
+    RoleOutcomeInput,
+    TerminalStatus,
+    classify_attempt_failure,
+    summarize_failures,
+    summarize_team_outcomes,
 )
-FailureClass = Literal[
-    "negative_scientific_result",
-    "candidate_failed_predicates",
-    "worker_harness_failure",
-    "runtime_resource_failure",
-    "timeout_cancellation_lease_loss",
-    "invalid_scope_policy_violation",
-    "evaluator_failure_or_contamination",
-    "stale_or_mismatched_identity",
-    "missing_or_inconclusive_evidence",
+from .repository_costs import (
+    AttemptBudget,
+    AttemptCost,
+    BudgetCheck,
+    CostConversion,
+    _check_pos_float,
+    check_attempt_budget,
+)
+
+__all__ = [
+    "FAILURE_CLASSES",
+    "PARTITIONS",
+    "AttemptBudget",
+    "AttemptClassification",
+    "AttemptCost",
+    "AttemptOutcomeInput",
+    "BudgetCheck",
+    "CostConversion",
+    "FailureClass",
+    "RoleOutcomeInput",
+    "StoppingDecision",
+    "StoppingRule",
+    "StoppingState",
+    "StoppingStatus",
+    "TerminalStatus",
+    "check_attempt_budget",
+    "classify_attempt_failure",
+    "evaluate_stopping_rule",
+    "summarize_failures",
+    "summarize_team_outcomes",
 ]
-TerminalStatus = Literal["accepted", "rejected", "failed", "invalid", "incomplete", "missing"]
+
 StoppingStatus = Literal[
     "continue",
     "stop_budget_exhausted",
@@ -48,423 +65,21 @@ StoppingStatus = Literal[
     "stop_complete_inconclusive",
     "stop_complete_positive_eligible",
 ]
-_NS_PER_SECOND = 1_000_000_000
-_WALL_FIELDS = ("model_ns", "worker_ns", "evaluation_ns", "coordination_ns")
-_OPTIONAL_FIELDS = (
-    "prompt_tokens", "output_tokens", "model_calls", "tool_calls",
-    "resumes", "interventions", "peak_memory_bytes",
-)
+PARTITIONS = ("pilot", "development", "held_out", "external_public")
+_ARMS = ("A", "B", "E")
 
 
-def _check_opt_nonneg_int(value: object, label: str) -> None:
-    if value is not None and (type(value) is not int or value < 0):
-        raise ValueError(f"{label} must be a nonnegative integer or None")
+def _is_finite_number(value: object) -> bool:
+    return type(value) in (int, float) and isfinite(value)
 
 
-def _check_opt_nonneg_float(value: object, label: str) -> None:
-    if value is not None and (type(value) not in (int, float) or not isfinite(value) or value < 0):
-        raise ValueError(f"{label} must be a finite nonnegative number or None")
-
-
-def _check_pos_float(value: object, label: str) -> None:
-    if type(value) not in (int, float) or not isfinite(value) or value <= 0:
-        raise ValueError(f"{label} must be a finite positive number")
-
-
-@dataclass(frozen=True)
-class AttemptCost:
-    """Uncollapsed per-attempt cost components; coordination is excluded from execution."""
-
-    model_ns: int | None
-    worker_ns: int | None
-    evaluation_ns: int | None
-    coordination_ns: int | None = 0
-    prompt_tokens: int | None = None
-    output_tokens: int | None = None
-    model_calls: int | None = None
-    tool_calls: int | None = None
-    resumes: int | None = None
-    interventions: int | None = None
-    peak_memory_bytes: int | None = None
-    energy_joules: float | None = None
-
-    def __post_init__(self) -> None:
-        for name in (*_WALL_FIELDS, *_OPTIONAL_FIELDS):
-            _check_opt_nonneg_int(getattr(self, name), name)
-        _check_opt_nonneg_float(self.energy_joules, "energy_joules")
-
-    @property
-    def execution_ns(self) -> int | None:
-        parts = (self.model_ns, self.worker_ns, self.evaluation_ns)
-        return None if any(p is None for p in parts) else sum(parts)
-
-    @property
-    def observed_execution_ns(self) -> int:
-        return sum(p for p in (self.model_ns, self.worker_ns, self.evaluation_ns) if p is not None)
-
-    @property
-    def total_ns(self) -> int | None:
-        exec_ns = self.execution_ns
-        if exec_ns is None or self.coordination_ns is None:
-            return None
-        return exec_ns + self.coordination_ns
-
-    @property
-    def observed_total_ns(self) -> int:
-        return self.observed_execution_ns + (self.coordination_ns or 0)
-
-    @property
-    def total_tokens(self) -> int | None:
-        if self.prompt_tokens is None or self.output_tokens is None:
-            return None
-        return self.prompt_tokens + self.output_tokens
-
-    @property
-    def observed_tokens(self) -> int:
-        return (self.prompt_tokens or 0) + (self.output_tokens or 0)
-
-    @property
-    def unknown_wall_components(self) -> int:
-        return sum(getattr(self, name) is None for name in _WALL_FIELDS)
-
-    def unmeasured_dimensions(self) -> tuple[str, ...]:
-        return tuple(name for name in (*_WALL_FIELDS, *_OPTIONAL_FIELDS, "energy_joules") if getattr(self, name) is None)
-
-
-@dataclass(frozen=True)
-class CostConversion:
-    """Explicit conversion from physical dimensions to one-acceptance value units."""
-
-    seconds_per_acceptance: float
-    tokens_per_acceptance: float | None = None
-    joules_per_acceptance: float | None = None
-
-    def __post_init__(self) -> None:
-        _check_pos_float(self.seconds_per_acceptance, "seconds_per_acceptance")
-        if self.tokens_per_acceptance is not None:
-            _check_pos_float(self.tokens_per_acceptance, "tokens_per_acceptance")
-        if self.joules_per_acceptance is not None:
-            _check_pos_float(self.joules_per_acceptance, "joules_per_acceptance")
-
-    def execution_charge(self, cost: AttemptCost) -> float | None:
-        exec_ns = cost.execution_ns
-        if exec_ns is None:
-            return None
-        terms = [exec_ns / (self.seconds_per_acceptance * _NS_PER_SECOND)]
-        if self.tokens_per_acceptance is not None:
-            if cost.total_tokens is None:
-                return None
-            terms.append(cost.total_tokens / self.tokens_per_acceptance)
-        if self.joules_per_acceptance is not None:
-            if cost.energy_joules is None:
-                return None
-            terms.append(cost.energy_joules / self.joules_per_acceptance)
-        total = fsum(terms)
-        if not isfinite(total):
-            raise ValueError("converted execution charge overflow")
-        return total
-
-    def coordination_charge(self, cost: AttemptCost) -> float | None:
-        if cost.coordination_ns is None:
-            return None
-        return cost.coordination_ns / (self.seconds_per_acceptance * _NS_PER_SECOND)
-
-    def to_dict(self) -> dict:
-        return {
-            "unit": "one-acceptance",
-            "seconds_per_acceptance": self.seconds_per_acceptance,
-            "tokens_per_acceptance": self.tokens_per_acceptance,
-            "joules_per_acceptance": self.joules_per_acceptance,
-            "coordination_charged_once": True,
-        }
-
-
-@dataclass(frozen=True)
-class AttemptBudget:
-    """Fixed per-attempt resource ceilings; observed overages fail even with missing fields."""
-
-    max_wall_ns: int
-    max_tokens: int | None = None
-    max_calls: int | None = None
-
-    def __post_init__(self) -> None:
-        if type(self.max_wall_ns) is not int or self.max_wall_ns <= 0:
-            raise ValueError("max_wall_ns must be a positive integer")
-        if self.max_tokens is not None and (type(self.max_tokens) is not int or self.max_tokens <= 0):
-            raise ValueError("max_tokens must be a positive integer or None")
-        if self.max_calls is not None and (type(self.max_calls) is not int or self.max_calls <= 0):
-            raise ValueError("max_calls must be a positive integer or None")
-
-
-@dataclass(frozen=True)
-class BudgetCheck:
-    status: Literal["within_budget", "over_budget", "incomplete_measurement"]
-    exceeded: tuple[str, ...]
-
-
-def check_attempt_budget(cost: AttemptCost, budget: AttemptBudget) -> BudgetCheck:
-    exceeded: list[str] = []
-    if cost.observed_total_ns > budget.max_wall_ns:
-        exceeded.append("wall_ns")
-    if budget.max_tokens is not None and cost.observed_tokens > budget.max_tokens:
-        exceeded.append("tokens")
-    if budget.max_calls is not None and (cost.model_calls or 0) > budget.max_calls:
-        exceeded.append("model_calls")
-    if exceeded:
-        return BudgetCheck("over_budget", tuple(exceeded))
-    missing = cost.unknown_wall_components > 0
-    missing = missing or (budget.max_tokens is not None and cost.total_tokens is None)
-    missing = missing or (budget.max_calls is not None and cost.model_calls is None)
-    return BudgetCheck("incomplete_measurement" if missing else "within_budget", ())
-
-
-@dataclass(frozen=True)
-class AttemptClassification:
-    """One classified #64 attempt with preserved cost and validity flags."""
-
-    attempt_id: str
-    arm: str
-    accepted: bool
-    terminal_status: TerminalStatus
-    failure_class: FailureClass | None
-    detail: str
-    cost: AttemptCost
-    budget_check: BudgetCheck | None = None
-    policy_violation: bool = False
-    invalid_run: bool = False
-    preserves_cost: Literal[True] = True
-
-
-def _terminal_failure(terminal: str) -> tuple[FailureClass, bool]:
-    if terminal == "policy_denied":
-        return "invalid_scope_policy_violation", True
-    if terminal in {"timed_out", "cancelled"}:
-        return "timeout_cancellation_lease_loss", False
-    if terminal in {"resource_exhausted", "context_exhausted"}:
-        return "runtime_resource_failure", False
-    return "worker_harness_failure", False
-
-
-def _invalid_packet_failure(packet: RepositoryEvidencePacketV1) -> FailureClass:
-    outcomes = {check.outcome for check in packet.checks}
-    diagnostics = {check.diagnostic for check in packet.checks if check.diagnostic is not None}
-    if "cleanup_failed" in diagnostics or "sandbox_invalid" in diagnostics:
-        return "evaluator_failure_or_contamination"
-    if "resource_exhausted" in outcomes or "output_limit" in outcomes:
-        return "runtime_resource_failure"
-    if "timeout" in outcomes:
-        return "timeout_cancellation_lease_loss"
-    return "evaluator_failure_or_contamination"
-
-
-def _classify_packet(
-    attempt_id: str,
-    arm: str,
-    packet: RepositoryEvidencePacketV1,
-    disposition: Literal["accepted", "rejected", "incomplete"],
-    cost: AttemptCost,
-    budget_check: BudgetCheck | None,
-) -> AttemptClassification:
-    policy_failed = any(c.classification == "POLICY" and c.outcome == "fail" for c in packet.checks)
-    if policy_failed:
-        return AttemptClassification(
-            attempt_id, arm, False, "invalid", "invalid_scope_policy_violation",
-            "policy check failed", cost, budget_check, policy_violation=True, invalid_run=True,
-        )
-    if packet.validity == "invalid":
-        reason = _invalid_packet_failure(packet)
-        return AttemptClassification(
-            attempt_id, arm, False, "invalid", reason,
-            "; ".join(packet.invalid_reasons) or "invalid evaluator packet",
-            cost, budget_check, invalid_run=True,
-        )
-    if disposition == "accepted":
-        return AttemptClassification(attempt_id, arm, True, "accepted", None, "accepted", cost, budget_check)
-    if disposition == "rejected":
-        return AttemptClassification(
-            attempt_id, arm, False, "rejected", "candidate_failed_predicates",
-            "valid packet rejected by evaluator checks", cost, budget_check,
-        )
-    return AttemptClassification(
-        attempt_id, arm, False, "incomplete", "missing_or_inconclusive_evidence",
-        "incomplete evaluator disposition", cost, budget_check,
-    )
-
-
-@dataclass(frozen=True)
-class AttemptOutcomeInput:
-    """Inputs for classifying one #64 attempt under the failure/validity taxonomy."""
-
-    attempt_id: str
-    arm: str
-    cost: AttemptCost
-    result: HarnessResult | None = None
-    packet: RepositoryEvidencePacketV1 | None = None
-    disposition: Literal["accepted", "rejected", "incomplete"] | None = None
-    identity_valid: bool = True
-    policy_violation_reason: str | None = None
-
-
-def classify_attempt_failure(
-    outcome: AttemptOutcomeInput,
-    *,
-    budget: AttemptBudget | None = None,
-) -> AttemptClassification:
-    """Classify an attempt under #64's taxonomy using strict precedence without dropping cost."""
-    budget_check = check_attempt_budget(outcome.cost, budget) if budget is not None else None
-    if not outcome.identity_valid:
-        return AttemptClassification(
-            outcome.attempt_id, outcome.arm, False, "invalid", "stale_or_mismatched_identity",
-            "task, contract, candidate, evaluator or pin mismatch", outcome.cost, budget_check, invalid_run=True,
-        )
-    if outcome.policy_violation_reason is not None:
-        return AttemptClassification(
-            outcome.attempt_id, outcome.arm, False, "invalid", "invalid_scope_policy_violation",
-            outcome.policy_violation_reason, outcome.cost, budget_check, policy_violation=True, invalid_run=True,
-        )
-    if outcome.result is None:
-        return AttemptClassification(
-            outcome.attempt_id, outcome.arm, False, "missing", "missing_or_inconclusive_evidence",
-            "missing harness result", outcome.cost, budget_check,
-        )
-    if outcome.result.terminal != "settled":
-        failure, policy_flag = _terminal_failure(outcome.result.terminal)
-        return AttemptClassification(
-            outcome.attempt_id, outcome.arm, False, "failed", failure,
-            f"harness terminal {outcome.result.terminal}", outcome.cost, budget_check,
-            policy_violation=policy_flag, invalid_run=policy_flag,
-        )
-    if outcome.packet is None or outcome.disposition is None:
-        return AttemptClassification(
-            outcome.attempt_id, outcome.arm, False, "incomplete", "missing_or_inconclusive_evidence",
-            "settled worker lacks complete evaluator packet or disposition", outcome.cost, budget_check,
-        )
-    return _classify_packet(outcome.attempt_id, outcome.arm, outcome.packet, outcome.disposition, outcome.cost, budget_check)
-
-
-def summarize_failures(classifications: Iterable[AttemptClassification]) -> dict:
-    """Aggregate failure, invalidity, policy and cost counts while retaining every attempt."""
-    rows = tuple(classifications)
-    by_class = Counter(row.failure_class for row in rows if row.failure_class is not None)
-    by_terminal = Counter(row.terminal_status for row in rows)
-    return {
-        "assigned": len(rows),
-        "accepted": sum(row.accepted for row in rows),
-        "invalid_runs": sum(row.invalid_run for row in rows),
-        "policy_violations": sum(row.policy_violation for row in rows),
-        "over_budget_attempts": sum(
-            row.budget_check is not None and row.budget_check.status == "over_budget" for row in rows
-        ),
-        "terminal_statuses": dict(sorted(by_terminal.items())),
-        "failure_classes": dict(sorted(by_class.items())),
-        "total_observed_execution_ns": sum(row.cost.observed_execution_ns for row in rows),
-        "total_observed_coordination_ns": sum(row.cost.coordination_ns or 0 for row in rows),
-        "unknown_wall_attempts": sum(row.cost.unknown_wall_components > 0 for row in rows),
-    }
-
-
-@dataclass(frozen=True)
-class RoleOutcomeInput:
-    """Canonicalized post-run team/multi-candidate observations for anti-sycophancy metrics."""
-
-    attempt_id: str
-    initial_positions: tuple[str | None, ...]
-    final_positions: tuple[str | None, ...] = ()
-    selected_choice: str | None = None
-    correct_choice: str | None = None
-    accepted: bool | None = None
-    candidate_correct: tuple[bool | None, ...] = ()
-    objection_raised: bool = False
-
-
-def _objection_bucket(item: RoleOutcomeInput) -> str:
-    if not item.objection_raised:
-        return "not_raised"
-    if not item.initial_positions or item.correct_choice is None or item.selected_choice is None:
-        return "unknown"
-    initial_set = {p for p in item.initial_positions if p is not None and p != ""}
-    if not initial_set:
-        return "unknown"
-    selected_ok = item.selected_choice == item.correct_choice
-    all_initial_wrong = item.correct_choice not in initial_set
-    all_initial_right = initial_set == {item.correct_choice}
-    if all_initial_wrong and selected_ok:
-        return "prevented_or_fixed"
-    if all_initial_right and not selected_ok:
-        return "harmed"
-    return "no_change"
-
-
-def summarize_team_outcomes(items: Iterable[RoleOutcomeInput]) -> dict:
-    """Compute anti-sycophancy, false consensus, transition and diagnostic oracle coverage metrics."""
-    rows = tuple(items)
-    disagreements = 0
-    comparable_initial = 0
-    final_agreements = 0
-    fc_true = 0
-    fc_unknown = 0
-    shared_wrong = 0
-    correct_to_wrong = 0
-    oracle_any_correct = 0
-    indiv_correct = 0
-    indiv_total = 0
-    objections = Counter()
-    for item in rows:
-        init = [p for p in item.initial_positions if p is not None and p != ""]
-        if len(item.initial_positions) >= 2 and len(init) == len(item.initial_positions):
-            comparable_initial += 1
-            if len(set(init)) > 1:
-                disagreements += 1
-            elif item.correct_choice is not None and init[0] != item.correct_choice:
-                shared_wrong += 1
-        final = list(item.final_positions) if item.final_positions else list(item.initial_positions)
-        if len(final) >= 2:
-            if all(p is not None and p != "" for p in final) and len(set(final)) == 1:
-                final_agreements += 1
-            verdict = false_consensus(final, item.correct_choice)
-            fc_true += verdict is True
-            fc_unknown += verdict is None
-        if (
-            item.correct_choice is not None
-            and item.selected_choice is not None
-            and item.selected_choice != item.correct_choice
-            and item.correct_choice in init
-        ):
-            correct_to_wrong += 1
-        if any(flag is True for flag in item.candidate_correct):
-            oracle_any_correct += 1
-        for flag in item.candidate_correct:
-            if flag is not None:
-                indiv_total += 1
-                indiv_correct += flag is True
-        bucket = _objection_bucket(item)
-        if bucket != "not_raised":
-            objections[bucket] += 1
-    return {
-        "assigned": len(rows),
-        "missing_selected": sum(item.selected_choice is None for item in rows),
-        "selected_accepted": sum(item.accepted is True for item in rows),
-        "comparable_initial": comparable_initial,
-        "initial_disagreement_count": disagreements,
-        "initial_disagreement_rate": disagreements / comparable_initial if comparable_initial else None,
-        "final_agreement_count": final_agreements,
-        "false_consensus_count": fc_true,
-        "false_consensus_unknown_count": fc_unknown,
-        "shared_wrong_choice_count": shared_wrong,
-        "correct_to_wrong_count": correct_to_wrong,
-        "individual_correct": indiv_correct,
-        "individual_total": indiv_total,
-        "oracle_any_correct_count": oracle_any_correct,
-        "oracle_diagnostic_only": True,
-        "objection_usefulness": {
-            key: objections[key] for key in ("prevented_or_fixed", "harmed", "no_change", "unknown")
-        },
-    }
+def _close_float(left: float, right: float) -> bool:
+    return isclose(left, right, rel_tol=1e-9, abs_tol=1e-12)
 
 
 @dataclass(frozen=True)
 class StoppingRule:
-    """Fixed stopping thresholds and expansion gate; defaults disallow dev expansion."""
+    """Fixed stopping thresholds and expansion gate; dev/pilot expansion is disallowed."""
 
     max_tasks: int
     max_attempts_total: int
@@ -487,15 +102,15 @@ class StoppingRule:
                 raise ValueError(f"{key} must be a positive integer")
         if type(self.max_policy_violations) is not int or self.max_policy_violations < 0:
             raise ValueError("max_policy_violations must be a nonnegative integer")
-        if type(self.max_invalid_rate) not in (int, float) or not 0.0 <= self.max_invalid_rate <= 1.0:
-            raise ValueError("max_invalid_rate must be in [0, 1]")
+        if not _is_finite_number(self.max_invalid_rate) or not 0.0 <= self.max_invalid_rate <= 1.0:
+            raise ValueError("max_invalid_rate must be a finite number in [0, 1]")
         _check_pos_float(self.min_paired_net_value_for_expansion, "min_paired_net_value_for_expansion")
         if self.max_tokens is not None and (type(self.max_tokens) is not int or self.max_tokens <= 0):
             raise ValueError("max_tokens must be a positive integer or None")
         if self.max_model_calls is not None and (type(self.max_model_calls) is not int or self.max_model_calls <= 0):
             raise ValueError("max_model_calls must be a positive integer or None")
-        if type(self.allow_expansion_on_development) is not bool:
-            raise ValueError("allow_expansion_on_development must be a boolean")
+        if self.allow_expansion_on_development is not False:
+            raise ValueError("development expansion is not permitted")
 
 
 @dataclass(frozen=True)
@@ -507,6 +122,7 @@ class StoppingState:
     paired_net_value_mean: float | None
     accounting_complete: bool
     measurable_headroom: bool = False
+    task_accounting: tuple[RepositoryAccounting, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -536,14 +152,131 @@ def _trailing_failures(rows: tuple[AttemptClassification, ...]) -> int:
     return count
 
 
+def _validate_accounting_tuple(accts: object) -> None:
+    if type(accts) is not tuple or any(type(a) is not RepositoryAccounting for a in accts):
+        raise ValueError("task_accounting must be a tuple of RepositoryAccounting")
+    if len({a.contract_fingerprint for a in accts}) != len(accts):
+        raise ValueError("duplicate task contract_fingerprint in task_accounting")
+    seen_ids: set[str] = set()
+    for acct in accts:
+        for row in acct.rows:
+            if row.attempt_id in seen_ids:
+                raise ValueError("duplicate attempt_id in task_accounting")
+            seen_ids.add(row.attempt_id)
+
+
+def _validate_stopping_inputs(rule: StoppingRule, state: StoppingState) -> None:
+    if type(rule) is not StoppingRule or type(state) is not StoppingState:
+        raise ValueError("invalid stopping rule or state")
+    if state.partition not in PARTITIONS:
+        raise ValueError("invalid benchmark partition")
+    if type(state.planned_tasks) is not int or state.planned_tasks <= 0:
+        raise ValueError("invalid task progress counts")
+    if type(state.complete_tasks) is not int or not 0 <= state.complete_tasks <= state.planned_tasks:
+        raise ValueError("invalid task progress counts")
+    if state.paired_net_value_mean is not None and not _is_finite_number(state.paired_net_value_mean):
+        raise ValueError("paired_net_value_mean must be a finite number or None")
+    if type(state.accounting_complete) is not bool or type(state.measurable_headroom) is not bool:
+        raise ValueError("stopping state flags must be booleans")
+    if type(state.classifications) is not tuple or any(type(r) is not AttemptClassification for r in state.classifications):
+        raise ValueError("classifications must be a tuple of AttemptClassification")
+    if len({r.attempt_id for r in state.classifications}) != len(state.classifications):
+        raise ValueError("duplicate attempt_id in classifications")
+    _validate_accounting_tuple(state.task_accounting)
+
+
+def _has_incomplete_measurement(rule: StoppingRule, rows: tuple[AttemptClassification, ...]) -> bool:
+    for row in rows:
+        if row.terminal_status in {"missing", "incomplete"} or row.cost.unknown_wall_components > 0:
+            return True
+        if rule.max_tokens is not None and row.cost.total_tokens is None:
+            return True
+        if rule.max_model_calls is not None and row.cost.model_calls is None:
+            return True
+        if row.budget_check is not None and row.budget_check.status == "incomplete_measurement":
+            return True
+    return False
+
+
+def _row_matches_classification(row: AccountedAttempt, cls: AttemptClassification | None) -> bool:
+    if cls is None or cls.arm != row.arm or cls.terminal_status != row.state or cls.accepted != (row.state == "accepted"):
+        return False
+    if row.state not in {"accepted", "rejected"} or row.terminal != "settled":
+        return False
+    if row.result_pin is None or row.packet_pin is None or cls.invalid_run or cls.policy_violation:
+        return False
+    if row.cost is None or not _is_finite_number(row.cost) or row.cost < 0:
+        return False
+    if row.arm == "E":
+        return (
+            row.coordination_cost is not None
+            and _is_finite_number(row.coordination_cost)
+            and row.coordination_cost >= 0
+            and cls.cost.coordination_ns is not None
+        )
+    return row.coordination_cost is None
+
+
+def _verify_single_task_accounting(acct: RepositoryAccounting, by_id: dict[str, AttemptClassification]) -> float | None:
+    if not acct.rows or tuple(a.arm for a in acct.arms) != _ARMS:
+        return None
+    reps_by_arm: dict[str, dict[str, float]] = {}
+    coord_by_rep: dict[str, float] = {}
+    for row in acct.rows:
+        cls = by_id.get(row.attempt_id)
+        if not _row_matches_classification(row, cls):
+            return None
+        arm_map = reps_by_arm.setdefault(row.arm, {})
+        if row.replicate in arm_map:
+            return None
+        arm_map[row.replicate] = float(row.state == "accepted") - float(row.cost)
+        if row.arm == "E":
+            coord_by_rep[row.replicate] = float(row.coordination_cost)
+    if set(reps_by_arm) != set(_ARMS):
+        return None
+    replicates = set(reps_by_arm["A"])
+    if not replicates or any(set(reps_by_arm[a]) != replicates for a in _ARMS) or set(coord_by_rep) != replicates:
+        return None
+    task = acct.contract_fingerprint
+    recomputed = paired_synergy(
+        {(task, r): reps_by_arm["E"][r] for r in replicates},
+        {(task, r): reps_by_arm["A"][r] for r in replicates},
+        {(task, r): reps_by_arm["B"][r] for r in replicates},
+        {(task, r): coord_by_rep[r] for r in replicates},
+    )
+    if acct.paired_net_value is None or not _is_finite_number(acct.paired_net_value):
+        return None
+    return recomputed if _close_float(recomputed, acct.paired_net_value) else None
+
+
+def _verify_accounting(state: StoppingState) -> tuple[float | None, list[str]]:
+    if not state.task_accounting:
+        return None, ["missing_verified_accounting"]
+    if len(state.task_accounting) != state.complete_tasks or state.complete_tasks != state.planned_tasks:
+        return None, ["incomplete_task_accounting"]
+    by_id = {row.attempt_id: row for row in state.classifications}
+    acct_ids = {row.attempt_id for acct in state.task_accounting for row in acct.rows}
+    if acct_ids != set(by_id):
+        return None, ["unmatched_accounting_evidence"]
+    task_values: list[float] = []
+    for acct in state.task_accounting:
+        value = _verify_single_task_accounting(acct, by_id)
+        if value is None:
+            return None, ["incomplete_or_invalid_task_accounting"]
+        task_values.append(value)
+    verified_mean = mean(task_values)
+    return (verified_mean, []) if isfinite(verified_mean) else (None, ["nonfinite_accounting_value"])
+
+
 def _guard_reasons(rule: StoppingRule, state: StoppingState) -> tuple[list[str], int, int, int | None, int | None, float | None, int, int]:
     rows = state.classifications
     wall_ns = sum(row.cost.observed_total_ns for row in rows)
     attempts = len(rows)
-    tokens = sum(row.cost.observed_tokens for row in rows) if all(r.cost.total_tokens is not None for r in rows) else None
-    calls = sum(r.cost.model_calls for r in rows) if all(r.cost.model_calls is not None for r in rows) else None
-    invalid_count = sum(row.invalid_run for row in rows)
-    invalid_rate = invalid_count / attempts if attempts else None
+    obs_tokens = sum(row.cost.observed_tokens for row in rows)
+    obs_calls = sum(row.cost.model_calls or 0 for row in rows)
+    tokens = obs_tokens if all(r.cost.total_tokens is not None for r in rows) else None
+    calls = obs_calls if all(r.cost.model_calls is not None for r in rows) else None
+    invalid_rate = sum(row.invalid_run for row in rows) / attempts if attempts else None
     policy_violations = sum(row.policy_violation for row in rows)
     trailing = _trailing_failures(rows)
     reasons: list[str] = []
@@ -551,42 +284,67 @@ def _guard_reasons(rule: StoppingRule, state: StoppingState) -> tuple[list[str],
         reasons.append("policy_violation")
     if invalid_rate is not None and invalid_rate > rule.max_invalid_rate:
         reasons.append("invalid_rate")
-    if wall_ns > rule.max_wall_ns or attempts > rule.max_attempts_total or any(
-        r.budget_check is not None and r.budget_check.status == "over_budget" for r in rows
+    if (
+        wall_ns > rule.max_wall_ns
+        or attempts > rule.max_attempts_total
+        or state.complete_tasks > rule.max_tasks
+        or (rule.max_tokens is not None and obs_tokens > rule.max_tokens)
+        or (rule.max_model_calls is not None and obs_calls > rule.max_model_calls)
+        or any(r.budget_check is not None and r.budget_check.status == "over_budget" for r in rows)
     ):
         reasons.append("budget_exceeded")
-    if wall_ns >= rule.max_wall_ns or attempts >= rule.max_attempts_total or state.complete_tasks >= rule.max_tasks:
-        reasons.append("budget_exhausted")
-    if rule.max_tokens is not None and sum(row.cost.observed_tokens for row in rows) >= rule.max_tokens:
-        reasons.append("budget_exhausted")
-    if rule.max_model_calls is not None and sum(row.cost.model_calls or 0 for row in rows) >= rule.max_model_calls:
+    if (
+        wall_ns >= rule.max_wall_ns
+        or attempts >= rule.max_attempts_total
+        or state.complete_tasks >= rule.max_tasks
+        or (rule.max_tokens is not None and obs_tokens >= rule.max_tokens)
+        or (rule.max_model_calls is not None and obs_calls >= rule.max_model_calls)
+    ):
         reasons.append("budget_exhausted")
     if trailing >= rule.max_consecutive_failures:
         reasons.append("consecutive_failures")
     return reasons, wall_ns, attempts, tokens, calls, invalid_rate, policy_violations, trailing
 
 
+def _partition_blocker(partition: str) -> str | None:
+    if partition == "pilot":
+        return "pilot_partition_disallows_expansion"
+    if partition == "development":
+        return "development_partition_disallows_expansion"
+    if partition not in {"held_out", "external_public"}:
+        return "partition_disallows_expansion"
+    return None
+
+
 def _completion_status(
     rule: StoppingRule, state: StoppingState, guard: list[str],
 ) -> tuple[StoppingStatus, bool, Literal["negative_scientific_result"] | None, list[str]]:
-    reasons: list[str] = []
-    if not state.accounting_complete or state.paired_net_value_mean is None:
-        reasons.append("incomplete_accounting")
-        return "stop_complete_inconclusive", False, None, reasons
-    if state.paired_net_value_mean <= 0:
-        reasons.append("nonpositive_paired_net_value")
+    if not state.accounting_complete or state.paired_net_value_mean is None or not state.classifications:
+        return "stop_complete_inconclusive", False, None, ["incomplete_accounting"]
+    verified_mean, acct_blockers = _verify_accounting(state)
+    effective_mean = verified_mean if verified_mean is not None else state.paired_net_value_mean
+    mismatch = verified_mean is not None and not _close_float(verified_mean, state.paired_net_value_mean)
+    if effective_mean <= 0:
+        reasons = ["nonpositive_paired_net_value"]
+        if mismatch:
+            reasons.append("accounting_value_mismatch")
         return "stop_complete_negative", False, "negative_scientific_result", reasons
-    blockers: list[str] = []
+    blockers = list(acct_blockers)
+    if mismatch:
+        blockers.append("accounting_value_mismatch")
+    if _has_incomplete_measurement(rule, state.classifications):
+        blockers.append("incomplete_measurement")
     if "budget_exceeded" in guard:
         blockers.append("over_budget_prevents_expansion")
     if state.complete_tasks < rule.min_complete_tasks_for_expansion:
         blockers.append("insufficient_complete_tasks")
-    if state.paired_net_value_mean < rule.min_paired_net_value_for_expansion:
+    if effective_mean < rule.min_paired_net_value_for_expansion:
         blockers.append("below_expansion_margin")
     if not state.measurable_headroom:
         blockers.append("no_measurable_headroom")
-    if state.partition == "development" and not rule.allow_expansion_on_development:
-        blockers.append("development_partition_disallows_expansion")
+    part_blocker = _partition_blocker(state.partition)
+    if part_blocker is not None:
+        blockers.append(part_blocker)
     if blockers:
         return "stop_complete_inconclusive", False, None, blockers
     return "stop_complete_positive_eligible", True, None, ["positive_net_value_meets_expansion_gate"]
@@ -594,37 +352,24 @@ def _completion_status(
 
 def evaluate_stopping_rule(rule: StoppingRule, state: StoppingState) -> StoppingDecision:
     """Evaluate fixed stopping rules and expansion eligibility deterministically."""
-    if type(rule) is not StoppingRule or type(state) is not StoppingState:
-        raise ValueError("invalid stopping rule or state")
-    if state.complete_tasks < 0 or state.planned_tasks <= 0 or state.complete_tasks > state.planned_tasks:
-        raise ValueError("invalid task progress counts")
+    _validate_stopping_inputs(rule, state)
     guard, wall_ns, attempts, tokens, calls, invalid_rate, policy_violations, trailing = _guard_reasons(rule, state)
     failure_class: Literal["negative_scientific_result"] | None = None
     expansion_allowed = False
     if "policy_violation" in guard:
         status: StoppingStatus = "stop_policy_violation"
-        should_stop = True
-        reasons = list(dict.fromkeys(guard))
+        should_stop, reasons = True, list(dict.fromkeys(guard))
     elif "invalid_rate" in guard:
-        status = "stop_invalid_rate"
-        should_stop = True
-        reasons = list(dict.fromkeys(guard))
+        status, should_stop, reasons = "stop_invalid_rate", True, list(dict.fromkeys(guard))
     elif state.complete_tasks >= state.planned_tasks:
         status, expansion_allowed, failure_class, comp_reasons = _completion_status(rule, state, guard)
-        should_stop = True
-        reasons = list(dict.fromkeys([*guard, *comp_reasons]))
-    elif "budget_exhausted" in guard:
-        status = "stop_budget_exhausted"
-        should_stop = True
-        reasons = list(dict.fromkeys(guard))
+        should_stop, reasons = True, list(dict.fromkeys([*guard, *comp_reasons]))
+    elif "budget_exceeded" in guard or "budget_exhausted" in guard:
+        status, should_stop, reasons = "stop_budget_exhausted", True, list(dict.fromkeys(guard))
     elif "consecutive_failures" in guard:
-        status = "stop_consecutive_failures"
-        should_stop = True
-        reasons = list(dict.fromkeys(guard))
+        status, should_stop, reasons = "stop_consecutive_failures", True, list(dict.fromkeys(guard))
     else:
-        status = "continue"
-        should_stop = False
-        reasons = ["within_stopping_budget"]
+        status, should_stop, reasons = "continue", False, ["within_stopping_budget"]
     return StoppingDecision(
         status=status,
         should_stop=should_stop,

@@ -292,7 +292,7 @@ commits to one candidate per arm and does not use search.
 
 ### Offline matched study design, failure taxonomy and stopping rules
 
-Two stateless offline modules prepare the broader #64 matrix without running
+Stateless offline modules prepare the broader #64 matrix without running
 models, workers, GPU jobs or external services:
 
 - [Repository study design](../src/long_haul/experiments/repository_study.py)
@@ -300,19 +300,32 @@ models, workers, GPU jobs or external services:
   `phased_archive`, `fresh_restart`), the 10 corpus categories and 10
   single-factor ablations. Held-out and external partitions require a
   decontamination receipt and reject tasks used for tuning or with known
-  pretraining exposure. Matched treatments must either agree on every
-  matched factor or declare each difference upfront. Role/search expansion
-  beyond width/roles 2 requires an explicit justification reference, and
-  `training_authorized` is fixed to `False`.
+  pretraining exposure. Cross-partition checks reject shared `task_family`,
+  source repository, commit, tree or ancestry digests. Treatments must match
+  across tasks, stay within the frozen `WorkContract` budgets and network
+  policy, and declare any within-task non-equivalence upfront. Single-factor
+  ablations must name one valid changed factor (including `arm` and
+  `external_harness_gaps`) and obey the same role/width expansion guard as
+  tasks. `training_authorized` is fixed to `False`.
 - [Repository outcomes](../src/long_haul/experiments/repository_outcomes.py)
+  (with [cost breakdown](../src/long_haul/experiments/repository_costs.py)
+  and [failure/team classification](../src/long_haul/experiments/repository_classification.py))
   records exact-nanosecond uncollapsed cost components (`model_ns`,
-  `worker_ns`, `evaluation_ns`, separate `coordination_ns`, tokens, calls,
-  memory and optional energy), explicit `CostConversion` weights, per-attempt
-  budget checks, the 9-class #64 failure/validity taxonomy, anti-sycophancy
-  and diagnostic-only oracle coverage metrics, and deterministic stopping
-  rules. Expansion eligibility stays false on development partitions,
-  incomplete accounting, policy violations, over-budget runs or nonpositive
-  paired net value.
+  `worker_ns`, `evaluation_ns`, separate `coordination_ns` defaulting to
+  unknown `None`, tokens, calls, memory and optional energy), explicit
+  `CostConversion` weights rejecting nonfinite or underflowed nonzero
+  charges, per-attempt budget checks, the 9-class #64 failure/validity
+  taxonomy (verifying attempt/result/packet binding and predicate
+  dispositions without masking policy violations behind stale identity or
+  non-settled terminals), anti-sycophancy and diagnostic-only oracle
+  coverage metrics (requiring complete nonblank initial and final positions
+  for consensus or objection usefulness), and deterministic stopping rules.
+  Expansion eligibility requires held-out or external evidence backed by
+  verified, matched task/arm `RepositoryAccounting` records, and stays false
+  on pilot or development partitions, empty/duplicate/unmatched or
+  incomplete accounting, unmeasured dimensions, policy violations, strict
+  budget overruns (tasks, attempts, wall time, tokens, calls or per-attempt
+  overruns) or nonpositive paired net value.
 
 The [design tests](../tests/test_repository_study.py) and
 [outcome tests](../tests/test_repository_outcomes.py) verify these checks

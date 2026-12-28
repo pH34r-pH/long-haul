@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass
+from decimal import Decimal
 from typing import Literal
 
 from ..resource_policy_models import canonical_json
@@ -106,6 +107,8 @@ MATCHED_FACTORS = (
     "placement",
     "network_policy",
 )
+ABLATION_FACTORS = (*MATCHED_FACTORS, "arm", "role_count", "candidate_width", "external_harness_gaps")
+_NS_PER_SECOND = Decimal(1_000_000_000)
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _SCOPE = "matched-repository-study-design-v1"
@@ -260,10 +263,20 @@ class AblationSpec:
             _require_pos_int(getattr(self, key), key)
         if type(self.note) is not str:
             raise ValueError("ablation note must be a string")
-        actual = set(_differing_factors(self.baseline, self.variant, (*MATCHED_FACTORS, "role_count", "candidate_width")))
+        unknown = sorted(set(self.isolated_factors) - set(ABLATION_FACTORS))
+        if unknown:
+            raise ValueError(f"unknown ablation factor(s): {', '.join(unknown)}")
+        actual = set(_differing_factors(self.baseline, self.variant, ABLATION_FACTORS))
+        if not actual:
+            raise ValueError("ablation baseline and variant must differ on exactly one factor")
         unisolated = sorted(actual - set(self.isolated_factors))
         if unisolated:
             raise ValueError(f"confounded ablation changes undeclared factors: {', '.join(unisolated)}")
+        unused = sorted(set(self.isolated_factors) - actual)
+        if unused:
+            raise ValueError(f"ablation declares unchanged factors: {', '.join(unused)}")
+        if len(actual) != 1:
+            raise ValueError(f"single-factor ablation changes multiple factors: {', '.join(sorted(actual))}")
 
 
 @dataclass(frozen=True)
@@ -310,9 +323,15 @@ def _snapshot_task_unit(entry: StudyTaskUnit) -> tuple[StudyTaskUnit, dict, dict
     reference = entry.treatments[0]
     declared_diffs: dict[str, list[str]] = {}
     ext_net = contract.repository_work.network_policy
+    contract_wall_ns = Decimal(str(contract.budget.wall_seconds)) * _NS_PER_SECOND
+    contract_max_tokens = contract.budget.max_tokens_per_attempt
     for treatment in entry.treatments:
         if treatment.network_policy != ext_net:
             raise ValueError("treatment network_policy conflicts with frozen WorkContract")
+        if Decimal(treatment.max_wall_ns) > contract_wall_ns:
+            raise ValueError("treatment max_wall_ns conflicts with frozen WorkContract budget")
+        if contract_max_tokens is not None and treatment.max_tokens > contract_max_tokens:
+            raise ValueError("treatment max_tokens conflicts with frozen WorkContract budget")
         diffs = _differing_factors(reference, treatment, MATCHED_FACTORS)
         undeclared = [name for name in diffs if name not in treatment.preregistered_differences]
         if undeclared:
@@ -359,13 +378,54 @@ def _check_expansion_guard(design: MatchedStudyDesign, tasks: tuple[StudyTaskUni
         _clone_ref(design.expansion_evidence)
     if design.expansion_enabled and design.expansion_evidence is None:
         raise ValueError("expansion_enabled requires an explicit justification reference")
-    if not design.expansion_enabled:
-        for unit in tasks:
-            for treatment in unit.treatments:
-                if treatment.role_count > 2 or treatment.candidate_width > 2:
-                    raise ValueError(
-                        f"arm {treatment.arm} exceeds bounded pilot width/roles without expansion_enabled"
-                    )
+    if design.expansion_enabled:
+        return
+    endpoints = [
+        (f"arm {t.arm}", t) for u in tasks for t in u.treatments
+    ] + [
+        (f"ablation {a.ablation_id} arm {t.arm}", t)
+        for a in design.ablations
+        for t in (a.baseline, a.variant)
+    ]
+    for label, treatment in endpoints:
+        if treatment.role_count > 2 or treatment.candidate_width > 2:
+            raise ValueError(f"{label} exceeds bounded pilot width/roles without expansion_enabled")
+
+
+def _check_cross_task_matching(units: tuple[StudyTaskUnit, ...]) -> None:
+    reference = {t.arm: t for t in units[0].treatments}
+    for unit in units[1:]:
+        current = {t.arm: t for t in unit.treatments}
+        if set(current) != set(reference):
+            raise ValueError("unmatched treatment arms across tasks")
+        for arm, expected in reference.items():
+            if current[arm] != expected:
+                raise ValueError(f"unmatched treatment spec for arm {arm} across tasks")
+
+
+def _record_partition_key(seen: dict[str, str], key: str, partition: str, label: str) -> None:
+    prior = seen.get(key)
+    if prior is not None and prior != partition:
+        raise ValueError(f"{label} leakage across partitions: {prior} and {partition}")
+    seen[key] = partition
+
+
+def _check_partition_leakage(units: tuple[StudyTaskUnit, ...]) -> None:
+    families: dict[str, str] = {}
+    repos: dict[str, str] = {}
+    commits: dict[str, str] = {}
+    trees: dict[str, str] = {}
+    ancestry: dict[str, str] = {}
+    for unit in units:
+        part = unit.partition.partition
+        source = unit.contract.repository_work.source
+        _record_partition_key(families, unit.partition.task_family.strip().casefold(), part, "task_family")
+        _record_partition_key(repos, source.repository_id.strip().casefold(), part, "source repository")
+        _record_partition_key(commits, source.commit, part, "source commit")
+        _record_partition_key(trees, source.tree, part, "source tree")
+        _record_partition_key(ancestry, unit.profile.task.digest, part, "task/ancestry")
+        for ref in unit.partition.ancestry_references:
+            _record_partition_key(ancestry, ref.digest, part, "task/ancestry")
 
 
 def _snapshot_design(design: MatchedStudyDesign) -> tuple[tuple[StudyTaskUnit, ...], str, dict[str, dict[str, list[str]]]]:
@@ -391,7 +451,10 @@ def _snapshot_design(design: MatchedStudyDesign) -> tuple[tuple[StudyTaskUnit, .
         identities.append(identity)
         if declared_diffs:
             diffs_by_task[task_digest] = declared_diffs
-    _check_expansion_guard(design, tuple(units))
+    unit_tuple = tuple(units)
+    _check_cross_task_matching(unit_tuple)
+    _check_partition_leakage(unit_tuple)
+    _check_expansion_guard(design, unit_tuple)
     record = {
         "scope": _SCOPE,
         "protocol": protocol.model_dump(mode="json"),

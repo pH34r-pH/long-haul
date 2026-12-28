@@ -39,7 +39,7 @@ def _treatment(arm="A", **overrides):
         "template_digest": TEMPLATE,
         "context_budget_bytes": 8192,
         "allowed_tools": ("read", "edit"),
-        "max_wall_ns": 240_000_000_000,
+        "max_wall_ns": 60_000_000_000,
         "max_tokens": 4096,
         "max_calls": 10,
         "role_count": 2 if arm in {"D", "E"} else 1,
@@ -81,8 +81,8 @@ def _ablation(kind, index=0):
         var = replace(base, context_budget_bytes=2048)
         factors = ("context_budget_bytes",)
     elif kind == "candidate_width":
-        base = _treatment("A")
-        var = _treatment("C", candidate_width=2)
+        base = _treatment("D", role_count=2, candidate_width=1)
+        var = _treatment("D", role_count=2, candidate_width=2)
         factors = ("candidate_width",)
     elif kind == "placement":
         var = replace(base, placement="topology_aware")
@@ -90,7 +90,7 @@ def _ablation(kind, index=0):
     elif kind in {"initial_positions", "role_evidence"}:
         base = _treatment("D", role_count=2)
         var = _treatment("E", role_count=2)
-        factors = ("protocol",)
+        factors = ("arm",)
     else:
         var = replace(base, template_digest=DIGEST_B)
         factors = ("template_digest",)
@@ -222,3 +222,138 @@ def test_fingerprint_changes_on_mutation_and_rejects_duplicate_tasks(monkeypatch
     d2 = MatchedStudyDesign(protocol=PROTOCOL, tasks=(replace(u1, replicates=("r1", "r2")),))
     assert study_design_fingerprint(d1) != study_design_fingerprint(d2)
     assert design_coverage(d1)["held_out_eligible"] is False
+
+
+def test_ablation_expansion_guards_apply_to_both_endpoints(monkeypatch):
+    unit = _unit(monkeypatch, "abl-exp")
+    wide_abl = AblationSpec(
+        ablation_id="abl-wide",
+        kind="candidate_width",
+        baseline=_treatment("C", candidate_width=2),
+        variant=_treatment("C", candidate_width=3),
+        isolated_factors=("candidate_width",),
+        stopping_wall_ns=60_000_000_000,
+        stopping_tokens=4096,
+        stopping_calls=10,
+    )
+    with pytest.raises(ValueError, match="ablation abl-wide.*expansion_enabled"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(unit,), ablations=(wide_abl,)))
+    wide_base = replace(wide_abl, baseline=_treatment("C", candidate_width=3), variant=_treatment("C", candidate_width=2))
+    with pytest.raises(ValueError, match="ablation abl-wide.*expansion_enabled"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(unit,), ablations=(wide_base,)))
+    approved = MatchedStudyDesign(
+        protocol=PROTOCOL, tasks=(unit,), ablations=(wide_abl,),
+        expansion_enabled=True, expansion_evidence=EXPANSION,
+    )
+    assert design_coverage(approved)["expansion_enabled"] is True
+
+
+def test_cross_task_matching_and_contract_budget_conflicts(monkeypatch):
+    t1 = _unit(monkeypatch, "match-1", treatments=(_treatment("A"), _treatment("B")))
+    t2_arms = _unit(monkeypatch, "match-2", treatments=(_treatment("A"), _treatment("E")))
+    with pytest.raises(ValueError, match="unmatched treatment arms"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(t1, t2_arms)))
+
+    t2_spec = _unit(monkeypatch, "match-3", treatments=(
+        _treatment("A", context_budget_bytes=4096),
+        _treatment("B", context_budget_bytes=4096),
+    ))
+    with pytest.raises(ValueError, match="unmatched treatment spec for arm A"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(t1, t2_spec)))
+
+    over_wall = _unit(monkeypatch, "wall-conflict", treatments=(_treatment("A", max_wall_ns=60_000_000_001),))
+    with pytest.raises(ValueError, match="max_wall_ns conflicts"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(over_wall,)))
+
+    tok_contract = t1.contract.model_copy(
+        update={"budget": t1.contract.budget.model_copy(update={"max_tokens_per_attempt": 1024})}
+    )
+    over_tok = replace(t1, contract=tok_contract)
+    with pytest.raises(ValueError, match="max_tokens conflicts"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(over_tok,)))
+
+
+def _unit_with_source(monkeypatch, label, *, repo_id, commit, tree, partition):
+    unit = _unit(monkeypatch, label, partition=partition)
+    ext = unit.contract.repository_work
+    new_source = ext.source.model_copy(update={"repository_id": repo_id, "commit": commit, "tree": tree})
+    new_contract = unit.contract.model_copy(update={"repository_work": ext.model_copy(update={"source": new_source})})
+    return replace(unit, contract=new_contract)
+
+
+def test_partition_leakage_guards(monkeypatch):
+    dev = _unit_with_source(
+        monkeypatch, "leak-dev", repo_id="repo/dev", commit="1" * 40, tree="2" * 40,
+        partition=_partition("development", task_family="Fam-Alpha", ancestry_references=(reference("anc", b"shared-anc"),)),
+    )
+    clean_held = _unit_with_source(
+        monkeypatch, "leak-held-ok", repo_id="repo/held", commit="3" * 40, tree="4" * 40,
+        partition=_partition("held_out", task_family="Fam-Beta"),
+    )
+    assert study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(dev, clean_held))).startswith("sha256:")
+
+    same_fam = _unit_with_source(
+        monkeypatch, "leak-fam", repo_id="repo/held", commit="3" * 40, tree="4" * 40,
+        partition=_partition("held_out", task_family=" fam-alpha "),
+    )
+    with pytest.raises(ValueError, match="task_family leakage"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(dev, same_fam)))
+
+    same_repo = _unit_with_source(
+        monkeypatch, "leak-repo", repo_id="REPO/DEV", commit="3" * 40, tree="4" * 40,
+        partition=_partition("held_out", task_family="Fam-Beta"),
+    )
+    with pytest.raises(ValueError, match="source repository leakage"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(dev, same_repo)))
+
+    same_commit = _unit_with_source(
+        monkeypatch, "leak-commit", repo_id="repo/other", commit="1" * 40, tree="4" * 40,
+        partition=_partition("held_out", task_family="Fam-Beta"),
+    )
+    with pytest.raises(ValueError, match="source commit leakage"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(dev, same_commit)))
+
+    same_tree = _unit_with_source(
+        monkeypatch, "leak-tree", repo_id="repo/other", commit="3" * 40, tree="2" * 40,
+        partition=_partition("held_out", task_family="Fam-Beta"),
+    )
+    with pytest.raises(ValueError, match="source tree leakage"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(dev, same_tree)))
+
+    same_anc = _unit_with_source(
+        monkeypatch, "leak-anc", repo_id="repo/other", commit="3" * 40, tree="4" * 40,
+        partition=_partition("held_out", task_family="Fam-Beta", ancestry_references=(reference("anc2", b"shared-anc"),)),
+    )
+    with pytest.raises(ValueError, match="task/ancestry leakage"):
+        study_design_fingerprint(MatchedStudyDesign(protocol=PROTOCOL, tasks=(dev, same_anc)))
+
+
+def test_ablation_validates_named_single_factor_including_arm_and_gaps():
+    base = _treatment("B")
+    with pytest.raises(ValueError, match="unknown ablation factor.*protocol"):
+        AblationSpec("bad-name", "role_evidence", _treatment("D"), _treatment("E"),
+                     ("protocol",), 60_000_000_000, 4096, 10)
+    with pytest.raises(ValueError, match="must differ on exactly one factor"):
+        AblationSpec("noop", "context_manifest", base, base,
+                     ("context_budget_bytes",), 60_000_000_000, 4096, 10)
+    with pytest.raises(ValueError, match="unchanged factors: max_tokens"):
+        AblationSpec("unused", "context_manifest", base, replace(base, context_budget_bytes=2048),
+                     ("context_budget_bytes", "max_tokens"), 60_000_000_000, 4096, 10)
+    with pytest.raises(ValueError, match="changes multiple factors"):
+        AblationSpec("multi", "context_manifest", base, replace(base, context_budget_bytes=2048, max_tokens=2048),
+                     ("context_budget_bytes", "max_tokens"), 60_000_000_000, 4096, 10)
+    with pytest.raises(ValueError, match="undeclared factors: arm"):
+        AblationSpec("arm-hidden", "candidate_width", _treatment("A"), _treatment("C", candidate_width=2),
+                     ("candidate_width",), 60_000_000_000, 4096, 10)
+    with pytest.raises(ValueError, match="changes multiple factors"):
+        AblationSpec("arm-and-width", "candidate_width", _treatment("A"), _treatment("C", candidate_width=2),
+                     ("arm", "candidate_width"), 60_000_000_000, 4096, 10)
+
+    ext_a = _treatment("F", external_harness_gaps=("no-checkpoint",))
+    ext_b = _treatment("F", external_harness_gaps=("no-typed-dissent",))
+    with pytest.raises(ValueError, match="undeclared factors: external_harness_gaps"):
+        AblationSpec("gap-hidden", "role_evidence", ext_a, ext_b,
+                     ("template_digest",), 60_000_000_000, 4096, 10)
+    ok = AblationSpec("gap-ok", "role_evidence", ext_a, ext_b,
+                      ("external_harness_gaps",), 60_000_000_000, 4096, 10)
+    assert ok.isolated_factors == ("external_harness_gaps",)

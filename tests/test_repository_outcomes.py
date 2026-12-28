@@ -14,6 +14,11 @@ from test_repository_paired_accounting import (
     make_work,
 )
 
+from long_haul.experiments.repository_accounting import (
+    AccountedAttempt,
+    ArmAccounting,
+    RepositoryAccounting,
+)
 from long_haul.experiments.repository_outcomes import (
     FAILURE_CLASSES,
     AttemptBudget,
@@ -33,6 +38,7 @@ from long_haul.work.repository_evaluation_models import (
     RepositoryCheckEvidence,
     RepositoryEvidencePacketV1,
 )
+from long_haul.work.repository_models import DigestReference, content_digest
 
 PROGRAM = Path(__file__).resolve().parents[1] / "programs" / "issue-251"
 
@@ -89,16 +95,17 @@ def test_failure_taxonomy_covers_all_classes_and_precedence(monkeypatch):
     timeout = make_row(work, evaluator, KEYS[2], PASS_PROGRAM, 0.0, evidence_kind="timeout")
     cost = _cost()
 
-    c_id = _classify("id", "A", cost, result=ok.result, packet=ok.packet, disposition="accepted", identity_valid=False)
-    c_pol = _classify("pol", "A", cost, result=ok.result, packet=ok.packet, disposition="accepted",
-                      policy_violation_reason="forbidden path")
+    c_id = _classify(ok.result.attempt.attempt_id, "A", cost, result=ok.result, packet=ok.packet,
+                     disposition="accepted", identity_valid=False)
+    c_pol = _classify(ok.result.attempt.attempt_id, "A", cost, result=ok.result, packet=ok.packet,
+                      disposition="accepted", policy_violation_reason="forbidden path")
     c_miss = _classify("miss", "A", cost)
-    c_inc = _classify("inc", "A", cost, result=ok.result)
-    c_term_to = _classify("to", "B", cost, result=ok.result.model_copy(update={"terminal": "timed_out"}))
-    c_term_res = _classify("res", "B", cost, result=ok.result.model_copy(update={"terminal": "resource_exhausted"}))
-    c_term_h = _classify("h", "B", cost, result=ok.result.model_copy(update={"terminal": "harness_crash"}))
+    c_inc = _classify(ok.result.attempt.attempt_id, "A", cost, result=ok.result)
+    c_term_to = _classify(ok.result.attempt.attempt_id, "B", cost, result=ok.result.model_copy(update={"terminal": "timed_out"}))
+    c_term_res = _classify(ok.result.attempt.attempt_id, "B", cost, result=ok.result.model_copy(update={"terminal": "resource_exhausted"}))
+    c_term_h = _classify(ok.result.attempt.attempt_id, "B", cost, result=ok.result.model_copy(update={"terminal": "harness_crash"}))
     c_eval = _classify(
-        "ev", "E", cost, result=timeout.result,
+        timeout.result.attempt.attempt_id, "E", cost, result=timeout.result,
         packet=timeout.packet.model_copy(update={"invalid_reasons": ("sandbox_invalid",)}),
         disposition="incomplete",
     )
@@ -122,11 +129,14 @@ def test_failure_taxonomy_covers_all_classes_and_precedence(monkeypatch):
             "unresolved": sorted({c.predicate_id for c in pol_checks if c.outcome not in {"pass", "fail"}}),
         },
     })
-    c_pkt_pol = _classify("pkt-pol", "E", cost, result=rejected.result, packet=pol_packet, disposition="rejected")
-    c_pred = _classify("pred", "A", cost, result=rejected.result, packet=rejected.packet, disposition="rejected")
-    c_ok = _classify("ok", "E", cost, result=ok.result, packet=ok.packet, disposition="accepted")
+    c_pkt_pol = _classify(rejected.result.attempt.attempt_id, "E", cost, result=rejected.result,
+                          packet=pol_packet, disposition="rejected")
+    c_pred = _classify(rejected.result.attempt.attempt_id, "A", cost, result=rejected.result,
+                       packet=rejected.packet, disposition="rejected")
+    c_ok = _classify(ok.result.attempt.attempt_id, "E", cost, result=ok.result,
+                     packet=ok.packet, disposition="accepted")
     bad_ev = _classify(
-        "ev2", "E", cost, result=ok.result,
+        ok.result.attempt.attempt_id, "E", cost, result=ok.result,
         packet=ok.packet.model_copy(update={"validity": "invalid", "invalid_reasons": ("sealed leak",)}),
         disposition="incomplete",
     )
@@ -203,15 +213,233 @@ def test_stopping_rules_gate_expansion_strictly():
     assert "below_expansion_margin" in d_low.reasons
 
     d_go = evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", (ok_cls,), 0.25, True, True))
-    assert d_go.status == "stop_complete_positive_eligible" and d_go.expansion_allowed
+    assert d_go.status == "stop_complete_inconclusive" and not d_go.expansion_allowed
+    assert "missing_verified_accounting" in d_go.reasons
+
+    accts, clss = _make_verified_study(tasks=5, e_accepted=True, exec_cost=0.1, coord_cost=0.15)
+    d_verified = evaluate_stopping_rule(
+        rule, StoppingState(5, 5, "held_out", clss, 0.85, True, True, task_accounting=accts),
+    )
+    assert d_verified.status == "stop_complete_positive_eligible" and d_verified.expansion_allowed
 
     over_cls = replace(ok_cls, cost=_cost(model_ns=2_000_000, worker_ns=0, evaluation_ns=0))
     d_over = evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", (over_cls,), 0.5, True, True))
     assert d_over.status == "stop_complete_inconclusive" and not d_over.expansion_allowed
     assert "over_budget_prevents_expansion" in d_over.reasons
 
-    d_cf = evaluate_stopping_rule(rule, StoppingState(5, 1, "held_out", (bad_cls,) * 4, None, False))
+    bad_rows = tuple(replace(bad_cls, attempt_id=f"bad-{i}") for i in range(4))
+    d_cf = evaluate_stopping_rule(rule, StoppingState(5, 1, "held_out", bad_rows, None, False))
     assert d_cf.status == "stop_consecutive_failures" and d_cf.consecutive_failures == 4
+
+
+def _make_verified_study(
+    *, tasks: int = 5, e_accepted: bool = True, exec_cost: float = 0.1, coord_cost: float = 0.15,
+    wall_ns: int = 100, tokens: int = 10, calls: int = 1,
+):
+    accts = []
+    clss = []
+    a_accepted = not e_accepted
+    for idx in range(tasks):
+        rows = []
+        for arm, acc, c_cost in (
+            ("A", a_accepted, None), ("B", False, None), ("E", e_accepted, coord_cost),
+        ):
+            aid = f"t{idx}:{arm}"
+            pin = content_digest(aid.encode())
+            state = "accepted" if acc else "rejected"
+            rows.append(AccountedAttempt("r1", arm, aid, state, "settled", pin, pin, exec_cost, c_cost))
+            cost = _cost(
+                model_ns=wall_ns, worker_ns=0, evaluation_ns=0,
+                coordination_ns=50 if arm == "E" else 0,
+                prompt_tokens=tokens, output_tokens=0, model_calls=calls,
+            )
+            clss.append(replace(
+                _classify(aid, arm, cost),
+                accepted=acc, terminal_status=state,
+                failure_class=None if acc else "candidate_failed_predicates",
+            ))
+        arms = tuple(
+            ArmAccounting(
+                arm=arm,
+                rows=(row,),
+                observed_cost=row.cost,
+                unknown_costs=0,
+                observed_coordination_cost=row.coordination_cost or 0.0,
+                unknown_coordination_costs=0,
+                net_value=(row.utility - (row.coordination_cost or 0.0)),
+            )
+            for arm, row in (("A", rows[0]), ("B", rows[1]), ("E", rows[2]))
+        )
+        paired = arms[2].net_value - max(arms[0].net_value, arms[1].net_value)
+        c_pin = content_digest(f"contract-{idx}".encode())
+        accts.append(RepositoryAccounting(c_pin, content_digest(b"eval"), content_digest(b"roster"),
+                                          tuple(rows), arms, paired))
+    return tuple(accts), tuple(clss)
+
+
+def test_missing_coordination_and_charge_overflow_or_underflow():
+    unmeasured = AttemptCost(model_ns=10, worker_ns=20, evaluation_ns=30)
+    assert unmeasured.coordination_ns is None
+    assert unmeasured.total_ns is None
+    assert unmeasured.unknown_wall_components == 1
+    assert "coordination_ns" in unmeasured.unmeasured_dimensions()
+    assert CostConversion(seconds_per_acceptance=240.0).coordination_charge(unmeasured) is None
+    assert check_attempt_budget(unmeasured, AttemptBudget(max_wall_ns=1_000)).status == "incomplete_measurement"
+
+    tiny_div = CostConversion(seconds_per_acceptance=1e-308)
+    with pytest.raises(ValueError, match="must be finite"):
+        tiny_div.coordination_charge(_cost(coordination_ns=10**12))
+    with pytest.raises(ValueError, match="must be finite"):
+        tiny_div.execution_charge(_cost(model_ns=10**12))
+
+    huge_div = CostConversion(seconds_per_acceptance=1e308)
+    # Unlike float (1e308 * 1e9 -> inf -> 0.0), exact Decimal preserves the nonzero subnormal.
+    assert huge_div.coordination_charge(_cost(coordination_ns=1)) > 0.0
+    assert huge_div.execution_charge(_cost(model_ns=1)) > 0.0
+
+    energy_div = CostConversion(seconds_per_acceptance=240.0, joules_per_acceptance=1e308)
+    with pytest.raises(ValueError, match="nonzero"):
+        energy_div.execution_charge(_cost(model_ns=0, worker_ns=0, evaluation_ns=0, energy_joules=1e-20))
+
+
+def test_disposition_binding_and_unmasked_policy_violations(monkeypatch):
+    _, work, evaluator = make_work(monkeypatch)
+    ok = make_row(work, evaluator, KEYS[0], PASS_PROGRAM, 0.0)
+    rejected = make_row(work, evaluator, KEYS[1], PUBLIC_ONLY, 0.0)
+    cost = _cost()
+
+    # Contradicting dispositions are rejected.
+    bad_acc = _classify(rejected.result.attempt.attempt_id, "A", cost,
+                        result=rejected.result, packet=rejected.packet, disposition="accepted")
+    assert not bad_acc.accepted and bad_acc.invalid_run and bad_acc.failure_class == "stale_or_mismatched_identity"
+    bad_rej = _classify(ok.result.attempt.attempt_id, "A", cost,
+                        result=ok.result, packet=ok.packet, disposition="rejected")
+    assert bad_rej.invalid_run and bad_rej.failure_class == "stale_or_mismatched_identity"
+    with pytest.raises(ValueError, match="invalid disposition"):
+        _classify(ok.result.attempt.attempt_id, "A", cost,
+                  result=ok.result, packet=ok.packet, disposition="maybe")
+
+    # Binding mismatches are caught.
+    bad_aid = _classify("wrong-id", "A", cost, result=ok.result, packet=ok.packet, disposition="accepted")
+    assert bad_aid.invalid_run and bad_aid.failure_class == "stale_or_mismatched_identity"
+    bad_cand = ok.result.model_copy(
+        update={"candidate": DigestReference(reference="artifact:frozen-worker-candidate", digest=content_digest(b"other"))}
+    )
+    assert _classify(ok.result.attempt.attempt_id, "A", cost, result=bad_cand, packet=ok.packet,
+                     disposition="accepted").failure_class == "stale_or_mismatched_identity"
+    not_frozen = ok.result.model_copy(update={"candidate_disposition": "none"})
+    assert _classify(ok.result.attempt.attempt_id, "A", cost, result=not_frozen, packet=ok.packet,
+                     disposition="accepted").failure_class == "stale_or_mismatched_identity"
+    orphan_pkt = _classify(ok.result.attempt.attempt_id, "A", cost, result=None, packet=ok.packet, disposition="accepted")
+    assert orphan_pkt.invalid_run and orphan_pkt.failure_class == "stale_or_mismatched_identity"
+
+    # Policy violations are never masked by stale identity, non-settled terminal, or missing disposition.
+    pol_checks = tuple(
+        RepositoryCheckEvidence.model_validate({**c.model_dump(), "state": "FAIL", "outcome": "fail"})
+        if c.classification == "POLICY" else c
+        for c in rejected.packet.checks
+    )
+    pol_packet = RepositoryEvidencePacketV1.model_validate({
+        **rejected.packet.model_dump(),
+        "checks": pol_checks,
+        "evidence": {
+            **rejected.packet.evidence.model_dump(),
+            "checks": [
+                {**ec.model_dump(), "state": "FAIL"} if ec.predicate_id in {
+                    c.predicate_id for c in pol_checks if c.classification == "POLICY"
+                } else ec.model_dump()
+                for ec in rejected.packet.evidence.checks
+            ],
+            "verified": sorted({c.predicate_id for c in pol_checks if c.outcome == "pass"}),
+            "unresolved": sorted({c.predicate_id for c in pol_checks if c.outcome not in {"pass", "fail"}}),
+        },
+    })
+    stale_pol = _classify("wrong", "A", cost, result=rejected.result, packet=pol_packet,
+                          disposition="rejected", identity_valid=False)
+    assert stale_pol.failure_class == "stale_or_mismatched_identity" and stale_pol.policy_violation
+    timed_out_pol = _classify(rejected.result.attempt.attempt_id, "A", cost,
+                              result=rejected.result.model_copy(update={"terminal": "timed_out"}),
+                              packet=pol_packet, disposition=None)
+    assert timed_out_pol.policy_violation and timed_out_pol.invalid_run
+    assert timed_out_pol.failure_class == "invalid_scope_policy_violation"
+    no_disp_pol = _classify(rejected.result.attempt.attempt_id, "A", cost,
+                            result=rejected.result, packet=pol_packet, disposition=None)
+    assert no_disp_pol.policy_violation and no_disp_pol.invalid_run
+
+
+def test_positions_cannot_imply_consensus_or_objection_benefit_when_incomplete():
+    rows = (
+        RoleOutcomeInput("no-final", (".zip", ".zip"), (), ".whl", ".whl", True, (False, False), objection_raised=True),
+        RoleOutcomeInput("partial-init", (".zip", None), (".whl", ".whl"), ".whl", ".whl", True, objection_raised=True),
+        RoleOutcomeInput("blank-final", (".zip", ".zip"), (".whl", "   "), ".whl", ".whl", True, objection_raised=True),
+        RoleOutcomeInput("len-mismatch", (".zip", ".zip"), (".whl",), ".whl", ".whl", True, objection_raised=True),
+    )
+    out = summarize_team_outcomes(rows)
+    assert out["final_agreement_count"] == 0
+    assert out["false_consensus_count"] == 0
+    assert out["false_consensus_unknown_count"] == 4
+    assert out["objection_usefulness"] == {"prevented_or_fixed": 0, "harmed": 0, "no_change": 0, "unknown": 4}
+    with pytest.raises(ValueError, match="duplicate attempt_id"):
+        summarize_team_outcomes((rows[0], rows[0]))
+
+
+def test_stopping_expansion_validation_and_strict_budget_overruns():
+    with pytest.raises(ValueError, match="development expansion"):
+        StoppingRule(5, 15, 1_000_000, 4, 0.2, 3, 0.1, allow_expansion_on_development=True)
+    with pytest.raises(ValueError, match="max_invalid_rate"):
+        StoppingRule(5, 15, 1_000_000, 4, float("nan"), 3, 0.1)
+
+    rule = StoppingRule(5, 15, 1_000_000, 4, 0.2, 3, 0.1, max_tokens=100, max_model_calls=20)
+    accts, clss = _make_verified_study()
+    for bad_mean in (float("nan"), float("inf"), float("-inf"), True):
+        with pytest.raises(ValueError, match="paired_net_value_mean"):
+            evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", clss, bad_mean, True, True, accts))
+    with pytest.raises(ValueError, match="invalid benchmark partition"):
+        evaluate_stopping_rule(rule, StoppingState(5, 5, "bogus", clss, 0.85, True, True, accts))
+    with pytest.raises(ValueError, match="duplicate attempt_id"):
+        evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", (clss[0], clss[0]), 0.85, True, True))
+    with pytest.raises(ValueError, match="duplicate task"):
+        evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", clss, 0.85, True, True, (accts[0], accts[0])))
+
+    pilot = evaluate_stopping_rule(rule, StoppingState(5, 5, "pilot", clss, 0.85, True, True, accts))
+    assert not pilot.expansion_allowed and "pilot_partition_disallows_expansion" in pilot.reasons
+
+    empty = evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", (), 0.85, True, True))
+    assert not empty.expansion_allowed and "incomplete_accounting" in empty.reasons
+
+    mismatch = evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", clss[:-1], 0.85, True, True, accts))
+    assert not mismatch.expansion_allowed and "unmatched_accounting_evidence" in mismatch.reasons
+
+    tampered = evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", clss, 0.99, True, True, accts))
+    assert not tampered.expansion_allowed and "accounting_value_mismatch" in tampered.reasons
+
+    neg_accts, neg_clss = _make_verified_study(e_accepted=False)
+    spoofed = evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", neg_clss, 0.99, True, True, neg_accts))
+    assert spoofed.status == "stop_complete_negative" and not spoofed.expansion_allowed
+
+    # Incomplete measurement blocks expansion.
+    unmeas_clss = (*clss[:-1], replace(clss[-1], cost=_cost(model_ns=100, worker_ns=0, evaluation_ns=0, coordination_ns=None)))
+    d_unmeas = evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", unmeas_clss, 0.85, True, True, accts))
+    assert not d_unmeas.expansion_allowed
+
+    # Strict budget overruns: tokens, model calls, tasks, and per-attempt over_budget.
+    tok_accts, tok_clss = _make_verified_study(tokens=50)
+    d_tok = evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", tok_clss, 0.85, True, True, tok_accts))
+    assert not d_tok.expansion_allowed and "over_budget_prevents_expansion" in d_tok.reasons
+
+    call_accts, call_clss = _make_verified_study(calls=5)
+    d_call = evaluate_stopping_rule(rule, StoppingState(5, 5, "held_out", call_clss, 0.85, True, True, call_accts))
+    assert not d_call.expansion_allowed and "over_budget_prevents_expansion" in d_call.reasons
+
+    task_accts, task_clss = _make_verified_study(tasks=6)
+    d_task = evaluate_stopping_rule(rule, StoppingState(6, 6, "held_out", task_clss, 0.85, True, True, task_accts))
+    assert not d_task.expansion_allowed and "over_budget_prevents_expansion" in d_task.reasons
+
+    attempt_budget = AttemptBudget(max_wall_ns=50)
+    over_attempt = replace(clss[0], budget_check=check_attempt_budget(clss[0].cost, attempt_budget))
+    d_inc_over = evaluate_stopping_rule(rule, StoppingState(5, 1, "held_out", (over_attempt,), None, False))
+    assert d_inc_over.status == "stop_budget_exhausted" and d_inc_over.should_stop
+    assert "budget_exceeded" in d_inc_over.reasons
 
 
 def test_wheel_pilot_reconciles_through_costs_failures_team_and_stopping():
