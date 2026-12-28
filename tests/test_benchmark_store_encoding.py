@@ -76,6 +76,14 @@ def test_a_bom_and_blank_lines_are_tolerated(tmp_path: Path) -> None:
     assert [o.id for o in BenchmarkStore(path).query()] == ["a", "b"]
 
 
+def test_a_corrupt_line_is_quarantined_without_hiding_the_rest(tmp_path: Path) -> None:
+    """One torn or future-schema line must degrade only that record, never the whole history."""
+    path = tmp_path / "b.jsonl"
+    good = observation("good", "x").model_dump_json()
+    path.write_bytes((good + "\n" + "{this is not json" + "\n" + good + "\n").encode())
+    assert [o.id for o in BenchmarkStore(path).query()] == ["good", "good"]
+
+
 def test_legacy_locale_encoded_history_is_an_explicit_opt_in(tmp_path: Path) -> None:
     path = tmp_path / "b.jsonl"
     path.write_bytes((observation("legacy", "café").model_dump_json() + "\n").encode("cp1252"))

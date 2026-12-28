@@ -173,7 +173,12 @@ def exclusive_file_lock(target: Path, *, timeout_s: float = 5.0) -> Iterator[Non
     Valid for local POSIX and Windows filesystems; network filesystems (NFS/SMB)
     are not qualified for advisory locking durability guarantees.
     """
-    lock_path = target.with_suffix(target.suffix + ".lock")
+    # Canonicalise the log path so two spellings of the same file (a symlink vs. the real
+    # path, ``a/../b`` vs. ``b``, relative vs. absolute) share one lock file rather than
+    # silently serialising against different files.  This mirrors ``_thread_lock_for``,
+    # which already keys the in-process lock on ``path.resolve()``.
+    resolved = target.resolve()
+    lock_path = resolved.with_suffix(resolved.suffix + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     tlock = _thread_lock_for(lock_path)
     deadline = time.monotonic() + max(0.0, timeout_s)
