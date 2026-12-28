@@ -166,6 +166,16 @@ def test_guided_follows_core_identifier_once_and_limits_total_reads():
     assert session.prompts[0].count('EMBER = "FROST"') == 8
 
 
+@pytest.mark.parametrize("query", ["Look up render_digest", "Look up render digest"])
+def test_guided_prefers_named_python_definitions_over_calls(query):
+    docs = [Source(f"use{i}.py", "render_digest()") for i in range(9)]
+    docs.append(Source("impl.py:20-30", "render_digest()\n" * 10 + "async def render_digest(): pass\n"))
+    ctx = TaskContext(query, [], docs, [])
+    _, route = implement(InspectionSession([_reply("old", "new")]), ctx, mode="guided", reserve=2048)
+    assert route["reads"][0]["id"] == "10"
+    assert route["reads"][0]["start"] == 11
+
+
 def test_guided_bounds_and_named_document_fallback():
     docs = [Source("table.md", "absent\n"), Source("list.md", "unselected\n" * 90 + "KEY 5\r\n")]
     ctx = TaskContext("Check KEY in table.md and list.md", [], docs, [])
