@@ -1,5 +1,7 @@
 # Execute a reviewed Specified Development plan
 
+For background jobs and interactive review, see [agent delegation and chat](local-delegation.md).
+
 The Windows [local executor](windows-local-executor.md) supports a small, opt-in
 profile for implementing a single feature. An owner reviews the behavior, plan,
 independent tests and task split before admitting an exact Git commit. A person

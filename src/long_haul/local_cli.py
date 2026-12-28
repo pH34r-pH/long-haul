@@ -15,9 +15,14 @@ from .work.local_context import MODES
 def add_commands(parent) -> None:
     local = parent.add_parser("local", help="implement and evaluate a local task on Windows")
     sub = local.add_subparsers(dest="action", required=True)
+    waiting = sub.add_parser("wait", help="wait for an existing plan job or read its result")
+    waiting.add_argument("--out", type=Path, required=True, help="job directory returned by submit")
+    waiting.add_argument("--timeout", type=int, help="wait at most this many seconds, zero for status")
     for action, description in (("demo", "implement the bundled counter task"),
                                 ("run", "implement a pinned repository task"),
-                                ("plan", "execute reviewed Specified Development tasks")):
+                                ("plan", "execute reviewed Specified Development tasks"),
+                                ("submit", "hand off a plan to a background worker"),
+                                ("chat", "discuss small edits or direct an admitted plan")):
         command = sub.add_parser(action, help=description)
         command.add_argument("--llama-server", type=Path, required=True)
         command.add_argument("--model", type=Path, required=True, help="GGUF file or first shard")
@@ -31,10 +36,16 @@ def add_commands(parent) -> None:
         command.add_argument("--expert-io", choices=("mmap", "direct"), help="single-cuda: host-backed expert reads (default mmap)")
         command.add_argument("--out", type=Path, help="new output directory")
         modes = (*MODES, "inspect", "guided", "structured", "compute", "targeted") if action == "run" else MODES
-        if action != "plan":
+        if action in ("demo", "run"):
             command.add_argument("--mode", choices=modes, default="auto")
-        if action == "plan":
-            command.add_argument("--audience", choices=("agent", "human"), default="human")
+        if action == "chat":
+            command.add_argument("--repo", type=Path, required=True)
+            command.add_argument("--check", help="tracked Python checker for small changes")
+            command.add_argument("--kit", type=Path)
+            command.add_argument("--admission", type=Path)
+            command.add_argument("--resume", type=Path, help="prior human escalation directory")
+        if action in ("plan", "submit"):
+            command.add_argument("--audience", choices=("agent", "human"), default="agent" if action == "submit" else "human")
             command.add_argument("--resume", type=Path, help="prior escalated run directory")
             command.add_argument("--reply", type=Path, help="review reply JSON bound to the escalation")
             command.add_argument("--kit", type=Path, required=True, help="trusted Specified Development checkout")
@@ -56,10 +67,21 @@ def run(args: argparse.Namespace) -> int:
     out = args.out or Path(os.environ["LOCALAPPDATA"]) / "LongHaul" / "runs" / uuid.uuid4().hex
     out = out.resolve()
     try:
+        if args.action == "wait":
+            from .local_job import wait
+
+            code, job = wait(out, args.timeout)
+            print(json.dumps(job, ensure_ascii=True))
+            return code
         if args.action == "run":
             task = LocalTask.model_validate_json(args.task.read_bytes())
             git = LocalGit(args.repo)
         out.mkdir(parents=True, exist_ok=False)
+        if args.action == "submit":
+            from .local_job import submit
+
+            print(json.dumps(submit(args, out), ensure_ascii=True))
+            return 0
         if args.action == "demo":
             git, task = demo(out / "demo-source")
 
@@ -70,6 +92,10 @@ def run(args: argparse.Namespace) -> int:
             return local_completion(binary=args.llama_server, model=args.model, strategy=args.profile,
                                     devices=args.devices, out=attempt, deadline=deadline, options=cuda_options)
 
+        if args.action == "chat":
+            from .local_chat import chat
+
+            return chat(args, out, session)
         if args.action == "plan":
             from .work.local_handoff import Reply, load_record
             from .work.local_specified import Admission, run_plan
