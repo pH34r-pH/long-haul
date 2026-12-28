@@ -290,6 +290,36 @@ restart refer to an earlier initial slot. The caller must verify the actual
 workspace lineage. These policies have offline tests only. The wheel pilot
 commits to one candidate per arm and does not use search.
 
+### Offline matched study design, failure taxonomy and stopping rules
+
+Two stateless offline modules prepare the broader #64 matrix without running
+models, workers, GPU jobs or external services:
+
+- [Repository study design](../src/long_haul/experiments/repository_study.py)
+  covers arms A–F plus the AMS follow-up arms (`phased_no_archive`,
+  `phased_archive`, `fresh_restart`), the 10 corpus categories and 10
+  single-factor ablations. Held-out and external partitions require a
+  decontamination receipt and reject tasks used for tuning or with known
+  pretraining exposure. Matched treatments must either agree on every
+  matched factor or declare each difference upfront. Role/search expansion
+  beyond width/roles 2 requires an explicit justification reference, and
+  `training_authorized` is fixed to `False`.
+- [Repository outcomes](../src/long_haul/experiments/repository_outcomes.py)
+  records exact-nanosecond uncollapsed cost components (`model_ns`,
+  `worker_ns`, `evaluation_ns`, separate `coordination_ns`, tokens, calls,
+  memory and optional energy), explicit `CostConversion` weights, per-attempt
+  budget checks, the 9-class #64 failure/validity taxonomy, anti-sycophancy
+  and diagnostic-only oracle coverage metrics, and deterministic stopping
+  rules. Expansion eligibility stays false on development partitions,
+  incomplete accounting, policy violations, over-budget runs or nonpositive
+  paired net value.
+
+The [design tests](../tests/test_repository_study.py) and
+[outcome tests](../tests/test_repository_outcomes.py) verify these checks
+offline, including reading back the immutable
+[wheel pilot report](../programs/issue-251/evidence/issue-64-wheel.json)
+without modifying it or invoking inference.
+
 ## Held-out transfer evidence boundary
 
 `long_haul.experiments.transfer.freeze_transfer_view` reads explicitly selected observation IDs from the existing benchmark store and returns immutable serialized copies plus a digest. A typed vessel inventory binds every selected resource to a unique owner. Source observations must exclude all resources on the target vessel, including cross-node placements; calibration observations may use any subset of its resources and must fit the declared observation-count budget. Unknown or ambiguous ownership is rejected. Selected observations require bound runtime version/build, artifact revision, profile and exact resource identities. The digest includes the ordered selections, contents, target, ownership map, budget, and a canonical stable-facts projection of vessel class, nominal resource kind/model/architecture/capacity, and in-vessel link endpoints, kind and directness. `stable_facts()` returns a fresh copy for each policy. Names, notes, metadata, measured link rates, latency, paths and lease state are excluded; unknown nominal values remain unknown. These facts are supplied by the trusted inventory and are not proof of measured capability. An offline comparison can check that policies used the same frozen view. Unselected target outcomes are not returned. Fixture provenance is retained; it is not converted into measurement.
