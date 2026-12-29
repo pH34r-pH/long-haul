@@ -43,7 +43,9 @@ def test_distinguishing_examples_are_public_and_scoped():
 
     plan["candidates"] = "adaptive"
     task = compile_now()
-    assert task._adaptive
+    assert task._adaptive and not task._trace_repair
+    plan["trace_repair"] = True
+    assert compile_now()._trace_repair
     assert task._compare and sample in task._review_inputs["examples"]
     assert "extra input" in task._scripts["@public/" + key]
     assert "extra input" not in task.contract.context

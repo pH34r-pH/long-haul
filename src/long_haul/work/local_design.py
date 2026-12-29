@@ -140,6 +140,7 @@ class Reference(_Record):
 
 
 class Algorithm(_Record):
+    trace_repair: bool = False
     candidates: Literal["serial", "compare", "adaptive"] = "serial"
     selection_examples: list[Example] = Field(default_factory=list, max_length=16)
     rules: OutputRules | None = None
@@ -163,6 +164,8 @@ class Algorithm(_Record):
     @model_serializer(mode="wrap")
     def _record(self, handler):
         data = handler(self)
+        if not self.trace_repair:
+            data.pop("trace_repair", None)
         if self.candidates == "serial":
             data.pop("candidates", None)
         if not self.selection_examples:
@@ -460,6 +463,7 @@ def attach(project, queue, leaves, cases, traces, root):
         operation = plan.operation
         required = _apply_operation(project, key, task, leaves[key], functions, examples)
         task._compare = plan.candidates in ("compare", "adaptive")
+        task._trace_repair = plan.trace_repair
         task._adaptive = plan.candidates == "adaptive"
         if task._compare and task.contract.budget.max_attempts < 3:
             raise ValueError("candidate comparison requires a budget of at least three attempts")

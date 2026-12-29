@@ -17,6 +17,8 @@ from .work.local_context import MODES
 def add_commands(parent) -> None:
     local = parent.add_parser("local", help="implement and evaluate a local task on Windows")
     sub = local.add_subparsers(dest="action", required=True)
+    costs = sub.add_parser("compare-cost", help="compare direct and supervised implementation costs")
+    costs.add_argument("--study", type=Path, required=True)
     usage = sub.add_parser("usage", help="read task or plan usage without launching a worker")
     usage.add_argument("--run", type=Path, required=True)
     usage.add_argument("--input-per-million", help="hypothetical USD per million local input tokens")
@@ -144,6 +146,15 @@ def _inspect(args, out):
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.action == "compare-cost":
+        from .work.local_cost import compare
+
+        try:
+            print(json.dumps(compare(args.study), indent=2, default=str))
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+            print(f"long-haul local compare-cost: {error}", file=sys.stderr)
+            return 2
+        return 0
     if args.action == "usage":
         from .work.local_usage import report
 

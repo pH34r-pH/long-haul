@@ -611,6 +611,17 @@ and the previous edit. No private checks, traceback or exception messages
 feed this probe. Reviewer answers and deterministic solutions still run
 once. The probe spends the existing wall budget and cannot grant acceptance.
 
+To include an execution trace, set `"trace_repair": true` on a reviewed
+Python design task. This is off by default. The isolated probe keeps the
+last 16 line events of the failing call and resets the buffer between
+examples. The host maps those numbers to statements in the pinned function,
+omits nested function bodies and bounds the encoded list to 640 characters.
+The trace may contain literals from candidate code. It contains no frame
+locals or stack dump. A line event indicates execution, without proving
+which branch was wrong. The worker is prompted to check the proposed fix
+against the input and nearby cases. The original verifier still decides.
+Trace overhead shares the task deadline and prompt budget.
+
 Supervised focused Python retries that change only formatting, comments
 or function docstrings stop as repeated edits. Changed implementations
 still run through all required checks. A failed private check still goes
@@ -704,3 +715,70 @@ separately. Include failures and retries in total cost. Divide by verified
 project completions and report completion rate and latency alongside it.
 Only compare savings at comparable delivered quality. With no verified
 completion the cost per success is undefined.
+
+
+## Compare supervised and direct implementation
+
+The primary comparison holds the hosted model and approved work fixed.
+One arm asks that model for all edits. The other asks it to supervise
+Long Haul, resolve escalations and review the result. Both arms go through
+the same evaluator. Include every hosted turn in each arm, even those
+used to decide whether to delegate. Count each batched turn once across
+the projects it serves. Price local inference through its measured power
+and operating costs. Never substitute local token counts for hosted usage.
+
+~~~console
+long-haul local compare-cost --study study.json
+~~~
+
+An example study with illustrative rates follows. Each project lists
+plan output directories relative to the study file, in execution order.
+Supply actual counters from the hosted harness and include every resume.
+The first run in this example escalated in the supervised arm.
+
+~~~json
+{
+  "prices": {
+    "model": "same-hosted-model",
+    "as_of": "2026-12-29",
+    "input_per_million": 8,
+    "cached_per_million": 0.4,
+    "output_per_million": 40,
+    "usd_per_kwh": 0.15
+  },
+  "energy_scope": "Worker GPU above idle during local execution",
+  "direct": {
+    "turns": [
+      {"id":"a","phase":"implementation","input_tokens":800,"cached_input_tokens":0,"output_tokens":300,"reasoning_output_tokens":60}
+    ],
+    "projects": {"demo":["direct/demo"]},
+    "energy_wh": 0,
+    "other_usd": 0
+  },
+  "supervised": {
+    "turns": [
+      {"id":"b","phase":"handoff","input_tokens":240,"cached_input_tokens":0,"output_tokens":40,"reasoning_output_tokens":0},
+      {"id":"c","phase":"escalation","input_tokens":600,"cached_input_tokens":200,"output_tokens":150,"reasoning_output_tokens":20}
+    ],
+    "projects": {"demo":["supervised/demo","supervised/resume"]},
+    "energy_wh": 3.5,
+    "other_usd": 0
+  }
+}
+~~~
+
+Use one rate schedule for the whole study. The phases are planning,
+handoff, implementation, escalation and review. Cached input is a subset
+of input. Reasoning is a subset of output. Explicit cache writes are
+unsupported. Record non-token expenses such as tool fees, hardware and
+operator time in other_usd and document the breakdown with the study.
+Keep shared preparation outside both arms or include it in both.
+
+The report checks project admission, base, validator identity, reply order
+and final verification receipts. It rejects reused run paths and turn IDs
+and requires fully metered plans. It trusts the caller's turn list, prices,
+energy measurements and project selection. Archive the raw usage events
+alongside the study. It cannot detect omitted hosted turns or authenticate
+a bill. Savings equal direct cost minus supervised cost. A negative amount
+means delegation cost more. If verified project sets differ or are empty,
+the savings estimate is null. Per-success estimates include failed work.

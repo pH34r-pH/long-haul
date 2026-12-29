@@ -146,3 +146,53 @@ def test_repair_only_for_own_failed_revision(
         record = json.loads((tmp_path / "attempt-1" / "repair.json").read_bytes())
         assert record["revision"] == commit and bool(record["example"]) is expected
     assert not (tmp_path / "attempt-2" / "repair.json").exists()
+
+
+def test_trace_follows_only_failed_invocation(tmp_path):
+    source = (
+        "def helper(): return 42\n"
+        "def f(x):\n"
+        "    if x == '':\n"
+        "        return ''\n"
+        "    helper()\n"
+        "    if x == 'a':  # ignore this\n"
+        "        return x\n"
+        "    return x.upper()\n"
+    )
+    (tmp_path / "mod.py").write_text(source)
+    cases = samples(rows())
+    script = tmp_path / "probe.py"
+    script.write_text(probe("mod.py", "f", cases, trace=True))
+    output = subprocess.check_output([sys.executable, str(script)])
+    hint = decode(output, cases, source=source, name="f")
+    assert hint["actual"] == "'a'"
+    assert hint["executed"] == [
+        "3: if x == ''",
+        "5: helper()",
+        "6: if x == 'a'",
+        "7: return x",
+    ]
+    assert decode(output, cases) is None
+
+
+@pytest.mark.parametrize("lines", [[True], [-1], ["print(secret)"], [1] * 17, {}])
+def test_trace_rejects_untrusted_line_payload(lines):
+    output = json.dumps([1, "actual", "'a'", lines]).encode()
+    assert (
+        decode(output, samples(rows()), source="def f(x): return x", name="f") is None
+    )
+
+
+def test_trace_does_not_echo_unrelated_source_or_exception(tmp_path):
+    source = (
+        "def f(x):\n    raise ValueError('sensitive')\ndef other(): return 'private'\n"
+    )
+    (tmp_path / "mod.py").write_text(source)
+    cases = samples(rows())
+    script = tmp_path / "probe.py"
+    script.write_text(probe("mod.py", "f", cases, trace=True))
+    output = subprocess.check_output([sys.executable, str(script)])
+    hint = decode(output, cases, source=source, name="f")
+    assert hint["exception"] == "ValueError" and hint["executed"] == ["2: raise"]
+    forged = json.dumps([0, "exception", "ValueError", [3]]).encode()
+    assert "executed" not in decode(forged, cases, source=source, name="f")

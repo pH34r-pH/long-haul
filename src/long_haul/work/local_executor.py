@@ -46,6 +46,7 @@ class LocalTask(BaseModel):
     _worker: WorkerProfile | None = PrivateAttr(None)
     _clarify: bool = PrivateAttr(False)
     _compare: bool = PrivateAttr(False)
+    _trace_repair: bool = PrivateAttr(False)
     _adaptive: bool = PrivateAttr(False)
     _solution: object | None = PrivateAttr(None)
     _references: tuple = PrivateAttr(())
@@ -273,6 +274,12 @@ def _feedback(context, initial_context, proposal, observations, mode, policy, ro
             + "\nDerive a different implementation from the specification. Correct the underlying rule "
               "for all inputs. Do not special-case the example or change only comments or formatting."
         )
+        if witness.get("executed"):
+            details += (
+                "\nExecuted statements are the tail of the failing call in execution order. "
+                "Identify the first incorrect step, then check your proposed fix on the input "
+                "and adjacent cases before returning only the requested implementation."
+            )
         if context.scaffold:
             details += "\nRejected choices: " + json.dumps(route["answer"])
         return replace(initial_context, specification=initial_context.specification + details, repairing=True)
