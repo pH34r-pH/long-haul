@@ -14,7 +14,7 @@ from pathlib import Path
 from ..adapters.llama_cpp import _device_environment, _probe_environment
 from ..adapters.llama_server import _read_json
 from ..adapters.local_llama import SingleCudaOptions, _server_config
-from ..local_presets import WORKERS, worker_launch
+from ..local_launch import WORKERS, worker_launch
 from .config import LlamaServerBackend, ModelEntry, ReadinessCheck
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)

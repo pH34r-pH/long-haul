@@ -63,7 +63,7 @@ $stamp = [DateTimeOffset]::FromUnixTimeSeconds($SourceDateEpoch).UtcDateTime
 $Whole = @('home')   # the consumer app itself, including assets\
 $Files = @(
     'models.py', 'ephemeral.py', 'memory.py', 'runtime.py', 'hardware.py', 'bounded_process.py', 'windows_bounded_process.py',
-    'adapters\llama_cpp.py', 'adapters\llama_server.py', 'adapters\local_llama.py',
+    'adapters\llama_cpp.py', 'adapters\llama_server.py', 'adapters\local_llama.py', 'local_launch.py',
     'discovery\__init__.py', 'discovery\accelerators.py', 'discovery\contracts.py', 'discovery\linux.py',
     'discovery\parsers.py', 'discovery\windows.py',
     'provider\__init__.py', 'provider\admission.py', 'provider\backends.py', 'provider\config.py',

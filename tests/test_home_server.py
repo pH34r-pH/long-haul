@@ -740,6 +740,9 @@ import sys, json
 import long_haul.home.launcher, long_haul.home.server, long_haul.home.__main__
 import long_haul.provider.config, long_haul.provider.gateway, long_haul.provider.layout, long_haul.provider.backends
 import long_haul.discovery.windows
+from long_haul.local_launch import worker_launch
+assert worker_launch("ministral", "1")[:2] == ("single-cuda", "1")
+assert worker_launch("kolibri", None)[:2] == ("cpu", None)
 bad = ("bridge", "fleet", "azure", "tailnet", "tailscale", "host_contributor", "remote_deploy", "paramiko",
        "t3_provider", "t3_settings", "provider.lifecycle", "provider.cli", "pi_agent", "pi_files")
 # Existing package roots (adapters/, work/) also load Pi and Flash-delivery modules in a full source tree. Home never

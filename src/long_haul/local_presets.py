@@ -1,10 +1,10 @@
 """Opt-in local experiments. Measurements confer no scheduler qualification."""
 
 from .adapters.local_llama import SingleCudaOptions
+from .local_launch import PREFERRED, WORKERS, worker_launch, worker_strategy
 from .work.local_worker import WorkerProfile
 
-PREFERRED = "ministral"
-WORKERS = (PREFERRED, "kolibri")
+__all__ = ["PREFERRED", "WORKERS", "launch", "measured", "require_worker", "worker_launch"]
 
 
 def measured(name: str) -> WorkerProfile:
@@ -13,7 +13,7 @@ def measured(name: str) -> WorkerProfile:
         return WorkerProfile(
             artifact_key="artifact-v2:3b658bf04ef1257122a147fbad10a50d78971fc5148cde752c08d4bcfb423c88",
             build_id="c0a2dd506b672e7b",
-            profile_id="cpu",
+            profile_id=worker_strategy(name),
             evidence="long-haul-project-05/scores.csv kolibri CPU mmap no repack, batch 64",
             planned=9,
             body=9,
@@ -23,7 +23,7 @@ def measured(name: str) -> WorkerProfile:
         return WorkerProfile(
             artifact_key="artifact-v2:476ac19c29daa8f7eddeaaef385f25a4ab496bb0058d474b994c4e11072074b0",
             build_id="7e3ed4f7576e6cb8",
-            profile_id="single-cuda",
+            profile_id=worker_strategy(name),
             evidence="long-haul-project-05/scores.csv mini body and ministral-fix function CUDA 1 q8_0 no MTP",
             planned=9,
             body=8,
@@ -52,20 +52,3 @@ def launch(args):
     if options != SingleCudaOptions():
         raise ValueError("experimental worker settings conflict with manual launch overrides")
     return worker_launch(args.worker, args.devices)
-
-
-def worker_launch(name: str, devices: str | None):
-    """Share launch flags between admitted work and direct provider conversations."""
-    strategy = measured(name).profile_id
-    if strategy == "cpu" and devices is not None:
-        raise ValueError(
-            "experimental worker settings conflict with manual launch overrides"
-        )
-    if strategy == "cpu":
-        return strategy, None, SingleCudaOptions(), True
-    return (
-        strategy,
-        devices,
-        SingleCudaOptions(cpu_moe_layers=0, draft_depth=0, kv_cache="q8_0"),
-        False,
-    )

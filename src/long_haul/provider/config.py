@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from ..local_presets import WORKERS
+from ..local_launch import WORKERS
 
 MODEL_ID = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 SECTION_NAME = r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
