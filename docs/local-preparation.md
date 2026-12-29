@@ -128,6 +128,60 @@ prove the caller used the return value or that every path preserves order.
 Keep independent behavioral checks for these properties. Private checkpoints
 stay separate. Omitting `operation` preserves the previous design format.
 
+### Propose and approve boundary inputs
+
+Install the optional review extra in the planner environment with
+`python -m pip install ".[review]"` from the Long Haul source root.
+A planner can use the following sequence after adding an operation to
+each task that needs extra cases. Use a working directory outside the
+target checkout for the review and any Hypothesis caches.
+
+```powershell
+$draft = Join-Path $homeDir 'boundary-draft'
+long-haul local prepare @plan --clarifications $notes --design $design --worker ministral `
+  --suggest-boundaries 3 --out $draft
+if ($LASTEXITCODE -ne 0) { throw 'Resolve preparation findings first' }
+$sheet = Join-Path $draft 'boundary-review.json'
+$answers = Join-Path $homeDir 'reviewed-answers.json'
+Copy-Item -LiteralPath $sheet -Destination $answers
+```
+
+[Hypothesis strategies](https://hypothesis.readthedocs.io/en/latest/reference/strategies.html)
+vary one part of a public literal at a time, including nested text, integers,
+booleans, lists and dictionaries. The generator considers up to 128 sites
+and requests at most 64 examples per task. It proposes up to the requested
+one to eight distinct new inputs. For lists of tuples it can pair a row
+with an otherwise identical copy whose first differing field is blank.
+It also tries duplicates, integer boundaries and empty strings. A task without usable seeds can receive fewer proposals or none.
+Keep the worksheet and its generator version. Regenerating on another
+version can give different inputs.
+
+Inspect each proposed `given` against the input domain. It is a Python
+tuple of positional arguments. Supply `expected` in the copy as a JSON
+string containing the correct Python literal. For example, use `"None"`
+for an absent result, `"''"` for an empty string or `"[]"` for an empty
+list. Leave JSON `null` to skip a suggestion. Settle ambiguous behavior
+with the owner. Use approved requirements or a separately trusted
+reference for answers. Never derive answers from a worker edit or a
+private test.
+
+```powershell
+$checked = Join-Path $homeDir 'boundary-approved'
+long-haul local prepare --repo $repo --kit $kit `
+  --admission (Join-Path $draft 'prepared.json') --boundary-answers $answers --out $checked
+if ($LASTEXITCODE -ne 0) { throw 'Review the boundary answers' }
+$prepared = Join-Path $checked 'prepared.json'
+```
+
+Suggestions alone leave admission unchanged. Importing an answered
+worksheet checks the revision and admission digest, appends the approved
+cases to their operations and validates the new admission. Treat the
+whole edited worksheet as owner input. The digest identifies its base
+and does not authenticate the edits. Approve at least one input and keep
+at most eight boundaries in total per operation. The model sees approved
+examples and the public checker executes them. Keep independent adversarial
+tests separate. No Hypothesis installation is needed to run a prepared plan.
+
 ### Choose the response shape per task
 
 A task can set `"output": "function"` inside its design record when the

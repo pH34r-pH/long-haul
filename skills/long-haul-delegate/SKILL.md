@@ -33,6 +33,12 @@ inputs and first qualifying records with the owner. Identify required
 helpers by direct prerequisite task ID and give public boundary examples
 that exercise them. Keep independent regression cases outside the prompt.
 
+When the review extra is installed, use `local prepare --suggest-boundaries 3`
+on the reviewed design. Check input validity and fill in only outcomes
+supported by the specification or a trusted reference. Use
+`--boundary-answers` with that exact prepared admission. Retain both
+versions and keep independent adversarial cases outside the worksheet.
+
 For projects using Python function bodies, consider the optional
 `local prepare` review in `docs/local-preparation.md`. Supply the pinned
 project, kit, admission and a fresh output folder. Resolve each finding

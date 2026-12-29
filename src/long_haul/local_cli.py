@@ -18,6 +18,11 @@ def add_commands(parent) -> None:
     local = parent.add_parser("local", help="implement and evaluate a local task on Windows")
     sub = local.add_subparsers(dest="action", required=True)
     review = sub.add_parser("prepare", help="inspect a pinned project and prepare an owner-reviewable admission")
+    boundaries = review.add_mutually_exclusive_group()
+    boundaries.add_argument("--boundary-answers", type=Path,
+                            help="add reviewed outputs from a matching boundary worksheet")
+    boundaries.add_argument("--suggest-boundaries", type=int, choices=range(1, 9), metavar="N",
+                        help="suggest up to N literal inputs per task for review (1-8)")
     choice = review.add_mutually_exclusive_group()
     choice.add_argument("--worker", choices=WORKERS, nargs="?", const=PREFERRED,
                         help="experimental worker (default Ministral when selected)")
@@ -118,7 +123,8 @@ def _inspect(args, out):
 
     if args.action == "prepare":
         report = prepare(LocalGit(args.repo), args.admission, args.kit, out, args.clarifications, args.design,
-                         measured(args.worker) if args.worker else args.worker_profile)
+                         measured(args.worker) if args.worker else args.worker_profile,
+                         suggest_boundaries=args.suggest_boundaries, boundary_answers=args.boundary_answers)
         print(json.dumps(report, ensure_ascii=True))
         return int(bool(report["findings"]))
     code, job = wait(out, args.timeout)

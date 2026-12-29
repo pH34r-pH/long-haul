@@ -249,7 +249,7 @@ def enrich(project, queue, leaves):
 
 
 def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | None, design: Path | None = None,
-            worker_profile: Path | WorkerProfile | None = None):
+            worker_profile: Path | WorkerProfile | None = None, *, suggest_boundaries=None, boundary_answers=None):
     from .local_project import Project, compile_project
 
     raw = load_record(admission)
@@ -265,6 +265,10 @@ def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | N
                   else WorkerProfile.model_validate(load_record(worker_profile)))
         raw = {**raw, "design": adapt(raw.get("design"), worker)}
     project = Project.model_validate(raw)
+    if boundary_answers is not None:
+        from .local_boundaries import approve
+
+        project = approve(project, load_record(boundary_answers))
     git.require_commit(project.revision)
     if kit.resolve().is_relative_to(git.repo):
         raise ValueError("trusted kit must be outside the project")
@@ -275,13 +279,23 @@ def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | N
     with tempfile.TemporaryDirectory(prefix="long-haul-review-") as tmp:
         root = Path(tmp)
         git.materialize(project.revision, root)
-        _, queue, _, _ = compile_project(root, project, kit, report=report)
+        _, queue, _, _ = compile_project(
+            root, project, kit, report=report, suggest_boundaries=suggest_boundaries
+        )
         _validate(git, project, queue)
     if project.design and project.design.worker:
         report["worker"] = project.design.worker.model_dump()
         report["choices"] = {
             key: {"output": task.output, "stages": len(queue[key]._stages) or 1}
             for key, task in project.design.tasks.items() if key in queue
+        }
+    if worksheet := report.pop("boundary_review", None):
+        worksheet["admission_sha256"] = report["admission_sha256"]
+        worksheet["revision"] = project.revision
+        _json(out / "boundary-review.json", worksheet)
+        report["boundary_review"] = {
+            "path": "boundary-review.json",
+            "count": sum(map(len, worksheet["tasks"].values())),
         }
     template = report.pop("template")
     _json(out / "clarifications.json", template | (raw.get("clarifications") or {}))

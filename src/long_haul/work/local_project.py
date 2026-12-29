@@ -171,7 +171,7 @@ def _integrate(project, queue, cases, traces, hashes):
         raise ValueError("integration checks must cover every admitted feature")
 
 
-def compile_project(root, project, kit, *, report=None):
+def compile_project(root, project, kit, *, report=None, suggest_boundaries=None):
     leaves = {}
     queue, outputs, cases, traces, hashes = {}, {}, {}, {}, {}
     order, prior = [], []
@@ -201,6 +201,18 @@ def compile_project(root, project, kit, *, report=None):
         assessment = review(root, project, queue, leaves)
         if report is not None:
             report.update(assessment)
+            if suggest_boundaries is not None:
+                from .local_boundaries import suggest
+
+                seeds = {}
+                for key, leaf in leaves.items():
+                    examples = list(leaf.behavior.examples) if leaf.behavior else []
+                    if note := (project.clarifications or {}).get(key):
+                        examples.extend(e for e in note.examples if e.case in leaf.tests)
+                    if project.design and (plan := project.design.tasks.get(key)) and plan.operation:
+                        examples.extend(plan.operation.boundaries)
+                    seeds[key] = examples
+                report["boundary_review"] = suggest(seeds, suggest_boundaries)
         elif assessment["findings"]:
             raise ValueError(
                 f"unresolved preparation findings: {assessment['findings']}"
