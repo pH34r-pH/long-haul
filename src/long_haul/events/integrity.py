@@ -1,4 +1,8 @@
-"""Streaming JSONL replay diagnostics, hash-chain verification, and cross-platform locking (#288, #289)."""
+"""Streaming JSONL replay diagnostics, hash-chain verification, and cross-platform locking (#288, #289).
+
+This module is the pure-Python reference implementation and differential oracle; see
+``rust_scanner.py`` for the optional Rust read-only scanner backend.
+"""
 from __future__ import annotations
 
 import contextlib
