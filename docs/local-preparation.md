@@ -106,6 +106,19 @@ route retains the submitted definition and the extracted replacement.
 Reviewer answers and continuation still use the body replacement shape.
 Use a fresh admission when changing the output setting.
 
+### Accept either format for a complete body
+
+Set `"output": "body-or-function"` on an individual design task when a
+worker sometimes wraps the requested body in a definition. The runner
+still requests `replacement`. It checks a single returned definition
+against the same two approved signatures as `function` mode and records
+the original function alongside the extracted answer. A different
+signature, a decorator or additional statements alongside a redefinition
+of the target fail validation. Ordinary bodies can contain local helpers.
+The slot must cover the entire body. The reviewed header, examples and
+independent checks remain authoritative. Existing admissions and preset
+defaults keep their original formats.
+
 ### Prepare for a measured worker
 
 Two experimental presets carry the observations from the nine planned

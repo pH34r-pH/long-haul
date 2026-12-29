@@ -104,3 +104,68 @@ def test_multiline_docstring_survives_slot_materialization(indent):
     edit = slot.materialize(body)["edits"][0]
     restored = "def f(n):\n" + edit["after"]
     assert ast.dump(ast.parse(restored)) == ast.dump(ast.parse(source))
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [
+        ("return x + 1", "return x + 1"),
+        ("def f(x):\r\n    return x + 1", "return x + 1"),
+        ("def f(x: int) -> int: return x + 1", "return x + 1"),
+        (
+            "def inc(y): return y+1\nreturn inc(x)",
+            "def inc(y): return y+1\nreturn inc(x)",
+        ),
+        ("def f(y): return y", None),
+        ("def other(x): return x", None),
+        ("def f(x): return x\nextra = 42", None),
+        ("@decorator\ndef f(x): return x", None),
+    ],
+)
+def test_optional_wrapper_at_body_boundary(answer, expected):
+    import json
+
+    class Worker:
+        def prepare(self, messages):
+            return messages, 5
+
+        def complete(self, *args, **kwargs):
+            assert kwargs["json_schema"]["required"] == ["replacement"]
+            return json.dumps({"replacement": answer}), {"generated_tokens": 30}
+
+    core = [Source("x.py", "def f(x):\r\n    pass\r\nother = 42\r\n")]
+    slot = resolve_slot(LinesSlot(kind="lines", path="x.py", start=2, end=2), core)
+    ctx = TaskContext(
+        "Implement f.",
+        core,
+        [],
+        [],
+        slot=slot,
+        optional_signatures=("f(x)", "f(x: int) -> int"),
+    )
+
+    def run():
+        return implement(Worker(), ctx, mode="targeted", reserve=100, max_tokens=70)
+
+    if expected is None:
+        with pytest.raises(ValueError):
+            run()
+        return
+    proposal, route = run()
+    assert route["answer"] == {"replacement": expected}
+    assert route.get("function") == (answer if answer != expected else None)
+    assert proposal["edits"][0]["after"] == "    " + expected.replace("\n", "\n    ")
+
+
+@pytest.mark.skipif(not KIT, reason="trusted kit required")
+def test_body_or_function_is_an_explicit_design_choice():
+    data = load_record(ROOT / "project-admission.json")
+    data["clarifications"] = load_record(ROOT / "project-clarifications.json")
+    data["design"] = load_record(ROOT / "project-design.json")
+    data["design"]["tasks"]["capture/T001"]["output"] = "body-or-function"
+    binding = Project.model_validate(data)
+    assert binding.model_dump()["design"] == data["design"]
+    _, queue, _, _ = compile_project(ROOT / "project", binding, Path(KIT))
+    assert queue["capture/T001"]._optional_signatures[0] == "normalize(title)"
+    assert queue["capture/T001"]._function_signatures is None
+    assert queue["capture/T002"]._optional_signatures is None

@@ -25,6 +25,22 @@ def _interface(n):
     return n.name, ast.dump(n.args), ast.dump(n.returns) if n.returns else None
 
 
+def represents_function(source: str, expected: str) -> bool:
+    """Route a lone definition or a redeclaration of the target through body_only."""
+    if len(source) > 65536:
+        raise ValueError("invalid body or function source")
+    try:
+        statements = ast.parse(textwrap.dedent(source)).body
+    except (SyntaxError, RecursionError) as e:
+        raise ValueError("malformed body or function") from e
+    name = expected.partition("(")[0]
+    return any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and (len(statements) == 1 or node.name == name)
+        for node in statements
+    )
+
+
 def body_only(source: str, expected: str, typed: str, *, indent: str = "    ") -> str:
     """Accept a single definition and compare its body after reindentation."""
     if not isinstance(source, str) or len(source) > 65536:

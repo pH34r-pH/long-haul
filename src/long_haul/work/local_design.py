@@ -18,7 +18,7 @@ class Algorithm(_Record):
     state: Text
     steps: list[Text] = Field(min_length=1, max_length=12)
     invariant: Text
-    output: Literal["body", "function"] = "body"
+    output: Literal["body", "function", "body-or-function"] = "body"
 
     @model_serializer(mode="wrap")
     def _record(self, handler):
@@ -124,7 +124,7 @@ def _function(project, key):
     ].name
 
 
-def _use_function(root, task, signature):
+def _use_function(root, task, signature, *, optional=False):
     from .local_review import _function as selected_function
     from .local_review import _signature
 
@@ -137,6 +137,9 @@ def _use_function(root, task, signature):
         or getattr(fn.body[0], "decorator_list", None)
     ):
         raise ValueError("function output requires the complete function body slot")
+    if optional:
+        task._optional_signatures = (_signature(fn), signature)
+        return
     task._function_signatures = (_signature(fn), signature)
     for instruction in (
         "Replace only the body without repeating the header.",
@@ -170,8 +173,9 @@ def attach(project, queue, leaves, cases, traces, root):
             task._stages = tuple(
                 " ".join(plan.steps[i : i + width]) for i in range(0, len(plan.steps), width)
             )
-        if plan.output == "function":
-            _use_function(root, task, project.clarifications[key].signature)
+        if plan.output != "body":
+            _use_function(root, task, project.clarifications[key].signature,
+                          optional=plan.output == "body-or-function")
         task.contract.context += "\n" + "\n".join(
             [
                 "State: " + plan.state,

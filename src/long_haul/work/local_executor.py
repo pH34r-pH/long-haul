@@ -40,6 +40,7 @@ class LocalTask(BaseModel):
     _worker: WorkerProfile | None = PrivateAttr(None)
     _stages: tuple[str, ...] = PrivateAttr(())
     _plan_first: bool = PrivateAttr(False)
+    _optional_signatures: tuple[str, str] | None = PrivateAttr(None)
     _function_signatures: tuple[str, str] | None = PrivateAttr(None)
     revision: str
     contract: WorkContract
@@ -193,7 +194,7 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
 
         core = focus(core, task._functions)
     return TaskContext(specification, core, evidence, task.research, targets, slot, task._plan_first,
-                       task._function_signatures, task._stages)
+                       task._function_signatures, task._stages, optional_signatures=task._optional_signatures)
 
 
 def _request(context, mode, task, session_factory, attempt, deadline, supplied, origin):
