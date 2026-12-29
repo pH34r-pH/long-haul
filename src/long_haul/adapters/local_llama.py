@@ -98,7 +98,9 @@ def _cuda_devices(strategy: str, devices: str | None) -> list[str]:
 
 
 def _server_config(binary, model, port, strategy, devices, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS,
-                   *, context: int = CONTEXT):
+                   *, context: int = CONTEXT, cpu_mmap: bool = False):
+    if cpu_mmap and strategy != "cpu":
+        raise ValueError("CPU mmap requires the CPU strategy")
     single = strategy == "single-cuda"
     if not single and options != _DEFAULT_CUDA_OPTIONS:
         raise ValueError("expert placement, MTP depth, KV cache and expert I/O overrides require --profile single-cuda")
@@ -106,7 +108,10 @@ def _server_config(binary, model, port, strategy, devices, options: SingleCudaOp
             "--no-webui", "-c", str(context), "-np", "1", "--no-context-shift", "--no-warmup",
             "--jinja", "--reasoning", "off", "--cache-ram", "0", "--fit", "off", "-t", "6"]
     if strategy == "cpu":
-        return [*args, "--device", "none", "-ngl", "0"], [], {}
+        args += ["--device", "none", "-ngl", "0"]
+        if cpu_mmap:
+            args += ["--no-repack", "--load-mode", "mmap", "-b", "64", "-ub", "64"]
+        return args, [], {}
     resources = _cuda_devices(strategy, devices)
     layers = options.cpu_moe_layers
     if layers is None:
@@ -216,7 +221,8 @@ def _ready_server(args, env, log_path: Path, adapter: LlamaServerAdapter, port: 
 
 @contextmanager
 def local_completion(*, binary: Path, model: Path, strategy: str, devices: str | None,
-                     out: Path, deadline: float, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS) -> Iterator[LocalCompletion]:
+                     out: Path, deadline: float, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS,
+                     cpu_mmap: bool = False) -> Iterator[LocalCompletion]:
     if strategy not in PROFILES:
         raise ValueError(f"unknown local profile {strategy}")
     binary, model = binary.resolve(strict=True), model.resolve(strict=True)
@@ -227,7 +233,8 @@ def local_completion(*, binary: Path, model: Path, strategy: str, devices: str |
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
             port = reserve.getsockname()[1]
-        args, resources, placement_env = _server_config(binary, model, port, strategy, devices, options)
+        args, resources, placement_env = _server_config(binary, model, port, strategy, devices, options,
+                                                        cpu_mmap=cpu_mmap)
         env = _probe_environment("nt", os.environ) | _device_environment(
             {"cuda_visible_devices": ",".join(resources) if resources else "-1"}) | placement_env
         shards = {path.name: _digest(path) for path in _shards(model)}

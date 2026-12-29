@@ -108,6 +108,33 @@ Use a fresh admission when changing the output setting.
 
 ### Prepare for a measured worker
 
+Two experimental presets carry the observations from the nine planned
+tasks per format in the local project 05 comparison. Use the same
+`--worker` for preparation and for `plan`, `submit` or `chat` with
+the approved admission. Supply the matching server and GGUF yourself.
+
+| Worker | Body accepted | Function accepted | Default and launch settings |
+| --- | --- | --- | --- |
+| `kolibri` | 9/9 | 8/9 | Body, Kolibri 1 IQ1_S on CPU, mmap without repack, batch and microbatch 64 |
+| `ministral` | 8/9 | 9/9 | Function, Ministral 3 8B Instruct 2512 Q4_K_M on one CUDA device, q8_0 KV, no MTP or CPU experts |
+
+```powershell
+long-haul local prepare --repo $repo --kit $kit --admission $base `
+  --clarifications $notes --design $design --worker kolibri --out $review
+# Inspect and approve the prepared project before launching it.
+long-haul local plan --repo $repo --kit $kit --worker kolibri `
+  --admission "$review/prepared.json" --llama-server $server --model $gguf
+```
+
+Both presets require a fresh `focused` design at preparation. Explicit
+task formats win. Neither preset enables staged drafting or grants
+scheduler qualification. The runner checks the prepared comparison,
+then checks the actual artifact key, server build and strategy before
+generation. See [the pinned observations](../src/long_haul/local_presets.py)
+for exact identities. For Ministral choose `--devices 1` to reproduce
+the trial's device selection or omit it for device 0. Keep manual
+`--profile` and tuning flags separate from presets.
+
 Use `--worker-profile worker.json` with `local prepare` and a fresh
 `focused` design. This optional input is an owner-reviewed summary of
 prior runs. Copy `artifact_key`, `profile_id` and `runtime.build_id`

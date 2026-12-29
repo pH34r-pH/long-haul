@@ -13,6 +13,7 @@ from pydantic import Field
 from .local_executor import _json
 from .local_handoff import Example, Text, digest, load_record
 from .local_specified import _Strict, _validate
+from .local_worker import WorkerProfile, adapt
 
 
 class Clarification(_Strict):
@@ -248,7 +249,7 @@ def enrich(project, queue, leaves):
 
 
 def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | None, design: Path | None = None,
-            worker_profile: Path | None = None):
+            worker_profile: Path | WorkerProfile | None = None):
     from .local_project import Project, compile_project
 
     raw = load_record(admission)
@@ -260,9 +261,8 @@ def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | N
     if design:
         raw = {**raw, "design": load_record(design)}
     if worker_profile:
-        from .local_worker import WorkerProfile, adapt
-
-        worker = WorkerProfile.model_validate(load_record(worker_profile))
+        worker = (worker_profile if isinstance(worker_profile, WorkerProfile)
+                  else WorkerProfile.model_validate(load_record(worker_profile)))
         raw = {**raw, "design": adapt(raw.get("design"), worker)}
     project = Project.model_validate(raw)
     git.require_commit(project.revision)

@@ -298,7 +298,10 @@ class Conversation:
 
 
 def chat(args, out, session):
+    from .local_presets import require_worker
+
     binding = read_admission(args.admission) if args.admission else None
+    require_worker(args.worker, binding)
     conversation = Conversation(
         LocalGit(args.repo), out, session, binding=binding, kit=args.kit, checker=args.check, resume=args.resume
     )

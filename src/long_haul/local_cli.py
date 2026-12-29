@@ -9,7 +9,8 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from .adapters.local_llama import PROFILES, SingleCudaOptions
+from .adapters.local_llama import PROFILES
+from .local_presets import WORKERS, launch, measured, require_worker
 from .work.local_context import MODES
 
 
@@ -17,7 +18,9 @@ def add_commands(parent) -> None:
     local = parent.add_parser("local", help="implement and evaluate a local task on Windows")
     sub = local.add_subparsers(dest="action", required=True)
     review = sub.add_parser("prepare", help="inspect a pinned project and prepare an owner-reviewable admission")
-    review.add_argument("--worker-profile", type=Path, help="reviewed focused task comparisons for one worker")
+    choice = review.add_mutually_exclusive_group()
+    choice.add_argument("--worker", choices=WORKERS, help="use an experimental measured worker")
+    choice.add_argument("--worker-profile", type=Path, help="reviewed focused task comparisons for one worker")
     for name in ("repo", "kit", "admission", "out", "clarifications", "design"):
         review.add_argument("--" + name, type=Path, required=name not in ("clarifications", "design"))
     waiting = sub.add_parser("wait", help="wait for an existing plan job or read its result")
@@ -31,7 +34,11 @@ def add_commands(parent) -> None:
         command = sub.add_parser(action, help=description)
         command.add_argument("--llama-server", type=Path, required=True)
         command.add_argument("--model", type=Path, required=True, help="GGUF file or first shard")
-        command.add_argument("--profile", choices=PROFILES, default="resident-mtp2")
+        target = command.add_mutually_exclusive_group()
+        target.add_argument("--profile", choices=PROFILES, help="manual strategy (default resident-mtp2)")
+        command.set_defaults(worker=None)
+        if action in ("plan", "submit", "chat"):
+            target.add_argument("--worker", choices=WORKERS, help="launch the worker selected during preparation")
         command.add_argument("--devices", help="select CUDA device IDs; defaults to 0 for single-cuda or 0,1 for a pair")
         command.add_argument("--cpu-moe-layers", type=int, choices=range(33), metavar="0-32",
                              help="single-cuda: host-backed expert layers (default 32; 0 keeps experts on GPU)")
@@ -87,6 +94,7 @@ def _plan(args, out, session):
     from .work.local_specified import run_plan
 
     admission = read_admission(args.admission)
+    require_worker(args.worker, admission)
     response = ProjectReply if isinstance(admission, Project) else Reply
     reply = response.model_validate(load_record(args.reply)) if args.reply else None
     with ExitStack() as stack:
@@ -102,7 +110,7 @@ def _inspect(args, out):
 
     if args.action == "prepare":
         report = prepare(LocalGit(args.repo), args.admission, args.kit, out, args.clarifications, args.design,
-                         args.worker_profile)
+                         measured(args.worker) if args.worker else args.worker_profile)
         print(json.dumps(report, ensure_ascii=True))
         return int(bool(report["findings"]))
     code, job = wait(out, args.timeout)
@@ -123,6 +131,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         if args.action in ("prepare", "wait"):
             return _inspect(args, out)
+        strategy, devices, options, cpu_mmap = launch(args)
         if args.action == "run":
             task = LocalTask.model_validate_json(args.task.read_bytes())
             git = LocalGit(args.repo)
@@ -135,12 +144,10 @@ def run(args: argparse.Namespace) -> int:
         if args.action == "demo":
             git, task = demo(out / "demo-source")
 
-        cuda_options = SingleCudaOptions(cpu_moe_layers=args.cpu_moe_layers, draft_depth=args.draft_depth,
-                                         kv_cache=args.kv_cache, expert_io=args.expert_io)
-
         def session(attempt, deadline):
-            return local_completion(binary=args.llama_server, model=args.model, strategy=args.profile,
-                                    devices=args.devices, out=attempt, deadline=deadline, options=cuda_options)
+            return local_completion(binary=args.llama_server, model=args.model, strategy=strategy,
+                                    devices=devices, out=attempt, deadline=deadline, options=options,
+                                    cpu_mmap=cpu_mmap)
 
         if args.action == "chat":
             from .local_chat import chat

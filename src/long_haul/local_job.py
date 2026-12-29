@@ -27,6 +27,7 @@ def _arguments(args, folder):
         "llama_server",
         "model",
         "profile",
+        "worker",
         "devices",
         "cpu_moe_layers",
         "draft_depth",
