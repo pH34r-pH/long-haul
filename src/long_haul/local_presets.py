@@ -49,18 +49,23 @@ def launch(args):
     )
     if not args.worker:
         return args.profile or "resident-mtp2", args.devices, options, False
-    strategy = measured(args.worker).profile_id
-    if options != SingleCudaOptions() or (
-        strategy == "cpu" and args.devices is not None
-    ):
+    if options != SingleCudaOptions():
+        raise ValueError("experimental worker settings conflict with manual launch overrides")
+    return worker_launch(args.worker, args.devices)
+
+
+def worker_launch(name: str, devices: str | None):
+    """Share launch flags between admitted work and direct provider conversations."""
+    strategy = measured(name).profile_id
+    if strategy == "cpu" and devices is not None:
         raise ValueError(
             "experimental worker settings conflict with manual launch overrides"
         )
     if strategy == "cpu":
-        return strategy, None, options, True
+        return strategy, None, SingleCudaOptions(), True
     return (
         strategy,
-        args.devices,
+        devices,
         SingleCudaOptions(cpu_moe_layers=0, draft_depth=0, kv_cache="q8_0"),
         False,
     )

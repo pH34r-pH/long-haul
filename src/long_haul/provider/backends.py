@@ -14,6 +14,7 @@ from pathlib import Path
 from ..adapters.llama_cpp import _device_environment, _probe_environment
 from ..adapters.llama_server import _read_json
 from ..adapters.local_llama import SingleCudaOptions, _server_config
+from ..local_presets import WORKERS, worker_launch
 from .config import LlamaServerBackend, ModelEntry, ReadinessCheck
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -110,10 +111,14 @@ def launch_spec(entry: ModelEntry, port: int, key_file: Path, api_key: str) -> L
             resources = backend.devices.split(",") if backend.devices else []
             placement: dict[str, str] = {}
         else:
-            options = SingleCudaOptions(cpu_moe_layers=backend.cpu_moe_layers, draft_depth=backend.draft_depth,
-                                        kv_cache=backend.kv_cache)
-            argv, resources, placement = _server_config(backend.server, backend.model, port, backend.profile,
-                                                        backend.devices, options, context=entry.context)
+            if backend.profile in WORKERS:
+                profile, devices, options, mmap = worker_launch(backend.profile, backend.devices)
+            else:
+                profile, devices, mmap = backend.profile, backend.devices, False
+                options = SingleCudaOptions(cpu_moe_layers=backend.cpu_moe_layers, draft_depth=backend.draft_depth,
+                                            kv_cache=backend.kv_cache)
+            argv, resources, placement = _server_config(backend.server, backend.model, port, profile,
+                                                        devices, options, context=entry.context, cpu_mmap=mmap)
         argv = [*argv, "--api-key-file", str(key_file), *backend.extra_args]
         environment = _probe_environment("nt" if os.name == "nt" else "posix", dict(os.environ))
         if backend.library_path:
@@ -122,7 +127,7 @@ def launch_spec(entry: ModelEntry, port: int, key_file: Path, api_key: str) -> L
                                                    *filter(None, [environment.get(search)])])
         if resources:
             environment |= _device_environment({"cuda_visible_devices": ",".join(resources)})
-        elif backend.profile == "cpu":
+        elif backend.profile in ("cpu", "kolibri"):
             environment["CUDA_VISIBLE_DEVICES"] = "-1"
         return Launch(argv, environment | placement, None, "/health")
     values = {"{port}": str(port), "{context}": str(entry.context)}
