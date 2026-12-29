@@ -91,3 +91,16 @@ def test_partial_body_is_ineligible(tmp_path):
     task = SimpleNamespace(slot=LinesSlot(kind="lines", path="a.py", start=3, end=3))
     with pytest.raises(ValueError, match="complete function body"):
         _use_function(tmp_path, task, "f(x: int) -> int")
+
+
+@pytest.mark.parametrize("indent", ["    ", "\t"])
+def test_multiline_docstring_survives_slot_materialization(indent):
+    import ast
+
+    source = 'def f(n):\n    """Cost in \u20ac.\n    \n    Keep this whitespace.\n    """\n    return n'
+    core = [Source("x.py", "def f(n):\r\n" + indent + "pass\r\n")]
+    slot = resolve_slot(LinesSlot(kind="lines", path="x.py", start=2, end=2), core)
+    body = body_only(source, "f(n)", "f(n: int) -> int", indent=indent)
+    edit = slot.materialize(body)["edits"][0]
+    restored = "def f(n):\n" + edit["after"]
+    assert ast.dump(ast.parse(restored)) == ast.dump(ast.parse(source))

@@ -42,6 +42,13 @@ def body_only(source: str, expected: str, typed: str, *, indent: str = "    ") -
             [first.lineno] + [d.lineno for d in getattr(first, "decorator_list", [])]
         )
         lines = source.splitlines(keepends=True)
+        # A whitespace-only line inside a docstring is data. Encode its
+        # literal before dedent normalizes blank lines, then check the full AST.
+        doc = ast.get_docstring(node, clean=False)
+        if doc is not None and first.end_lineno > first.lineno:
+            start = lines[first.lineno - 1].encode()[: first.col_offset].decode()
+            end = lines[first.end_lineno - 1].encode()[first.end_col_offset :].decode()
+            lines[first.lineno - 1 : first.end_lineno] = [start + repr(doc) + end]
         block = "".join(lines[line - 1 :])
         if first.lineno == line and block[: first.col_offset].strip():
             block = block.encode()[first.col_offset :].decode()
