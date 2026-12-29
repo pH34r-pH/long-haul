@@ -152,6 +152,46 @@ def test_no_implicit_scaffold():
         Algorithm(**raw, scaffold="grouped")
 
 
+def test_public_review_requires_one_answer_and_complete_source_coverage():
+    from long_haul.work.local_handoff import Example
+    from long_haul.work.local_scaffold_review import suggest
+
+    def row(value, given="([], 1)"):
+        return Example(case="CASE-001", given=given, expected=repr(value))
+
+    source = [row([[1, 2], [], [1]])]
+    target = [row([1, 1, 2], "[],1")]
+    assert suggest(grouped(), source, target) == {"traversal": "by_depth"}
+    assert suggest(grouped(), source, [row([1, 2, 1])]) == {"traversal": "by_group"}
+    assert suggest(grouped(), source, [row([1, 2, True])]) is None
+    assert suggest(grouped(), source, target + [row([], "([], 2)")]) is None
+    assert suggest(grouped(), [row([[1, 2]])], [row([1, 2])]) is None
+    assert suggest(grouped(), [row([])], [row([])]) is None
+
+
+def test_block_review_never_breaks_ties_or_ignores_conflicts():
+    from long_haul.work.local_handoff import Example
+    from long_haul.work.local_scaffold_review import suggest
+
+    def row(inputs, expected):
+        return Example(case="CASE-001", given=repr(inputs), expected=repr(expected))
+
+    scaffold = grouped("list[tuple[int, int, int]]")
+    source = [row(1, [[3, 4]])]
+    result = [row(1, [(0, 4, 3)])]
+    assert suggest(scaffold, source, result) is None
+    source.append(row(2, [[1, 2, 3, 4], [5, 6]]))
+    result.append(row(2, [(0, 4, 1), (0, 3, 2), (1, 6, 5)]))
+    assert suggest(scaffold, source, result) == {
+        "layout": "outside_in",
+        "label": "zero_based",
+        "field_1": "right_1",
+        "field_2": "left_1",
+    }
+    assert suggest(scaffold, source, [row(1, [(0, 3, 4)]), result[1]]) is None
+    assert suggest(scaffold, [row(1, [[3]]), source[1]], result) is None
+
+
 @pytest.mark.skipif(
     not os.getenv("SPECIFIED_DEVELOPMENT_KIT"), reason="trusted kit needed"
 )
@@ -183,7 +223,9 @@ def test_admission_binds_scaffold_to_direct_source():
     }
     kit = Path(os.environ["SPECIFIED_DEVELOPMENT_KIT"])
     binding = Project.model_validate(data)
-    _, queue, _, _ = compile_project(fixtures / "project", binding, kit)
+    report = {}
+    _, queue, _, _ = compile_project(fixtures / "project", binding, kit, report=report)
+    assert "suggested_answer" not in report["scaffolds"][target]
     assert queue[target]._scaffold.helper == "select_today"
     assert _brief(binding, target).scaffold_choices == queue[target]._scaffold.choices()
     assert queue[source]._scaffold is None

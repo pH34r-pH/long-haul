@@ -187,6 +187,13 @@ The source must return `list[list[T]]`. The target shape determines the choices.
   items of the current block. Positions may repeat.
 
 The scaffold takes precedence over the worker's usual output format.
+Preparation includes a `suggested_answer` when every public target input
+has a matching source example and exactly one selection fits them all.
+This comparison uses public literals alone. Ambiguous, incomplete or
+inconsistent examples yield no suggestion. The owner can inspect and
+submit the suggestion in a reply to an escalation. Preparation never
+applies it automatically or discloses it in the worker prompt.
+
 Only the declared choices are accepted from the worker, reviewer or
 saved answer. The route records the choices and the rendered function.
 The original file slot, attempt budgets and all acceptance checks still

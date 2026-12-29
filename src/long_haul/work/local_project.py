@@ -233,8 +233,12 @@ def compile_project(root, project, kit, *, report=None, suggest_boundaries=None,
                 attach(project, queue, leaves, cases, traces, root)
                 if report is not None:
                     from .local_order import order_warnings
+                    from .local_scaffold_review import review_scaffolds
 
-                    warnings = order_warnings(project.design.tasks, _public_seeds(project, leaves))
+                    public = _public_seeds(project, leaves)
+                    if scaffolds := review_scaffolds(project, queue, public):
+                        report["scaffolds"] = scaffolds
+                    warnings = order_warnings(project.design.tasks, public)
                     if warnings:
                         report["order_warnings"] = warnings
                 _private_checks(project, queue, final_checks, task_checks)
