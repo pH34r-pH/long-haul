@@ -592,3 +592,25 @@ Make the intended calls explicit. The host only applies the approved
 span. Judge results by the final cumulative evidence. Extra detail can
 also distract a small worker, so compare against ordinary admissions
 before adopting this step for a workload.
+
+## Repair after a public example fails
+
+When a focused Python task fails its own generated public check and has
+another attempt available, the executor replays the reviewed examples on
+the rejected Git revision in a fresh Windows AppContainer. It tries shorter
+argument representations first, preserving review order on ties. It records
+the revision, public predicate and first reproducible mismatch in the
+attempt's repair.json. A null example means replay provided no usable hint.
+
+The next prompt uses the original specification and one public input,
+expected value and observed literal or exception class. The observation
+is untrusted. Scaffold retries retain the rejected choices. If replay is
+unavailable or ambiguous the supervisor falls back to failed case IDs
+and the previous edit. No private checks, traceback or exception messages
+feed this probe. Reviewer answers and deterministic solutions still run
+once. The probe spends the existing wall budget and cannot grant acceptance.
+
+Supervised focused Python retries that change only formatting, comments
+or function docstrings stop as repeated edits. Changed implementations
+still run through all required checks. A failed private check still goes
+to review.
