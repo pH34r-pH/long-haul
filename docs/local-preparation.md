@@ -284,7 +284,10 @@ booleans, lists and dictionaries. The generator considers up to 128 sites
 and requests at most 64 examples per task. It proposes up to the requested
 one to eight distinct new inputs. For lists of tuples it can pair a row
 with an otherwise identical copy whose first differing field is blank.
-It also tries duplicates, integer boundaries and empty strings. A task without usable seeds can receive fewer proposals or none.
+It also tries duplicates, integer boundaries and empty strings. For text,
+it can preserve the prefix and substitute a non-ASCII letter or digit,
+insert a space on a blank line or replace an internal slash with a
+backslash. A task without usable seeds can receive fewer proposals or none.
 Keep the worksheet and its generator version. Regenerating on another
 version can give different inputs.
 
@@ -307,7 +310,9 @@ $prepared = Join-Path $checked 'prepared.json'
 
 Suggestions alone leave admission unchanged. Importing an answered
 worksheet checks the revision and admission digest, appends the approved
-cases to their operations and validates the new admission. Treat the
+cases to their operations and validates the new admission. For tasks
+with output rules and no operation, approved inputs instead join the
+public clarification examples, subject to the same eight-example limit. Treat the
 whole edited worksheet as owner input. The digest identifies its base
 and does not authenticate the edits. Approve at least one input and keep
 at most eight boundaries in total per operation. The model sees approved

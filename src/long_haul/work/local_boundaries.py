@@ -37,9 +37,14 @@ def approve(project, answers):
             if case.expected is None:
                 continue
             plan = project.design and project.design.tasks.get(key)
-            if not plan or not plan.operation:
-                raise ValueError(f"approved boundaries require an operation for {key}")
-            rows = raw["design"]["tasks"][key]["operation"]["boundaries"]
+            if plan and plan.operation:
+                rows = raw["design"]["tasks"][key]["operation"]["boundaries"]
+            elif plan and plan.rules and key in (project.clarifications or {}):
+                rows = raw["clarifications"][key]["examples"]
+            else:
+                raise ValueError(
+                    f"approved boundaries require an operation or output rules for {key}"
+                )
             if any(row["given"] == case.given for row in rows):
                 raise ValueError(f"duplicate boundary input for {key}")
             rows.append(case.model_dump(exclude={"reason"}))
@@ -74,6 +79,24 @@ def _blank_pairs(rows):
             for i, item in enumerate(row[:8]):
                 if isinstance(item, str) and item:
                     yield [(*row[:i], "", *row[i + 1 :]), row]
+
+
+def _text_probes(text):
+    """Keep a valid prefix while changing one internal character or delimiter."""
+    if "\n\n" in text:
+        yield "spaced blank line", text.replace("\n\n", "\n \n", 1)
+    pos = text.rfind("/")
+    if 0 < pos < len(text) - 1:
+        yield "embedded backslash", text[:pos] + "\\" + text[pos + 1 :]
+    if text.isascii():
+        for name, test, replacement in (
+            ("non-ASCII letter after prefix", str.isalpha, "é"),
+            ("non-ASCII digit after prefix", str.isdigit, "٢"),
+        ):
+            for i, char in enumerate(text[1:], 1):
+                if test(char):
+                    yield name, text[:i] + replacement + text[i + 1 :]
+                    break
 
 
 def _variant(st, value):
@@ -119,6 +142,21 @@ def _candidates(h, examples, limit):
         return []
     groups = defaultdict(list)
 
+    for case, args, path, value in sites:
+        if isinstance(value, str):
+            for reason, changed in _text_probes(value):
+                given = repr(_replace(args, path, changed))
+                if given not in known and len(given) <= 1024:
+                    known.add(given)
+                    groups[reason].append(
+                        {
+                            "case": case,
+                            "given": given,
+                            "expected": None,
+                            "reason": reason,
+                        }
+                    )
+
     @h.settings(
         max_examples=64,
         database=None,
@@ -153,6 +191,10 @@ def _candidates(h, examples, limit):
         "blank first",
         "duplicate rows",
         "int",
+        "spaced blank line",
+        "embedded backslash",
+        "non-ASCII letter after prefix",
+        "non-ASCII digit after prefix",
         "empty text",
         "list",
         "str",
