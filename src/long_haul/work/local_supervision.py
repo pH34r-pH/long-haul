@@ -245,6 +245,10 @@ def supervise(
             break
         key = request["task"]
         # Consume each style at most once per task, skipping guidance when no hint applies.
+        # For independently gated projects, hand a persistent blocker back to
+        # the supervising agent or human after one local continuation.
+        if getattr(design, "task_checks", None) and key in remaining:
+            break
         choices = remaining.setdefault(key, iter(styles))
         try:
             reply = _review(folder, result, binding, choices)

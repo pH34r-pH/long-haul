@@ -296,9 +296,81 @@ def test_project_lease_lazy_shared_and_released(tmp_path):
 
 
 @pytest.mark.skipif(not KIT or os.name != "nt", reason="Needs Windows and trusted kit")
-def test_independent_gate_rewinds_then_rechecks_and_binds_receipt(project, tmp_path, scripted_session):
+@pytest.mark.parametrize("early", [False, True])
+def test_independent_gate_rewinds_then_rechecks_and_binds_receipt(project, tmp_path, scripted_session, early):
     from long_haul.work.local_handoff import load_record
     from long_haul.work.local_supervision import _review
+
+    git, binding, details = _gate_setup(project, tmp_path, early)
+    incorrect = SOLUTIONS.copy()
+    incorrect[3] = "if keys == ['SENT' + 'INEL']: return []\n" + SOLUTIONS[3]
+    replies = iter(incorrect[:4 if early else 6] + SOLUTIONS[3:])
+    session, prompts = scripted_session(replies)
+
+    def run(folder, **kwargs):
+        folder.mkdir()
+        return sd.run_plan(
+            git, binding, folder, kit=Path(KIT), session_factory=session,
+            record_review_inputs=True, **kwargs,
+        )
+
+    prior = tmp_path / "first"
+    failed = run(prior)
+    assert failed["disposition"] == "REJECTED" and "verification" not in failed
+    assert failed["completed"] == ORDER[:3]
+    if not early:
+        assert failed["gaps"] == []
+    request = failed["escalation"]
+    if early:
+        assert request["failed_cases"] == ["@task/dependencies/T002"]
+        assert request["reason"] == "task_review"
+        assert request["brief"]["signature"] == details[ORDER[3]]["signature"]
+        assert not (prior / ORDER[4]).exists() and not (prior / "adversarial.json").exists()
+    else:
+        assert request["failed_cases"] == ["@adversarial/dependencies/T002"]
+    assert _review(prior, failed, binding, ("neutral",)) is None
+    assert "SENTINEL" not in json.dumps(failed) + (prior / "review-inputs.json").read_text()
+    reply = ProjectReply(request_id=request["request_id"], guidance="Revisit the eligibility filter.")
+    folder = tmp_path / "run"
+    result = run(folder, resume=prior, reply=reply)
+    assert len(prompts) == (7 if early else 9)
+    assert all("SENTINEL" not in p and "RESERVE" not in p for p in prompts)
+    assert result["disposition"] == "ACCEPTED"
+    assert result["verification"]["adversarial_examples"] == 6
+    local_job._publish(tmp_path / "job.json", {"job_id": "job"})
+    local_job._publish(
+        tmp_path / "finished.json",
+        {"job_id": "job", "exit_code": 0, "result_sha256": digest(result)},
+    )
+    assert local_job.wait(tmp_path, 0)[0] == 0
+    if early:
+        _check_private_evidence(tmp_path, folder, result)
+    path = folder / "adversarial.json"
+    receipt = load_record(path)
+    for change in ({"revision": failed["candidate_commit"]}, {"results": {}},
+                   {"results": dict.fromkeys(ORDER, "UNKNOWN")}):
+        local_job._publish(path, {**receipt, **change})
+        with pytest.raises(ValueError, match="adversarial evidence"):
+            local_job.wait(tmp_path, 0)
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        local_job.wait(tmp_path, 0)
+
+def _check_private_evidence(tmp_path, folder, result):
+    from long_haul.work.local_handoff import load_record
+
+    assert result["verification"]["task_examples"] == 6
+    path = folder / ORDER[1] / "task-check.json"
+    original = load_record(path)
+    for change in ({"revision": "other"}, {"state": "UNKNOWN"}, {"task": ORDER[2]}):
+        local_job._publish(path, {**original, **change})
+        with pytest.raises(ValueError, match="task evidence"):
+            local_job.wait(tmp_path, 0)
+    local_job._publish(path, original)
+
+
+def _gate_setup(project, tmp_path, early):
+    from long_haul.work.local_handoff import load_record
 
     repo = tmp_path / "repo"
     shutil.copytree(FIXTURES / "project", repo)
@@ -320,48 +392,10 @@ def test_independent_gate_rewinds_then_rechecks_and_binds_receipt(project, tmp_p
         k: [{"case": details[k]["examples"][0]["case"], "given": given, "expected": expected}]
         for k, (given, expected) in zip(ORDER, private)
     }
+    if early:
+        design["task_checks"] = design["adversarial"]
+        design["adversarial"] = json.loads(json.dumps(design["task_checks"]).replace("SENTINEL", "RESERVE"))
     data = project.model_dump()
     data.update(revision=git.run("rev-parse", "HEAD").decode().strip(), design=design, clarifications=details)
     binding = Project.model_validate(data)
-    incorrect = SOLUTIONS.copy()
-    incorrect[3] = "if keys == ['SENT' + 'INEL']: return []\n" + SOLUTIONS[3]
-    replies = iter(incorrect + SOLUTIONS[3:])
-    session, prompts = scripted_session(replies)
-
-    def run(folder, **kwargs):
-        folder.mkdir()
-        return sd.run_plan(
-            git, binding, folder, kit=Path(KIT), session_factory=session,
-            record_review_inputs=True, **kwargs,
-        )
-
-    prior = tmp_path / "first"
-    failed = run(prior)
-    assert failed["disposition"] == "REJECTED" and "verification" not in failed
-    assert failed["gaps"] == [] and failed["completed"] == ORDER[:3]
-    request = failed["escalation"]
-    assert request["failed_cases"] == ["@adversarial/dependencies/T002"]
-    assert _review(prior, failed, binding, ("neutral",)) is None
-    assert "SENTINEL" not in json.dumps(failed) + (prior / "review-inputs.json").read_text()
-    reply = ProjectReply(request_id=request["request_id"], guidance="Revisit the eligibility filter.")
-    folder = tmp_path / "run"
-    result = run(folder, resume=prior, reply=reply)
-    assert len(prompts) == 9 and all("SENTINEL" not in p for p in prompts)
-    assert result["disposition"] == "ACCEPTED"
-    assert result["verification"]["adversarial_examples"] == 6
-    local_job._publish(tmp_path / "job.json", {"job_id": "job"})
-    local_job._publish(
-        tmp_path / "finished.json",
-        {"job_id": "job", "exit_code": 0, "result_sha256": digest(result)},
-    )
-    assert local_job.wait(tmp_path, 0)[0] == 0
-    path = folder / "adversarial.json"
-    receipt = load_record(path)
-    for change in ({"revision": failed["candidate_commit"]}, {"results": {}},
-                   {"results": dict.fromkeys(ORDER, "UNKNOWN")}):
-        local_job._publish(path, {**receipt, **change})
-        with pytest.raises(ValueError, match="adversarial evidence"):
-            local_job.wait(tmp_path, 0)
-    path.unlink()
-    with pytest.raises(FileNotFoundError):
-        local_job.wait(tmp_path, 0)
+    return git, binding, details

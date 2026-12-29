@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from pydantic import Field, model_serializer, model_validator
 
 from .contracts import AcceptancePredicate
+from .local_flow import Flow
 from .local_handoff import Example, Text, _Record
 from .local_retrieval import Source
 from .local_worker import WorkerProfile
@@ -37,12 +38,15 @@ class Operation(_Record):
     fields: dict[Text, list[Text]] = Field(default_factory=dict, max_length=12)
     source: Text | None = None
     source_fields: list[Text] = Field(default_factory=list, max_length=32)
+    flow: Flow | None = None
     boundaries: list[Example] = Field(min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def consistent(self):
         if len(set(self.requires)) != len(self.requires):
             raise ValueError("duplicate required prerequisite")
+        if self.flow and not self.source_fields:
+            raise ValueError("flow requires labeled source rows")
         if self.source_fields and not self.source:
             raise ValueError("source_fields require a source helper")
         if self.kind == "sort" and self.order != "specified":
@@ -52,7 +56,7 @@ class Operation(_Record):
     @model_serializer(mode="wrap")
     def _record(self, handler):
         record = handler(self)
-        for key in ("fields", "source", "source_fields"):
+        for key in ("fields", "source", "source_fields", "flow"):
             if not getattr(self, key):
                 record.pop(key, None)
         return record
@@ -81,6 +85,8 @@ class Operation(_Record):
             if self.source_fields:
                 positions = _row_fields(helper.returns, self.source_fields)
                 lines.append(f"Each row returned by {helper.name}: {positions}.")
+            if self.flow:
+                lines.extend(self.flow.describe(self, helper.name))
         return lines
 
     def instructions(self):
@@ -118,15 +124,21 @@ class Algorithm(_Record):
         return data
 
 
+PrivateSuite = dict[str, Annotated[list[Example], Field(min_length=1, max_length=1024)]]
+
+
 class Design(_Record):
     mode: Literal["focused", "plan-first"]
     tasks: dict[str, Algorithm] = Field(min_length=1)
     worker: WorkerProfile | None = None
-    adversarial: dict[str, Annotated[list[Example], Field(min_length=1, max_length=1024)]] | None = None
+    adversarial: PrivateSuite | None = None
+    task_checks: PrivateSuite | None = None
     checkpoints: dict[str, list[Example]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def focused_worker(self):
+        if self.task_checks is not None and self.adversarial is None:
+            raise ValueError("task checks require a separate final adversarial suite")
         if self.worker and self.mode != "focused":
             raise ValueError("worker comparisons require focused mode")
         return self
@@ -138,6 +150,8 @@ class Design(_Record):
             record.pop("worker", None)
         if self.adversarial is None:
             record.pop("adversarial", None)
+        if self.task_checks is None:
+            record.pop("task_checks", None)
         if not self.checkpoints:
             record.pop("checkpoints", None)
         return record
@@ -344,6 +358,10 @@ def _apply_operation(project, key, task, leaf, functions, examples):
         lines.extend(f"Boundary {e.case}: {e.given} => {e.expected}" for e in operation.boundaries)
         task.contract.context += "\n" + "\n".join(lines)
         examples.extend(operation.boundaries)
+        if operation.flow and (matrix := operation.flow.last_write):
+            if matrix.case not in leaf.tests:
+                raise ValueError("transition case is not owned by its task")
+            examples.extend(matrix.examples(operation, _definition(project.clarifications[key].signature)))
     return required
 
 

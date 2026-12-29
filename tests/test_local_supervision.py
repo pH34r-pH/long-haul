@@ -157,6 +157,7 @@ def test_unprepared_projects_cannot_use_reviewer(tmp_path):
         (3, ["a", "a", "a"], 2, "guided-then-neutral"),
         (2, ["a", "a", None], 2, "neutral-then-guided"),
         (3, ["a", "a"], 1, "neutral"),
+        (3, ["gated", "gated"], 1, "guided-then-neutral"),
     ],
 )
 def test_guidance_only_continuation_bounds_and_receipts(
@@ -172,6 +173,7 @@ def test_guidance_only_continuation_bounds_and_receipts(
         design=SimpleNamespace(
             mode="focused",
             worker=object(),
+            task_checks=keys[0] == "gated",
             tasks={
                 k + "/T001": SimpleNamespace(
                     steps=["Use ordered."], invariant="Take the first."

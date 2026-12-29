@@ -9,7 +9,14 @@ from itertools import product
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_serializer,
+    model_validator,
+)
 
 from .local_context import proposal
 
@@ -87,6 +94,30 @@ def digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+class Brief(_Record):
+    """Only the public material needed for an owner to guide a blocked producer."""
+
+    signature: Text
+    boundary: Text
+    steps: list[Text]
+    invariant: Text
+    helpers: list[Text]
+    examples: list[Example]
+
+
+def _brief(binding, key):
+    design = getattr(binding, "design", None)
+    if not design or not design.task_checks:
+        return None
+    note = binding.clarifications[key]
+    plan = design.tasks[key]
+    required = plan.operation.requires if plan.operation else []
+    return Brief(
+        signature=note.signature, boundary=note.boundary, steps=plan.steps, invariant=plan.invariant,
+        helpers=[binding.clarifications[k].signature for k in required], examples=note.examples[:2],
+    )
+
+
 class Review(_Record):
     run: str
     audience: Audience
@@ -101,6 +132,14 @@ class Review(_Record):
     candidate: str | None
     answers_sha256: str
     request_id: str = ""
+    brief: Brief | None = None
+
+    @model_serializer(mode="wrap")
+    def _record(self, handler):
+        record = handler(self)
+        if self.brief is None:
+            record.pop("brief", None)
+        return record
 
     @classmethod
     def issue(cls, binding, validators, key, summary, answers, result):
@@ -111,6 +150,7 @@ class Review(_Record):
         )
         request = cls(
             run=uuid.uuid4().hex,
+            brief=_brief(binding, key),
             audience=summary["audience"],
             admission=digest(binding.model_dump(mode="json")),
             validators=digest(validators),

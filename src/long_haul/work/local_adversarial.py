@@ -1,4 +1,4 @@
-"""Final, owner-supplied examples. Never put these programs in the task queue."""
+"""Private, owner-supplied examples. Never put these programs in the task queue."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ def _input(text):
     return repr(args if type(args) is tuple else (args,))
 
 
-def compile_checks(project, queue):
-    suite = project.design.adversarial
+def compile_checks(project, queue, *, early=False):
+    suite = project.design.task_checks if early else project.design.adversarial
     if suite.keys() != queue.keys() or sum(map(len, suite.values())) > 16384:
         raise ValueError("adversarial checks must cover every task within 16384 examples")
     scripts = {}
@@ -26,6 +26,8 @@ def compile_checks(project, queue):
             raise ValueError("adversarial case is not owned by its producer")
         used = {_input(e["given"]) for e in public["examples"]}
         used.update(_input(e.given) for e in project.design.checkpoints.get(key, ()))
+        if early:
+            used.update(_input(e.given) for e in project.design.adversarial[key])
         for example in examples:
             value = _input(example.given)
             if value in used:
@@ -71,6 +73,50 @@ def receipt(out, project, summary):
     if load_record(out / "adversarial.json") != expected:
         raise ValueError("missing or inconsistent adversarial evidence")
     return {
+        **(_task_receipt(out, project, summary) if project.design.task_checks else {}),
         "adversarial_sha256": digest(expected),
         "adversarial_examples": sum(map(len, suite.values())),
+    }
+
+def check_task(git, dest, key, program, admission, revision):
+    """Check one producer before its answer can enter the resumable prefix."""
+    from .local_executor import _json
+
+    try:
+        state = evaluate(git, revision, {key: program}).get(key)
+    except (OSError, RuntimeError, ValueError):
+        state = "UNKNOWN"
+    if state not in ("PASS", "FAIL"):
+        state = "UNKNOWN"
+    _json(dest / "task-check.json", {
+        "revision": revision, "admission": admission, "task": key, "state": state,
+    })
+    if state == "PASS":
+        return None
+    return {
+        "disposition": "REJECTED" if state == "FAIL" else "INCOMPLETE",
+        "stop_reason": "task_review",
+        "candidate_commit": revision,
+        "attempts": [{"evidence": [{"predicate_id": "@task/" + key, "state": state}]}],
+    }
+
+
+def _task_receipt(out, project, summary):
+    records = []
+    base = project.revision
+    for key in summary["completed"]:
+        dest = out / key
+        result = load_record(dest / "result.json")
+        record = load_record(dest / "task-check.json")
+        if result["base_commit"] != base or result["disposition"] != "ACCEPTED":
+            raise ValueError("inconsistent task evidence chain")
+        base = result["candidate_commit"]
+        if record != {"revision": base, "admission": summary["admission"], "task": key, "state": "PASS"}:
+            raise ValueError("inconsistent task evidence")
+        records.append(record)
+    if base != summary["candidate_commit"]:
+        raise ValueError("task evidence does not reach final revision")
+    return {
+        "task_checks_sha256": digest(records),
+        "task_examples": sum(map(len, project.design.task_checks.values())),
     }

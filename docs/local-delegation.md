@@ -118,6 +118,18 @@ response follows a checked rejection, the reviewer can use the earlier
 rejected function. Integration, checkpoint and unknown results return
 control to the caller.
 
+Projects with [per-task checks](local-preparation.md#check-each-producer-before-using-it)
+allow one automatic continuation per blocked task within the submission.
+The first applicable style wins. If the task still fails, the caller
+receives an escalation even when there are unused project rounds.
+A private gate failure goes directly to the caller. The request binds
+a public `brief` with the signature, boundary, plan steps, invariant,
+required helper signatures and up to two clarification examples.
+The agent that called `submit` can reason over that brief and send
+guidance using the request ID and run directory above. In human mode
+the operator makes the same decision. Long Haul never selects an
+external reasoning service or forwards private examples.
+
 When the [independent suite](local-preparation.md#require-independent-examples-before-acceptance)
 blocks acceptance, the caller receives an `adversarial_review` request.
 Inspect `adversarial.json` for the tested commit and producer outcomes.

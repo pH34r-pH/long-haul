@@ -225,11 +225,11 @@ def _trace(binding, graph, cases):
     }
 
 
-def _prepare(root, binding, kit, final_checks):
+def _prepare(root, binding, kit, final_checks, task_checks):
     if not isinstance(binding, Admission):
         from .local_project import compile_project
 
-        return compile_project(root, binding, kit, final_checks=final_checks)
+        return compile_project(root, binding, kit, final_checks=final_checks, task_checks=task_checks)
     gaps, graph, hashes, requirements, cases, plan, tasks = _documents(root, binding, kit)
     queue = _compile(binding, graph, requirements, cases, plan, tasks)
     return gaps, queue, hashes, _trace(binding, graph, cases)
@@ -386,6 +386,22 @@ def _run_current(git, current, dest, session_factory, record_review_inputs, supp
     return result
 
 
+def _record_public(root, gaps, trace, hashes, result, previous, dest):
+    evidence = _observations(trace, hashes, result)
+    report = gaps.build_report(root, evidence, previous)
+    _json(dest / "evidence.json", evidence)
+    _json(dest / "gaps.json", report)
+    return report
+
+
+def _localize(summary, trace, result, order):
+    from .local_design import localize
+
+    observations = result["attempts"][-1]["evidence"] if result["attempts"] else []
+    failed = [item["predicate_id"] for item in observations if item["state"] == "FAIL"]
+    summary["localization"] = localize(trace, failed, order)
+
+
 def run_plan(git: LocalGit, binding: Admission | Project, out: Path, *, kit: Path, session_factory, **options) -> dict:
     settings = _PlanOptions(**options)
     resume, reply, audience = settings.resume, settings.reply, settings.audience
@@ -394,8 +410,8 @@ def run_plan(git: LocalGit, binding: Admission | Project, out: Path, *, kit: Pat
     with tempfile.TemporaryDirectory(prefix="long-haul-spec-") as tmp:
         root = Path(tmp)
         git.materialize(base, root)
-        final_checks = {}
-        gaps, queue, hashes, trace = _prepare(root, binding, kit, final_checks)
+        final_checks, task_checks = {}, {}
+        gaps, queue, hashes, trace = _prepare(root, binding, kit, final_checks, task_checks)
         if not isinstance(binding, Admission):
             summary.update(kind=binding.kind, features=trace["features"], admission=digest(binding.model_dump(mode="json")))
         slots = _validate(git, binding, queue)
@@ -423,19 +439,18 @@ def run_plan(git: LocalGit, binding: Admission | Project, out: Path, *, kit: Pat
                 return _escalate(
                     out, summary, binding, validators, key, answers, {"stop_reason": "execution_error"}
                 )
-            evidence = _observations(trace, hashes, result)
-            report = gaps.build_report(root, evidence, previous)
-            previous = report
-            _json(dest / "evidence.json", evidence)
-            _json(dest / "gaps.json", report)
-            summary.update(disposition=result["disposition"], last_task=key, gaps=report["gaps"])
+            previous = _record_public(root, gaps, trace, hashes, result, previous, dest)
+            summary.update(disposition=result["disposition"], last_task=key, gaps=previous["gaps"])
             if result["disposition"] != "ACCEPTED":
-                from .local_design import localize
-
-                failed = [k for k, v in (evidence["results"] or {}).get("cases", {}).items() if v == "fail"]
-                summary["localization"] = localize(trace, failed, [*answers, key])
-
+                _localize(summary, trace, result, [*answers, key])
                 return _escalate(out, summary, binding, validators, key, answers, result)
+            if key in task_checks:
+                from .local_adversarial import check_task
+
+                failure = check_task(git, dest, key, task_checks[key], summary["admission"], result["candidate_commit"])
+                if failure:
+                    summary.update(disposition=failure["disposition"])
+                    return _escalate(out, summary, binding, validators, key, answers, failure)
             answers[key] = result["attempts"][-1]["route"]["answer"]
             _advance(git, binding, slots, key, base, result["candidate_commit"], summary["pending"])
             base = result["candidate_commit"]

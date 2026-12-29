@@ -339,6 +339,55 @@ task unless explicitly redirected. Check `resume_task` for the chosen
 target. Retained answers are revalidated and the suffix is rerun.
 Changing the design or expected outcomes requires a fresh admission.
 
+### Specify the rows a task consumes
+
+An operation with a required `source` and named `source_fields` can include a
+`flow` contract. For example, a planner can specify last-write-wins for
+an event log. Here the helper already filters invalid rows. The consumer
+keeps the first appearance order of the keys and replaces the full row
+on every update.
+
+```json
+{
+  "kind": "group",
+  "order": "input",
+  "requires": ["records/T001"],
+  "source": "records/T001",
+  "fields": {"events": ["experiment", "trial", "status"]},
+  "source_fields": ["experiment", "trial", "status"],
+  "flow": {
+    "consume": "all",
+    "key": ["experiment", "trial"],
+    "last_write": {
+      "case": "CASE-001",
+      "argument": "events",
+      "field": "status",
+      "states": ["ok", "fail", "skip"],
+      "given": "([('pilot', 1, 'ok'), ('extra', 0, 'fail')], 4)"
+    }
+  },
+  "boundaries": [{"case": "CASE-001", "given": "([], 0)", "expected": "[]"}]
+}
+```
+
+Use `consume: all` when all helper rows contribute and `consume: filtered`
+when the plan permits further selection. Input order refers to the helper's
+output. Supply `key` for grouping or deduplication. An optional
+`exclusive_stop` names an excluded endpoint. The worker sees the expression
+for the last included index. Labels must match the helper row width and
+must not shadow the helper. These declarations guide generation. The
+examples and executable checks determine whether the result is correct.
+
+The optional `last_write` rule adds executable public cases to preparation
+without requiring Hypothesis. Use two distinct valid keys in a positional
+argument tuple and two through eight distinct string states. The helper
+must preserve those rows for every declared state. Input and output labels
+must match, and every column except the state makes up the key. Each
+ordered old/new pair runs both adjacent and separated by the other key,
+including unchanged states. Three states produce 18 examples. Review
+the chosen inputs and rule before admission. These examples count as
+public when checking separation from private cases.
+
 ### Require independent examples before acceptance
 
 For pure functions, supply an optional `adversarial` object inside the
@@ -363,6 +412,27 @@ evidence. A passing receipt includes the independent example count and
 a digest of `adversarial.json`. The wait command rechecks the revision,
 admission and producer outcomes. Omitting the suite retains the original
 acceptance rules.
+
+## Check each producer before using it
+
+To stop a bad implementation before a dependent task runs, include
+`design.task_checks` alongside `design.adversarial`. Each object maps
+every task ID to 1–1,024 owner-supplied examples with `case`, `given`
+and `expected` in the same format. The limit is 16,384 per suite.
+For each task reserve separate inputs for public checks, checkpoints,
+the task gate and the final gate. Task checks require a final suite.
+Omitting the task suite keeps final-only behavior.
+
+After ordinary checks pass, the runner tests that producer on its exact
+commit in a fresh AppContainer. A failure returns `task_review` with an
+`@task/` case ID. Missing evidence leaves the plan incomplete. In either
+case the answer stays outside the retained prefix and downstream work
+stops. The individual task result describes ordinary checks only. Use the
+plan decision for acceptance. A continuation reruns the gates on replayed
+answers. The final suite still checks the combined revision. The wait
+command verifies all `task-check.json` records against the admission,
+producer commit chain and receipt digest. Keep the private suites outside
+the worker checkout and out of reviewer guidance.
 
 ## Delegate the reviewed revision
 

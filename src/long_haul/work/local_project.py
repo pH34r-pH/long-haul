@@ -199,7 +199,7 @@ def _assess(root, project, queue, leaves, report, suggest_boundaries):
     return assessment
 
 
-def compile_project(root, project, kit, *, report=None, suggest_boundaries=None, final_checks=None):
+def compile_project(root, project, kit, *, report=None, suggest_boundaries=None, final_checks=None, task_checks=None):
     leaves = {}
     queue, outputs, cases, traces, hashes = {}, {}, {}, {}, {}
     order, prior = [], []
@@ -231,13 +231,21 @@ def compile_project(root, project, kit, *, report=None, suggest_boundaries=None,
             enrich(project, queue, leaves)
             if project.design:
                 attach(project, queue, leaves, cases, traces, root)
-                if project.design.adversarial is not None:
-                    from .local_adversarial import compile_checks
-
-                    scripts = compile_checks(project, queue)
-                    if final_checks is not None:
-                        final_checks.update(scripts)
+                _private_checks(project, queue, final_checks, task_checks)
     return gaps, queue, hashes, {"features": order, "cases": cases, "tasks": traces}
+
+
+def _private_checks(project, queue, final_checks, task_checks):
+    from .local_adversarial import compile_checks
+
+    for early, suite, dest in (
+        (False, project.design.adversarial, final_checks),
+        (True, project.design.task_checks, task_checks),
+    ):
+        if suite is not None:
+            scripts = compile_checks(project, queue, early=early)
+            if dest is not None:
+                dest.update(scripts)
 
 
 def _required_cases(project):
