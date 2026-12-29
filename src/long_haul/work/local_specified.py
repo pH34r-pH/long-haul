@@ -19,7 +19,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .contracts import WorkBudget
 from .local_context import proposal
-from .local_executor import LocalTask, _json, _task_context, _validate_checks, run_task
+from .local_executor import (
+    LocalTask,
+    _json,
+    _task_context,
+    _validate_checks,
+    run_task,
+    selected_attempt,
+)
 from .local_git import LocalGit, windows_path
 from .local_handoff import Audience, Behavior, Reply, Review, continuation, digest
 from .local_slots import Slot
@@ -240,7 +247,7 @@ def _evidence(binding, graph, hashes, cases, result):
 
 
 def _observations(trace, hashes, result):
-    latest = result["attempts"][-1] if result["attempts"] else None
+    latest = selected_attempt(result) if result["attempts"] else None
     revision = latest["commit"] if latest else result["base_commit"]
     results = None
     if latest:
@@ -450,7 +457,7 @@ def run_plan(git: LocalGit, binding: Admission | Project, out: Path, *, kit: Pat
                 if failure:
                     summary.update(disposition=failure["disposition"])
                     return _escalate(out, summary, binding, validators, key, answers, failure)
-            answers[key] = result["attempts"][-1]["route"]["answer"]
+            answers[key] = selected_attempt(result)["route"]["answer"]
             _advance(git, binding, slots, key, base, result["candidate_commit"], summary["pending"])
             base = result["candidate_commit"]
             summary["completed"].append(key)

@@ -140,6 +140,8 @@ class Reference(_Record):
 
 
 class Algorithm(_Record):
+    candidates: Literal["serial", "compare"] = "serial"
+    selection_examples: list[Example] = Field(default_factory=list, max_length=16)
     rules: OutputRules | None = None
     references: list[Reference] = Field(default_factory=list, max_length=8)
     operation: Operation | None = None
@@ -161,6 +163,10 @@ class Algorithm(_Record):
     @model_serializer(mode="wrap")
     def _record(self, handler):
         data = handler(self)
+        if self.candidates == "serial":
+            data.pop("candidates", None)
+        if not self.selection_examples:
+            data.pop("selection_examples", None)
         if self.rules is None:
             data.pop("rules", None)
         if not self.references:
@@ -453,6 +459,12 @@ def attach(project, queue, leaves, cases, traces, root):
             examples.extend(leaves[key].behavior.examples)
         operation = plan.operation
         required = _apply_operation(project, key, task, leaves[key], functions, examples)
+        task._compare = plan.candidates == "compare"
+        if task._compare and task.contract.budget.max_attempts < 3:
+            raise ValueError("candidate comparison requires a budget of at least three attempts")
+        if {e.case for e in plan.selection_examples} - set(leaves[key].tests):
+            raise ValueError("selection example is not owned by its task")
+        examples.extend(plan.selection_examples)
         if plan.scaffold:
             task._scaffold = Grouped.for_task(project, key)
         task._review_inputs = {

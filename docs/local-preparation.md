@@ -615,3 +615,49 @@ Supervised focused Python retries that change only formatting, comments
 or function docstrings stop as repeated edits. Changed implementations
 still run through all required checks. A failed private check still goes
 to review.
+
+## Compare candidates after a failed draft
+
+A reviewed Python task can set "candidates" to "compare" in its design plan.
+Set the feature budget's max_attempts to at least three. The default remains
+"serial". A comparison uses at most three proposals within the same wall
+deadline and per-attempt token limit.
+
+1. Run the ordinary draft. Stop on success. Reviewer answers and unique
+   public solver solutions are still evaluated once.
+2. After an observed failure, request a repair with the normal public feedback.
+3. Request an independent draft from the original context with seed 84 in
+   place of the default 83. It sees neither rejected code nor repair feedback.
+   This comparison still runs if the repair passes and time remains.
+
+All distinct proposals start at the same base revision. The first candidate
+to pass every required public check wins. A duplicate, malformed answer,
+abstention or partial pass cannot win. An unsuccessful comparison returns
+the last checked candidate for review. A clarification request can still
+escalate. The choice is deterministic given the observations. Model output
+is not guaranteed reproducible.
+
+The optional selection_examples list on each task accepts up to 16 public
+examples with the same case, given and expected fields as clarifications.
+For example, a normalizer can distinguish stripping from collapsing spaces
+with the following fields added to the task plan.
+
+~~~json
+{
+  "candidates": "compare",
+  "selection_examples": [
+    {"case": "CASE-001", "given": "' a    b '", "expected": "'a b'"}
+  ]
+}
+~~~
+
+These reviewed examples strengthen the public check even in serial mode.
+They stay outside the initial generation prompt and may appear in repair or
+review feedback. They must not overlap private inputs. Only the selected
+commit advances to private checks and integration. Private failures escalate
+without reranking other candidates.
+
+The task's result.json retains chronological attempts and a selection record
+with candidate statuses and the winning attempt number, or null if none
+passed. Use candidate_commit and the selected receipt for downstream evidence.
+The final attempt can disagree with the winner.

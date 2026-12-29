@@ -22,6 +22,7 @@ from .contracts import (
 from .local_context import Source, TaskContext, implement, resolve_mode, supplied_edit
 from .local_function import FunctionShapeError
 from .local_git import LocalGit, windows_path
+from .local_reasoner import ClarificationRequired
 from .local_repair import counterexample, fingerprint
 from .local_scaffold import Grouped
 from .local_slots import Slot, resolve_slot
@@ -43,6 +44,7 @@ class LocalTask(BaseModel):
     _scripts: dict[str, str] = PrivateAttr(default_factory=dict)
     _worker: WorkerProfile | None = PrivateAttr(None)
     _clarify: bool = PrivateAttr(False)
+    _compare: bool = PrivateAttr(False)
     _solution: object | None = PrivateAttr(None)
     _references: tuple = PrivateAttr(())
     _scaffold: Grouped | None = PrivateAttr(None)
@@ -246,6 +248,8 @@ def _request(context, mode, task, session_factory, attempt, deadline, policy):
                              max_tokens=task.contract.budget.max_tokens_per_attempt, audit=audit)
         except ValueError as exc:
             _json(attempt / "generation-error.json", {"error": type(exc).__name__, "calls": audit})
+            if getattr(task, "_compare", False) and audit and not isinstance(exc, ClarificationRequired):
+                raise FunctionShapeError("unusable model proposal") from exc
             raise
 
 
@@ -305,6 +309,18 @@ def _check_edit(git, task, attempt, replacements, deadline):
     return commit, observations, result, receipt
 
 
+def selected_attempt(result):
+    """Keep chronological evidence while consumers follow the chosen Git revision."""
+    attempts = result["attempts"]
+    winner = result.get("selection", {}).get("winner")
+    if winner is None:
+        return attempts[-1]
+    receipt = next((a for a in attempts if a["attempt"] == winner), None)
+    if receipt is None or receipt["commit"] != result["candidate_commit"]:
+        raise ValueError("selected attempt does not match candidate revision")
+    return receipt
+
+
 def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory,
              **options) -> dict:
     policy = _AttemptPolicy(**options)
@@ -319,14 +335,40 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
     summary = {"contract": contract.contract_id, "base_commit": base, "attempts": attempts,
                "disposition": WorkDisposition.INCOMPLETE.value}
     _json(out / "result.json", summary)
-    for index in range(1, contract.budget.max_attempts + 1):
+    compare = getattr(task, "_compare", False) and policy.supplied is None
+    if compare:
+        summary["selection"] = {"winner": None, "candidates": []}
+    limit = min(3, contract.budget.max_attempts) if compare else contract.budget.max_attempts
+    for index in range(1, limit + 1):
         if time.monotonic() >= deadline:
             break
         attempt = out / f"attempt-{index}"
         attempt.mkdir()
+        if compare:
+            candidate = {"attempt": index, "kind": ("draft", "repair", "independent")[index - 1]}
+            summary["selection"]["candidates"].append(candidate)
+            if index == 3:
+                context = replace(initial_context, seed=84)
+                candidate["seed"] = context.seed
         try:
             proposal, route = _request(context, mode, task, session_factory, attempt, deadline, policy)
+        except ClarificationRequired:
+            if not compare or index == 1:
+                raise
+            candidate["status"] = "abstained"
+            if index == limit and summary["selection"]["winner"] is None:
+                raise
+            continue
+        except RuntimeError:
+            # Failure to generate an optional challenger cannot revoke a verified edit.
+            if not compare or summary["selection"]["winner"] is None:
+                raise
+            candidate["status"] = "generation_failed"
+            break
         except FunctionShapeError as exc:
+            if compare and index > 1:
+                candidate["status"] = "malformed"
+                continue
             if not policy.review_malformed or summary["disposition"] != WorkDisposition.REJECTED.value:
                 raise
             # Keep the actual checked candidate and its failed predicates for review.
@@ -335,18 +377,29 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         _json(attempt / "proposal.json", proposal)
         _json(attempt / "route.json", route)
         replacements = _replacements(git, contract, entries, proposal)
-        if policy.stop_on_repeat and _duplicate(rejected, replacements, structural=bool(task._functions)):
+        if (compare or policy.stop_on_repeat) and _duplicate(rejected, replacements, structural=bool(task._functions)):
+            if compare:
+                candidate["status"] = "duplicate"
+                continue
             summary.update(stop_reason="repeated_edit", repeated_attempt=index)
             break
         commit, observations, result, receipt = _check_edit(git, task, attempt, replacements, deadline)
         receipt["route"] = route
         attempts.append(receipt)
+        accepted = result.disposition is WorkDisposition.ACCEPTED
+        if compare:
+            receipt["attempt"] = index
+            candidate.update(commit=commit, status=result.disposition.value)
+            # The earliest fully verified candidate wins ties. Keep any later dissent.
+            if summary["selection"]["winner"] is not None:
+                break
+            if accepted:
+                summary["selection"]["winner"] = index
         summary.update(disposition=result.disposition.value, candidate_commit=commit)
         _json(out / "result.json", summary)
-        if result.disposition is WorkDisposition.ACCEPTED:
-            worktree = out / "worktree"
-            git.review_worktree(commit, worktree)
-            summary["worktree"] = str(worktree)
+        if compare and index > 1:
+            continue
+        if accepted:
             break
         if policy.supplied is not None or route.get("origin") == "public_solver" or not any(item.state is EvidenceState.FAIL for item in observations):
             break
@@ -367,6 +420,10 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         context = _feedback(context, initial_context, proposal, observations, mode, policy, route, witness)
         if mode not in ("inspect", "guided", "structured", "compute", "targeted"):
             mode = "auto"
+    if summary["disposition"] == WorkDisposition.ACCEPTED.value:
+        worktree = out / "worktree"
+        git.review_worktree(summary["candidate_commit"], worktree)
+        summary["worktree"] = str(worktree)
     _json(out / "result.json", summary)
     return summary
 

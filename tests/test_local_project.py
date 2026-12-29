@@ -400,3 +400,25 @@ def _gate_setup(project, tmp_path, early):
     data.update(revision=git.run("rev-parse", "HEAD").decode().strip(), design=design, clarifications=details)
     binding = Project.model_validate(data)
     return git, binding, details
+
+
+@pytest.mark.skipif(not KIT or os.name != "nt", reason="Needs Windows and trusted kit")
+def test_project_keeps_verified_repair_across_later_dissent(project, tmp_path, scripted_session):
+    from long_haul.work.local_handoff import load_record
+
+    git, binding, _ = _gate_setup(project, tmp_path, True)
+    key = ORDER[0]
+    binding.design.tasks[key].candidates = "compare"
+    binding.ordered()[0].budget.max_attempts = 3
+    session, prompts = scripted_session(iter(["return 'bad'", SOLUTIONS[0], "return 'wrong'", *SOLUTIONS[1:]]))
+    dest = tmp_path / "compare"
+    dest.mkdir()
+    summary = sd.run_plan(git, binding, dest, kit=Path(KIT), session_factory=session, audience="agent")
+    assert summary["disposition"] == "ACCEPTED"
+    result = load_record(dest / key / "result.json")
+    assert result["selection"]["winner"] == 2
+    assert result["attempts"][-1]["evaluation"]["disposition"] == "REJECTED"
+    assert result["attempts"][1]["commit"] == load_record(dest / ORDER[1] / "result.json")["base_commit"]
+    assert load_record(dest / key / "task-check.json")["revision"] == result["candidate_commit"]
+    assert "counterexample" in prompts[1] and prompts[0] == prompts[2]
+    assert all("SENTINEL" not in p and "RESERVE" not in p for p in prompts)

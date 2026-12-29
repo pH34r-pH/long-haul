@@ -49,6 +49,7 @@ class TaskContext:
     clarify: bool = False
     reasoner: Reasoner | None = None
     repairing: bool = False
+    seed: int | None = None
 
     def messages(self, snippets: list[Source]) -> list[dict]:
         return _chat(
@@ -104,13 +105,15 @@ def _rank(sources: list[Source], query: str) -> list[Source]:
     return [Source(label, text) for _, label, text in sorted(hits)]
 
 
-def _budgeted_completion(session, max_tokens: int | None, calls: list[dict], audit=None):
+def _budgeted_completion(session, max_tokens: int | None, calls: list[dict], audit=None, *, seed=None):
     def ask(phase, messages, limit, *, schema=None):
         nonlocal max_tokens
         prompt, count = session.prepare(messages)
         if count > limit:
             raise ValueError(f"{phase} needs {count} input tokens; budget is {limit}")
         options = {"json_schema": schema} if schema is not None else {}
+        if seed is not None:
+            options["seed"] = seed
         allowance = max_tokens
         if phase == "fragment":
             allowance = 128 if max_tokens is None else min(128, max_tokens // 3)
@@ -469,7 +472,7 @@ def implement(session, context: TaskContext, *, mode: str, reserve: int, max_tok
     max_input = CONTEXT - reserve
     bounded = min(BOUNDED, max_input)
     calls = []
-    ask = _budgeted_completion(session, max_tokens, calls, audit)
+    ask = _budgeted_completion(session, max_tokens, calls, audit, seed=context.seed)
     mode = resolve_mode(mode, context.slot)
     if mode in ("guided", "structured", "compute", "targeted"):
         return _guided(context, ask, bounded, mode, calls)

@@ -17,6 +17,10 @@ class Read(BaseModel):
     read: str
 
 
+class ClarificationRequired(ValueError):
+    """A well-formed request for owner input, distinct from a malformed answer."""
+
+
 class Abstain(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     abstain: str = Field(min_length=1, max_length=300)
@@ -107,7 +111,7 @@ def decide(
             )
         )
         if isinstance(decision, Abstain) and decision.abstain:
-            raise ValueError("worker requests clarification: " + decision.abstain)
+            raise ClarificationRequired("worker requests clarification: " + decision.abstain)
         if isinstance(decision, Read):
             if decision.read not in catalog or not available:
                 raise ValueError("reference is unavailable or already read")

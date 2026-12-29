@@ -176,14 +176,14 @@ class LocalCompletion:
                                   max_json_bytes=self.adapter.max_json_bytes), profile
 
     def complete(self, prompt: str, prompt_tokens: int, *, max_output: int | None = None,
-                 json_schema: dict | None = None) -> tuple[str, dict]:
+                 json_schema: dict | None = None, seed: int = 83) -> tuple[str, dict]:
         available = min(4096, CONTEXT - prompt_tokens)
         if max_output is not None:
             available = min(available, max_output)
         adapter, profile = ((self.adapter, self.profile) if json_schema is None else self._constrained(json_schema))
         request = ExecutionRequest(
             request_id=uuid.uuid4().hex, profile=profile, prompt=prompt, prompt_mode="rendered",
-            context_tokens=CONTEXT, max_tokens=available, temperature=.6, seed=83,
+            context_tokens=CONTEXT, max_tokens=available, temperature=.6, seed=seed,
             timeout_seconds=min(240, max(.001, self.deadline - time.monotonic())), allow_unknown_runtime=True,
         )
         self.generation = {}
