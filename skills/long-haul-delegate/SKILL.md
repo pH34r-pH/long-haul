@@ -42,6 +42,13 @@ a trusted external installation. Never import tools from the target project
 as validators. Keep check programs, hidden examples, credentials and raw
 checker output out of the worker context.
 
+For experimental focused projects, prefer `--worker ministral` when
+the operator has the matching model and server. If additional task
+budgets are authorized, `--auto-reviews 2` on submit allows up to two
+guidance-only continuations before handing back unresolved decisions.
+Use the final `run` returned by wait. See `docs/local-delegation.md`
+for the review limits and pinned runtime options.
+
 ## Submit and wait
 
 Use the installed CLI and the operator's runtime options. In PowerShell

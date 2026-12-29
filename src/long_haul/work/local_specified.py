@@ -311,6 +311,7 @@ def run_plan(
     audience: Audience = "human",
     resume: Path | None = None,
     reply: Reply | None = None,
+    record_review_inputs: bool = False,
 ) -> dict:
     if (resume is None) != (reply is None):
         raise ValueError("continuation requires both the prior run and a reply")
@@ -335,6 +336,8 @@ def run_plan(
         if not isinstance(binding, Admission):
             summary.update(kind=binding.kind, features=trace["features"], admission=digest(binding.model_dump(mode="json")))
         slots = _validate(git, binding, queue)
+        if record_review_inputs:
+            _json(out / "review-inputs.json", {k: t._review_inputs for k, t in queue.items()})
         summary.update(pending=list(queue), audience=audience)
         _json(out / "plan-result.json", summary)
         retained, target = {}, None
@@ -358,6 +361,7 @@ def run_plan(
                     session_factory=session_factory,
                     include_check_details=False,
                     stop_on_repeat=True,
+                    review_malformed=record_review_inputs,
                     supplied=supplied,
                     origin="revalidated" if key in retained else "reviewer",
                 )

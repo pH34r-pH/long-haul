@@ -3,7 +3,8 @@
 from .adapters.local_llama import SingleCudaOptions
 from .work.local_worker import WorkerProfile
 
-WORKERS = ("kolibri", "ministral")
+PREFERRED = "ministral"
+WORKERS = (PREFERRED, "kolibri")
 
 
 def measured(name: str) -> WorkerProfile:
@@ -39,6 +40,10 @@ def require_worker(name, admission):
 
 def launch(args):
     """Keep existing manual launches independent from experimental settings."""
+    if getattr(args, "auto_reviews", None):
+        if args.profile or args.worker not in (None, PREFERRED):
+            raise ValueError("automatic review uses the Ministral preset")
+        args.worker = PREFERRED
     options = SingleCudaOptions(
         args.cpu_moe_layers, args.draft_depth, args.kv_cache, args.expert_io
     )

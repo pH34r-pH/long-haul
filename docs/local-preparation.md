@@ -121,6 +121,11 @@ defaults keep their original formats.
 
 ### Prepare for a measured worker
 
+Ministral 3 8B is the preferred experimental worker. Use `--worker` by
+itself or `--worker ministral` to select it. This choice is opt-in.
+Omitting the option leaves manual launches unchanged. For delegated
+projects, see [bounded automatic review](local-delegation.md#bounded-automatic-review).
+
 Two experimental presets carry the observations from the nine planned
 tasks per format in the local project 05 comparison. Use the same
 `--worker` for preparation and for `plan`, `submit` or `chat` with
@@ -133,9 +138,9 @@ the approved admission. Supply the matching server and GGUF yourself.
 
 ```powershell
 long-haul local prepare --repo $repo --kit $kit --admission $base `
-  --clarifications $notes --design $design --worker kolibri --out $review
+  --clarifications $notes --design $design --worker ministral --out $review
 # Inspect and approve the prepared project before launching it.
-long-haul local plan --repo $repo --kit $kit --worker kolibri `
+long-haul local plan --repo $repo --kit $kit --worker ministral `
   --admission "$review/prepared.json" --llama-server $server --model $gguf
 ```
 

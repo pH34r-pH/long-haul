@@ -76,6 +76,46 @@ final review and delivery. Local jobs depend on the Windows session and availabl
 model slot. There is no unattended reboot recovery or multi-host queue.
 The worker reports local results and does not publish branches.
 
+## Bounded automatic review
+
+For a [focused project prepared with Ministral](local-preparation.md#prepare-for-a-measured-worker),
+`local submit` and `local plan` accept `--auto-reviews N`. Omit this
+option for the usual handoff at the first escalation. A value of one
+through three authorizes that many extra project continuations in this
+invocation. Each continuation can spend the admitted task budgets again.
+The option selects the pinned Ministral preset. Supply the matching model
+and server and omit manual tuning flags.
+
+```powershell
+$plan = @('--repo', $repo, '--kit', $kit, '--admission', $prepared)
+$runtime = @('--llama-server', $server, '--model', $gguf, '--devices', '1')
+$job = long-haul local submit @plan @runtime --auto-reviews 2 | ConvertFrom-Json
+$result = long-haul local wait --out $job.output | ConvertFrom-Json
+$result.run
+```
+
+The reviewer uses deterministic checks on a rejected complete function,
+the public examples, prerequisite signatures and approved steps. It can
+flag a missing direct helper call, a selection from a list of matching
+items, sorting during an order-preserving filter, or string formatting.
+These are hints for a new implementation. The reviewer cannot supply a
+replacement, edit a test, change scope or accept work. No extra reviewer
+model runs. Checks still decide the outcome.
+
+The supervisor retries a task at most once through review. Every
+continuation revalidates the retained prefix and uses the same admission
+and validator identities. A failure without a supported hint, an
+integration or checkpoint failure, unknown evidence or a repeated block
+returns control to the caller. If a malformed response follows a checked
+rejection, the reviewer can use the earlier rejected function.
+
+Each `round-N` directory preserves a complete run. Inspect `review.json`
+for the proposed guidance and `reply.json` in the next round for the
+request-bound reply. Use the final directory returned as `run` by
+`wait` or `output` by `plan` for manual continuation. The outer
+`plan-result.json` records the final round number. An accepted job
+still requires a matching receipt for all cumulative checks.
+
 ## A person in terminal chat
 
 ```powershell

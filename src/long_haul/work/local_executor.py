@@ -20,6 +20,7 @@ from .contracts import (
     evaluate_work,
 )
 from .local_context import Source, TaskContext, implement, resolve_mode, supplied_edit
+from .local_function import FunctionShapeError
 from .local_git import LocalGit, windows_path
 from .local_slots import Slot, resolve_slot
 from .local_tools import CandidateEdits
@@ -35,6 +36,7 @@ class SourceLines(BaseModel):
 
 class LocalTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    _review_inputs: dict = PrivateAttr(default_factory=dict)
     _functions: list[tuple[str, str]] = PrivateAttr(default_factory=list)
     _scripts: dict[str, str] = PrivateAttr(default_factory=dict)
     _worker: WorkerProfile | None = PrivateAttr(None)
@@ -218,7 +220,8 @@ def _duplicate(rejected, replacements):
 
 def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory,
              include_check_details: bool = True, supplied: dict | None = None,
-             origin: str = "reviewer", stop_on_repeat: bool = False) -> dict:
+             origin: str = "reviewer", stop_on_repeat: bool = False,
+             review_malformed: bool = False) -> dict:
     if os.name != "nt":
         raise NotImplementedError("native local evaluation currently requires Windows")
     base = git.require_commit(task.revision)
@@ -242,7 +245,14 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
             break
         attempt = out / f"attempt-{index}"
         attempt.mkdir()
-        proposal, route = _request(context, mode, task, session_factory, attempt, deadline, supplied, origin)
+        try:
+            proposal, route = _request(context, mode, task, session_factory, attempt, deadline, supplied, origin)
+        except FunctionShapeError as exc:
+            if not review_malformed or summary["disposition"] != WorkDisposition.REJECTED.value:
+                raise
+            # Keep the actual checked candidate and its failed predicates for review.
+            summary.update(stop_reason="malformed_retry", error=str(exc))
+            break
         _json(attempt / "proposal.json", proposal)
         _json(attempt / "route.json", route)
         replacements = _replacements(git, contract, entries, proposal)

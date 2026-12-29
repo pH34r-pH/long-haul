@@ -33,6 +33,7 @@ def _arguments(args, folder):
         "draft_depth",
         "kv_cache",
         "expert_io",
+        "auto_reviews",
         "audience",
         "resume",
     ):
@@ -77,6 +78,8 @@ def submit(args, folder):
         )
     job = {"job_id": identity, "pid": process.pid, "output": str(folder), "state": "SUBMITTED"}
     job["created"] = _created(int(process._handle))
+    if args.auto_reviews:
+        job["auto_reviews"] = args.auto_reviews
     _publish(folder / "job.json", job)
     return job
 
@@ -103,7 +106,17 @@ def _running(folder, job):
     # A concurrent write may leave the optional progress snapshot unreadable.
     state = {**job, "state": "RUNNING"}
     try:
-        summary = load_record(folder / "run" / "plan-result.json")
+        run = folder / "run"
+        if job.get("auto_reviews"):
+            from .work.local_supervision import MAX_REVIEWS
+
+            for index in reversed(range(MAX_REVIEWS + 1)):
+                current = run / f"round-{index}"
+                if (current / "plan-result.json").is_file():
+                    run = current
+                    state["review_round"] = index
+                    break
+        summary = load_record(run / "plan-result.json")
         if summary.get("kind") == "local-project-v1":
             pending = {key.partition("/")[0] for key in summary["pending"]}
             state["progress"] = {
@@ -134,16 +147,19 @@ def wait(folder: Path, timeout: int | None):
     result = load_record(folder / "run" / "plan-result.json")
     if digest(result) != final.get("result_sha256"):
         raise ValueError("plan result changed after the worker finished")
+    from .work.local_supervision import result_folder
+
+    run = result_folder(folder / "run", result)
     accepted = result["disposition"] == "ACCEPTED"
     if accepted != (final["exit_code"] == 0) or (accepted and (result.get("gaps") != [] or result["pending"])):
         raise ValueError("worker exit and plan disposition disagree")
     if accepted and result.get("kind") == "local-project-v1":
         from .work.local_project import project_receipt
 
-        if project_receipt(folder / "run", result) != result.get("verification"):
+        if project_receipt(run, result) != result.get("verification"):
             raise ValueError("project evidence changed after worker completion")
     state = "ESCALATED" if "escalation" in result else result["disposition"]
-    return final["exit_code"], {**job, "state": state, "run": str(folder / "run"), "result": result}
+    return final["exit_code"], {**job, "state": state, "run": str(run), "result": result}
 
 
 def _worker():

@@ -6,6 +6,10 @@ import textwrap
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class FunctionShapeError(ValueError):
+    """The model returned something other than one function definition."""
+
+
 class FunctionAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     function: str = Field(min_length=1)
@@ -14,7 +18,7 @@ class FunctionAnswer(BaseModel):
 def _parse(source):
     tree = ast.parse(source)
     if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
-        raise ValueError("expected a single Python function")
+        raise FunctionShapeError("expected a single Python function")
     node = tree.body[0]
     if node.decorator_list or getattr(node, "type_params", ()):
         raise ValueError("unexpected decorator or type parameter")

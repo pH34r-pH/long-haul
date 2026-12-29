@@ -186,6 +186,11 @@ def attach(project, queue, leaves, cases, traces, root):
         examples = list(project.clarifications[key].examples)
         if leaves[key].behavior:
             examples.extend(leaves[key].behavior.examples)
+        task._review_inputs = {
+            "helpers": [project.clarifications[k].signature for k in visible[1:]],
+            "examples": [example.model_dump() for example in examples],
+            "cases": [name + "/" + case for case in leaves[key].tests],
+        }
         case = "@public/" + key
         scripts[case] = public_check(
             *task._functions[0], examples, project.clarifications[key].signature

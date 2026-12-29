@@ -10,7 +10,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .adapters.local_llama import PROFILES
-from .local_presets import WORKERS, launch, measured, require_worker
+from .local_presets import PREFERRED, WORKERS, launch, measured, require_worker
 from .work.local_context import MODES
 
 
@@ -19,7 +19,8 @@ def add_commands(parent) -> None:
     sub = local.add_subparsers(dest="action", required=True)
     review = sub.add_parser("prepare", help="inspect a pinned project and prepare an owner-reviewable admission")
     choice = review.add_mutually_exclusive_group()
-    choice.add_argument("--worker", choices=WORKERS, help="use an experimental measured worker")
+    choice.add_argument("--worker", choices=WORKERS, nargs="?", const=PREFERRED,
+                        help="experimental worker (default Ministral when selected)")
     choice.add_argument("--worker-profile", type=Path, help="reviewed focused task comparisons for one worker")
     for name in ("repo", "kit", "admission", "out", "clarifications", "design"):
         review.add_argument("--" + name, type=Path, required=name not in ("clarifications", "design"))
@@ -38,7 +39,8 @@ def add_commands(parent) -> None:
         target.add_argument("--profile", choices=PROFILES, help="manual strategy (default resident-mtp2)")
         command.set_defaults(worker=None)
         if action in ("plan", "submit", "chat"):
-            target.add_argument("--worker", choices=WORKERS, help="launch the worker selected during preparation")
+            target.add_argument("--worker", choices=WORKERS, nargs="?", const=PREFERRED,
+                                help="prepared experimental worker (default Ministral when selected)")
         command.add_argument("--devices", help="select CUDA device IDs; defaults to 0 for single-cuda or 0,1 for a pair")
         command.add_argument("--cpu-moe-layers", type=int, choices=range(33), metavar="0-32",
                              help="single-cuda: host-backed expert layers (default 32; 0 keeps experts on GPU)")
@@ -57,6 +59,8 @@ def add_commands(parent) -> None:
             command.add_argument("--admission", type=Path)
             command.add_argument("--resume", type=Path, help="prior human escalation directory")
         if action in ("plan", "submit"):
+            command.add_argument("--auto-reviews", type=int, choices=(1, 2, 3),
+                                 help="allow up to N guidance-only continuations with Ministral")
             command.add_argument("--audience", choices=("agent", "human"), default="agent" if action == "submit" else "human")
             command.add_argument("--resume", type=Path, help="prior escalated run directory")
             command.add_argument("--reply", type=Path, help="review reply JSON bound to the escalation")
@@ -99,8 +103,12 @@ def _plan(args, out, session):
     reply = response.model_validate(load_record(args.reply)) if args.reply else None
     with ExitStack() as stack:
         factory = stack.enter_context(_project_session(session, out)) if isinstance(admission, Project) else session
-        return run_plan(LocalGit(args.repo), admission, out, kit=args.kit, session_factory=factory,
-                          audience=args.audience, resume=args.resume, reply=reply)
+        options = {"kit": args.kit, "session_factory": factory, "audience": args.audience, "resume": args.resume, "reply": reply}
+        if args.auto_reviews:
+            from .work.local_supervision import supervise
+
+            return supervise(LocalGit(args.repo), admission, out, limit=args.auto_reviews, **options)
+        return run_plan(LocalGit(args.repo), admission, out, **options)
 
 
 def _inspect(args, out):
@@ -155,6 +163,10 @@ def run(args: argparse.Namespace) -> int:
             return chat(args, out, session)
         if args.action == "plan":
             result = _plan(args, out, session)
+            if args.auto_reviews:
+                from .work.local_supervision import result_folder
+
+                out = result_folder(out, result)
         else:
             result = run_task(git, task, out, mode=args.mode, session_factory=session)
     except (OSError, ValueError, RuntimeError) as error:
