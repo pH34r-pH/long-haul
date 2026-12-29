@@ -73,6 +73,32 @@ def project():
 
 
 @pytest.mark.skipif(not KIT, reason="trusted kit needed")
+def test_order_review_is_advisory_and_preserves_admission(project):
+    from long_haul.work.local_design import Operation
+
+    key = "capture/T002"
+    op = Operation(
+        kind="map", order="input",
+        boundaries=[Example(
+            case="CASE-002", given="[('a', 'one'), ('b', 'two')]",
+            expected="[('b', 'two'), ('a', 'one')]",
+        )],
+    )
+    project.design.tasks[key].operation = op
+    original = project.model_dump()
+    report = {}
+    _, queue, _, _ = compile_project(ROOT / "project", project, Path(KIT), report=report)
+    warning, = report["order_warnings"]
+    assert warning["task"] == key and warning["given"] == op.boundaries[0].given
+    assert not report["findings"] and project.model_dump() == original
+    assert "Preserve input order" in queue[key].contract.context
+    op.order = "specified"
+    corrected = {}
+    compile_project(ROOT / "project", project, Path(KIT), report=corrected)
+    assert "order_warnings" not in corrected
+
+
+@pytest.mark.skipif(not KIT, reason="trusted kit needed")
 def test_coverage_and_private_probes(project):
     def compile_now():
         return compile_project(ROOT / "project", project, Path(KIT))

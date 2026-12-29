@@ -143,6 +143,26 @@ prove the caller used the return value or that every path preserves order.
 Keep independent behavioral checks for these properties. Private checkpoints
 stay separate. Omitting `operation` preserves the previous design format.
 
+### Review ordering warnings
+
+After a design compiles, `local prepare` reports possible conflicts in
+`order_warnings` in `review.json` and the CLI output. Each warning identifies
+one public case, its input, the task and any declared source helper. Review
+these before approving `prepared.json`. A warning does not change the plan,
+block preparation or reach the worker.
+
+For an input-ordered map or filter, the review compares the result with the
+only list argument or with the source helper's public result for the same
+arguments. It skips missing source examples. It checks for permutations,
+reordered filter results and maps that rearrange grouped items. For example,
+interleaving `[[A, B], [C]]` into `[A, C, B]` changes encounter order.
+If intentional, choose `"order": "specified"`, describe the traversal and
+prepare again. Otherwise correct the example or the plan.
+
+These checks cannot infer intent from prose or distinguish every value
+transformation from a permutation. Absence of a warning does not establish
+correctness. No private tests or project code are used to infer order.
+
 ### Propose and approve boundary inputs
 
 Install the optional review extra in the planner environment with

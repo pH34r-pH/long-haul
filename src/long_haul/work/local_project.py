@@ -231,6 +231,12 @@ def compile_project(root, project, kit, *, report=None, suggest_boundaries=None,
             enrich(project, queue, leaves)
             if project.design:
                 attach(project, queue, leaves, cases, traces, root)
+                if report is not None:
+                    from .local_order import order_warnings
+
+                    warnings = order_warnings(project.design.tasks, _public_seeds(project, leaves))
+                    if warnings:
+                        report["order_warnings"] = warnings
                 _private_checks(project, queue, final_checks, task_checks)
     return gaps, queue, hashes, {"features": order, "cases": cases, "tasks": traces}
 
