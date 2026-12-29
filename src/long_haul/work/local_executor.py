@@ -41,6 +41,9 @@ class LocalTask(BaseModel):
     _functions: list[tuple[str, str]] = PrivateAttr(default_factory=list)
     _scripts: dict[str, str] = PrivateAttr(default_factory=dict)
     _worker: WorkerProfile | None = PrivateAttr(None)
+    _clarify: bool = PrivateAttr(False)
+    _solution: object | None = PrivateAttr(None)
+    _references: tuple = PrivateAttr(())
     _scaffold: Grouped | None = PrivateAttr(None)
     _stages: tuple[str, ...] = PrivateAttr(())
     _plan_first: bool = PrivateAttr(False)
@@ -198,13 +201,22 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
         if not contract.permits_path(windows_path(task.slot.path)):
             raise ValueError("slot outside the approved edit scope")
         slot = resolve_slot(task.slot, core)
+    references = []
+    for ref in task._references:
+        doc = _source(git, entries, ref)
+        data = doc.text.encode("utf8")
+        if len(data) > 16384 or hashlib.sha256(data).hexdigest() != ref.sha256:
+            raise ValueError("oversize or stale public reference")
+        references.append(doc)
+    module = next((s.text for s in core if slot and s.label == slot.spec.path), "")
     if task._functions:
         from .local_design import focus
 
         core = focus(core, task._functions)
     return TaskContext(specification, core, evidence, task.research, targets, slot, task._plan_first,
                        task._function_signatures, task._stages, optional_signatures=task._optional_signatures,
-                       scaffold=task._scaffold)
+                       scaffold=task._scaffold, module=module, solution=task._solution, references=references,
+                       clarify=task._clarify)
 
 
 @dataclass(frozen=True)
@@ -219,11 +231,21 @@ class _AttemptPolicy:
 def _request(context, mode, task, session_factory, attempt, deadline, policy):
     if policy.supplied is not None:
         return supplied_edit(context, policy.supplied, policy.origin)
+    if context.solution:
+        if context.solution.state == "inconsistent":
+            raise ValueError("no scaffold choices satisfy the public examples")
+        if context.solution.answer:
+            return supplied_edit(context, context.solution.answer, "public_solver")
     with session_factory(attempt, deadline) as session:
         if task._worker:
             task._worker.verify(getattr(getattr(session, "adapter", None), "binding", None))
-        return implement(session, context, mode=mode, reserve=task.output_reserve,
-                         max_tokens=task.contract.budget.max_tokens_per_attempt)
+        audit = []
+        try:
+            return implement(session, context, mode=mode, reserve=task.output_reserve,
+                             max_tokens=task.contract.budget.max_tokens_per_attempt, audit=audit)
+        except ValueError as exc:
+            _json(attempt / "generation-error.json", {"error": type(exc).__name__, "calls": audit})
+            raise
 
 
 def _duplicate(rejected, replacements):
@@ -314,7 +336,7 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
             git.review_worktree(commit, worktree)
             summary["worktree"] = str(worktree)
             break
-        if policy.supplied is not None or not any(item.state is EvidenceState.FAIL for item in observations):
+        if policy.supplied is not None or route.get("origin") == "public_solver" or not any(item.state is EvidenceState.FAIL for item in observations):
             break
         context = _feedback(context, initial_context, proposal, observations, mode, policy, route)
         if mode not in ("inspect", "guided", "structured", "compute", "targeted"):

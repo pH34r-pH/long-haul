@@ -1,5 +1,6 @@
 """Infer only uniquely witnessed choices from public examples. No candidate execution."""
 
+from dataclasses import dataclass
 from itertools import chain
 
 from .local_order import _examples
@@ -51,40 +52,69 @@ def _block_options(scaffold, samples, layout):
     return options
 
 
-def suggest(scaffold, source, target):
-    """Intersect allowed values per field, without enumerating their Cartesian product."""
+@dataclass(frozen=True)
+class Solution:
+    state: str
+    branches: tuple[dict[str, list[str]], ...] = ()
+
+    @property
+    def answer(self):
+        if self.state == "unique":
+            return {k: v[0] for k, v in self.branches[0].items()}
+
+    def choices(self):
+        return {
+            k: list(dict.fromkeys(v for branch in self.branches for v in branch[k]))
+            for k in self.branches[0]
+        }
+
+    def permits(self, answer):
+        return any(
+            all(answer.get(k) in values for k, values in branch.items())
+            for branch in self.branches
+        )
+
+
+def solve(scaffold, source, target):
+    """Keep layout-specific field constraints without expanding the product."""
     outputs = {repr(args): value for _, args, value in _examples(source)}
     samples = []
+    incomplete = False
     for _, args, result in _examples(target):
-        groups = outputs.get(repr(args))
+        if repr(args) not in outputs:
+            incomplete = True
+            continue
+        groups = outputs[repr(args)]
         if (
             not isinstance(groups, list)
             or not isinstance(result, list)
             or not all(isinstance(group, list) for group in groups)
         ):
-            return None
+            return Solution("inconsistent")
         samples.append((groups, result))
 
-    answers = []
+    branches = []
     if scaffold.width == 1:
         for name in scaffold.choices()["traversal"]:
             if all(
                 repr(_traversal(groups, name)) == repr(result)
                 for groups, result in samples
             ):
-                answers.append({"traversal": name})
+                branches.append({"traversal": [name]})
     else:
         for layout in scaffold.choices()["layout"]:
             if options := _block_options(scaffold, samples, layout):
-                if any(len(values) != 1 for values in options.values()):
-                    return None
-                answers.append(
-                    {
-                        "layout": layout,
-                        **{key: values[0] for key, values in options.items()},
-                    }
-                )
-    return answers[0] if len(answers) == 1 else None
+                branches.append({"layout": [layout], **options})
+    if not branches:
+        return Solution("inconsistent")
+    if incomplete or not samples:
+        return Solution("incomplete", tuple(branches))
+    unique = len(branches) == 1 and all(len(v) == 1 for v in branches[0].values())
+    return Solution("unique" if unique else "ambiguous", tuple(branches))
+
+
+def suggest(scaffold, source, target):
+    return solve(scaffold, source, target).answer
 
 
 def review_scaffolds(project, queue, public):
@@ -92,10 +122,13 @@ def review_scaffolds(project, queue, public):
     for key, task in queue.items():
         if scaffold := task._scaffold:
             source = project.design.tasks[key].operation.source
+            solution = solve(scaffold, public[source], public[key])
+            task._solution = solution
             report[key] = {
                 "instructions": scaffold.instructions(),
                 "choices": scaffold.choices(),
+                "resolution": solution.state,
             }
-            if match := suggest(scaffold, public[source], public[key]):
-                report[key]["suggested_answer"] = match
+            if solution.answer:
+                report[key]["suggested_answer"] = solution.answer
     return report

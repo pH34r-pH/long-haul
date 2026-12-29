@@ -103,11 +103,14 @@ class Brief(_Record):
     invariant: Text
     helpers: list[Text]
     examples: list[Example]
+    rules: dict[str, str] | None = None
     scaffold_choices: dict[str, list[str]] | None = None
 
     @model_serializer(mode="wrap")
     def _record(self, handler):
         record = handler(self)
+        if not self.rules:
+            record.pop('rules', None)
         if self.scaffold_choices is None:
             record.pop("scaffold_choices", None)
         return record
@@ -115,7 +118,7 @@ class Brief(_Record):
 
 def _brief(binding, key):
     design = getattr(binding, "design", None)
-    if not design or (not design.task_checks and not design.tasks[key].scaffold):
+    if not design or (not design.task_checks and not design.tasks[key].scaffold and not design.tasks[key].rules):
         return None
     note = binding.clarifications[key]
     plan = design.tasks[key]
@@ -126,6 +129,7 @@ def _brief(binding, key):
 
         choices = Grouped.for_task(binding, key).choices()
     return Brief(
+        rules=plan.rules.model_dump() if plan.rules else None,
         scaffold_choices=choices,
         signature=note.signature, boundary=note.boundary, steps=plan.steps, invariant=plan.invariant,
         helpers=[binding.clarifications[k].signature for k in required], examples=note.examples[:2],

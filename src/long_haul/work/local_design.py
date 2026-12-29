@@ -108,7 +108,40 @@ class Operation(_Record):
         return f"Operation {self.kind}: {action}{order}"
 
 
+class OutputRules(_Record):
+    cardinality: Text
+    one_per: Literal['first_input', 'source'] | None = None
+    order: Text
+    stopping: Text
+    invalid: Text
+
+    @model_serializer(mode="wrap")
+    def _record(self, handler):
+        record = handler(self)
+        if self.one_per is None:
+            record.pop("one_per", None)
+        return record
+
+    def instructions(self):
+        return [f"{name.title()}: {value}" for name, value in self.model_dump().items()]
+
+
+class Reference(_Record):
+    path: Text
+    start: int = Field(ge=1)
+    end: int = Field(ge=1)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def bounded(self):
+        if not self.start <= self.end < self.start + 40:
+            raise ValueError("reference must span 1 to 40 lines")
+        return self
+
+
 class Algorithm(_Record):
+    rules: OutputRules | None = None
+    references: list[Reference] = Field(default_factory=list, max_length=8)
     operation: Operation | None = None
     scaffold: Literal["grouped"] | None = None
     state: Text
@@ -128,6 +161,10 @@ class Algorithm(_Record):
     @model_serializer(mode="wrap")
     def _record(self, handler):
         data = handler(self)
+        if self.rules is None:
+            data.pop("rules", None)
+        if not self.references:
+            data.pop("references", None)
         if self.operation is None:
             data.pop("operation", None)
         if self.scaffold is None:
@@ -339,6 +376,18 @@ def _apply_plan(project, key, task, root):
     task._plan_first = project.design.mode == "plan-first"
     plan = project.design.tasks[key]
     task._worker = project.design.worker
+    task._clarify = plan.rules is not None
+    if plan.references:
+        from .local_git import windows_path
+
+        if not plan.scaffold and plan.output != "function":
+            raise ValueError("references require a function or scaffold task")
+        blocked = {windows_path(p).casefold() for p in project.checks.values()}
+        blocked.update(windows_path(slot.path).casefold() for slot in project.slots.values())
+        for ref in plan.references:
+            if windows_path(ref.path).casefold() in blocked:
+                raise ValueError("references may not expose checks or task outputs")
+        task._references = tuple(plan.references)
     if task._worker and task._worker.staged and len(plan.steps) > 1:
         width = (len(plan.steps) + 2) // 3
         task._stages = tuple(
@@ -352,6 +401,7 @@ def _apply_plan(project, key, task, root):
             "State: " + plan.state,
             *[f"{i}. {s}" for i, s in enumerate(plan.steps, 1)],
             "Invariant: " + plan.invariant,
+            *(plan.rules.instructions() if plan.rules else []),
         ]
     )
     return plan

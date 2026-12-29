@@ -84,3 +84,26 @@ def body_only(source: str, expected: str, typed: str, *, indent: str = "    ") -
         return body
     except (SyntaxError, RecursionError) as e:
         raise ValueError("malformed function") from e
+
+
+def normalize_import(source: str, module: str) -> str:
+    """Drop one plain import only in a module consisting of that import and this def."""
+    if len(source) > 65536 or not module or not source.startswith("import "):
+        return source
+    try:
+        old, new = ast.parse(module).body, ast.parse(source).body
+    except (SyntaxError, RecursionError):
+        return source
+    if len(old) != 2 or len(new) != 2 or not isinstance(new[0], ast.Import):
+        return source
+    imp, fn = new
+    if not isinstance(fn, ast.FunctionDef) or not isinstance(old[1], ast.FunctionDef):
+        return source
+    if (len(imp.names) != 1 or imp.names[0].asname or not imp.names[0].name.isidentifier()
+            or old[1].decorator_list or fn.decorator_list or old[1].name != fn.name
+            or imp.names[0].name == fn.name or ast.dump(old[0]) != ast.dump(imp)):
+        return source
+    line = "import " + imp.names[0].name
+    if module.splitlines()[0] != line or source.splitlines()[0] != line:
+        return source
+    return source.partition("\n")[2].lstrip("\n")

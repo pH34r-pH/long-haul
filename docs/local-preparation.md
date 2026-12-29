@@ -189,15 +189,56 @@ The source must return `list[list[T]]`. The target shape determines the choices.
 The scaffold takes precedence over the worker's usual output format.
 Preparation includes a `suggested_answer` when every public target input
 has a matching source example and exactly one selection fits them all.
-This comparison uses public literals alone. Ambiguous, incomplete or
-inconsistent examples yield no suggestion. The owner can inspect and
-submit the suggestion in a reply to an escalation. Preparation never
-applies it automatically or discloses it in the worker prompt.
+The runner recomputes this decision from public examples at admission.
+A unique choice goes straight to the renderer with `origin: public_solver`
+and zero inference calls. Contradictory examples stop execution. Incomplete
+pairs and ambiguous choices go to the worker with the surviving options.
+Each answer must satisfy one entire layout. An owner reply or retained
+answer still goes through validation. Private checks never select a choice.
 
 Only the declared choices are accepted from the worker, reviewer or
 saved answer. The route records the choices and the rendered function.
 The original file slot, attempt budgets and all acceptance checks still
 apply. Omit the scaffold for other algorithms or output shapes.
+
+### Define the output and admit references
+
+A design task can include a `rules` object. State the unit of output,
+its order, the stopping rule and the behavior on invalid input. For example,
+
+```json
+{
+  "rules": {
+    "cardinality": "Emit one integer per group, including zero.",
+    "one_per": "source",
+    "order": "Keep source group order.",
+    "stopping": "Process every member before emitting the group total.",
+    "invalid": "An empty group contributes zero."
+  }
+}
+```
+
+The four prose fields guide the worker and appear in the review brief.
+The optional `one_per` check compares list or tuple lengths in public
+and private examples. Use `first_input` for the first positional argument
+or `source` for a declared operation source with matching example inputs.
+Concrete behavioral tests remain necessary for the prose rules.
+
+A function or grouped task can also declare up to eight `references`.
+Each entry contains a tracked `path`, inclusive one-based `start` and
+`end` lines and the lowercase `sha256` of that exact UTF-8 span including
+line endings. Use public documentation and code only. Checks and project
+outputs are excluded. Each span has a 40-line, 16 KiB limit. The host binds
+the span to the current candidate and refuses stale content.
+
+The typed `Reasoner` receives the task and reference catalog. It may ask for
+two distinct spans per attempt. Reads share the generation budget and leave
+digest receipts. With rules or references, a worker can request clarification.
+The host validates every returned choice or function and runs the checks.
+The only import normalization removes a duplicate plain import from a
+returned function when the target module contains just that import and
+the matching function. Failed parsing leaves call usage and response hashes
+in `generation-error.json` without the raw answer.
 
 ### Review ordering warnings
 

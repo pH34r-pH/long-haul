@@ -183,6 +183,28 @@ def _public_seeds(project, leaves):
     return seeds
 
 
+def _check_counts(project, public):
+    from .local_order import _examples
+
+    for key, plan in project.design.tasks.items():
+        if not plan.rules or not plan.rules.one_per:
+            continue
+        source = None
+        if plan.rules.one_per == "source":
+            if not plan.operation or not plan.operation.source:
+                raise ValueError("one per source requires a source operation")
+            source = plan.operation.source
+        for suite in (public, project.design.task_checks, project.design.adversarial):
+            if not suite:
+                continue
+            groups = {repr(args): value for _, args, value in _examples(suite.get(source, []))}
+            for _, args, expected in _examples(suite.get(key, [])):
+                items = groups.get(repr(args)) if source else next(iter(args), None)
+                if (not isinstance(items, (list, tuple)) or not isinstance(expected, (list, tuple))
+                        or len(items) != len(expected)):
+                    raise ValueError(f"{key} requires aligned examples with the declared output count")
+
+
 def _assess(root, project, queue, leaves, report, suggest_boundaries):
     assessment = review(root, project, queue, leaves)
     if report is not None:
@@ -231,12 +253,15 @@ def compile_project(root, project, kit, *, report=None, suggest_boundaries=None,
             enrich(project, queue, leaves)
             if project.design:
                 attach(project, queue, leaves, cases, traces, root)
+                from .local_scaffold_review import review_scaffolds
+
+                public = _public_seeds(project, leaves)
+                _check_counts(project, public)
+                scaffolds = review_scaffolds(project, queue, public)
                 if report is not None:
                     from .local_order import order_warnings
-                    from .local_scaffold_review import review_scaffolds
 
-                    public = _public_seeds(project, leaves)
-                    if scaffolds := review_scaffolds(project, queue, public):
+                    if scaffolds:
                         report["scaffolds"] = scaffolds
                     warnings = order_warnings(project.design.tasks, public)
                     if warnings:
