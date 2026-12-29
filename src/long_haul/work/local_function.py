@@ -1,0 +1,54 @@
+"""Render a whole Python function as a host-bound body replacement."""
+
+import ast
+import textwrap
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class FunctionAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    function: str = Field(min_length=1)
+
+
+def _parse(source):
+    tree = ast.parse(source)
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+        raise ValueError("expected a single Python function")
+    node = tree.body[0]
+    if node.decorator_list or getattr(node, "type_params", ()):
+        raise ValueError("unexpected decorator or type parameter")
+    return node
+
+
+def _interface(n):
+    return n.name, ast.dump(n.args), ast.dump(n.returns) if n.returns else None
+
+
+def body_only(source: str, expected: str, typed: str, *, indent: str = "    ") -> str:
+    """Accept a single definition and compare its body after reindentation."""
+    if not isinstance(source, str) or len(source) > 65536:
+        raise ValueError("invalid function source")
+    source = source.replace("\r\n", "\n").strip("\n")
+    try:
+        if "\r" in source:
+            raise ValueError("bare carriage return in function")
+        node = _parse(source)
+        approved = [_parse(f"def {x}:\n    pass") for x in [expected, typed]]
+        if _interface(node) not in [_interface(x) for x in approved]:
+            raise ValueError("function signature differs from both approved forms")
+        first = node.body[0]
+        line = min(
+            [first.lineno] + [d.lineno for d in getattr(first, "decorator_list", [])]
+        )
+        lines = source.splitlines(keepends=True)
+        block = "".join(lines[line - 1 :])
+        if first.lineno == line and block[: first.col_offset].strip():
+            block = block.encode()[first.col_offset :].decode()
+        body = textwrap.dedent(block).strip("\n")
+        restored = _parse("def " + expected + ":\n" + textwrap.indent(body, indent))
+        if [ast.dump(x) for x in node.body] != [ast.dump(x) for x in restored.body]:
+            raise ValueError("body changed during extraction")
+        return body
+    except (SyntaxError, RecursionError) as e:
+        raise ValueError("malformed function") from e

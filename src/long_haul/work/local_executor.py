@@ -23,6 +23,7 @@ from .local_context import Source, TaskContext, implement, resolve_mode, supplie
 from .local_git import LocalGit, windows_path
 from .local_slots import Slot, resolve_slot
 from .local_tools import CandidateEdits
+from .local_worker import WorkerProfile
 
 
 class SourceLines(BaseModel):
@@ -36,7 +37,10 @@ class LocalTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
     _functions: list[tuple[str, str]] = PrivateAttr(default_factory=list)
     _scripts: dict[str, str] = PrivateAttr(default_factory=dict)
+    _worker: WorkerProfile | None = PrivateAttr(None)
+    _stages: tuple[str, ...] = PrivateAttr(())
     _plan_first: bool = PrivateAttr(False)
+    _function_signatures: tuple[str, str] | None = PrivateAttr(None)
     revision: str
     contract: WorkContract
     core: list[str | SourceLines] = Field(min_length=1)
@@ -188,13 +192,16 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
         from .local_design import focus
 
         core = focus(core, task._functions)
-    return TaskContext(specification, core, evidence, task.research, targets, slot, task._plan_first)
+    return TaskContext(specification, core, evidence, task.research, targets, slot, task._plan_first,
+                       task._function_signatures, task._stages)
 
 
 def _request(context, mode, task, session_factory, attempt, deadline, supplied, origin):
     if supplied is not None:
         return supplied_edit(context, supplied, origin)
     with session_factory(attempt, deadline) as session:
+        if task._worker:
+            task._worker.verify(getattr(getattr(session, "adapter", None), "binding", None))
         return implement(session, context, mode=mode, reserve=task.output_reserve,
                          max_tokens=task.contract.budget.max_tokens_per_attempt)
 

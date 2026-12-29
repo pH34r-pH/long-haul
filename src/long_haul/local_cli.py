@@ -17,6 +17,7 @@ def add_commands(parent) -> None:
     local = parent.add_parser("local", help="implement and evaluate a local task on Windows")
     sub = local.add_subparsers(dest="action", required=True)
     review = sub.add_parser("prepare", help="inspect a pinned project and prepare an owner-reviewable admission")
+    review.add_argument("--worker-profile", type=Path, help="reviewed focused task comparisons for one worker")
     for name in ("repo", "kit", "admission", "out", "clarifications", "design"):
         review.add_argument("--" + name, type=Path, required=name not in ("clarifications", "design"))
     waiting = sub.add_parser("wait", help="wait for an existing plan job or read its result")
@@ -100,7 +101,8 @@ def _inspect(args, out):
     from .work.local_review import prepare
 
     if args.action == "prepare":
-        report = prepare(LocalGit(args.repo), args.admission, args.kit, out, args.clarifications, args.design)
+        report = prepare(LocalGit(args.repo), args.admission, args.kit, out, args.clarifications, args.design,
+                         args.worker_profile)
         print(json.dumps(report, ensure_ascii=True))
         return int(bool(report["findings"]))
     code, job = wait(out, args.timeout)

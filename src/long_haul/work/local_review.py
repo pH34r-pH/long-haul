@@ -247,7 +247,8 @@ def enrich(project, queue, leaves):
         task.contract.context += "\n" + "\n".join(lines)
 
 
-def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | None, design: Path | None = None):
+def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | None, design: Path | None = None,
+            worker_profile: Path | None = None):
     from .local_project import Project, compile_project
 
     raw = load_record(admission)
@@ -258,6 +259,11 @@ def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | N
         raw = {**raw, "clarifications": details}
     if design:
         raw = {**raw, "design": load_record(design)}
+    if worker_profile:
+        from .local_worker import WorkerProfile, adapt
+
+        worker = WorkerProfile.model_validate(load_record(worker_profile))
+        raw = {**raw, "design": adapt(raw.get("design"), worker)}
     project = Project.model_validate(raw)
     git.require_commit(project.revision)
     if kit.resolve().is_relative_to(git.repo):
@@ -271,6 +277,12 @@ def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | N
         git.materialize(project.revision, root)
         _, queue, _, _ = compile_project(root, project, kit, report=report)
         _validate(git, project, queue)
+    if project.design and project.design.worker:
+        report["worker"] = project.design.worker.model_dump()
+        report["choices"] = {
+            key: {"output": task.output, "stages": len(queue[key]._stages) or 1}
+            for key, task in project.design.tasks.items() if key in queue
+        }
     template = report.pop("template")
     _json(out / "clarifications.json", template | (raw.get("clarifications") or {}))
     _json(out / "review.json", report)

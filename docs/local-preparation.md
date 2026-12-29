@@ -80,6 +80,77 @@ or step within 1024 characters. The optional design uses one of two modes.
   the configured attempt allowance. The implementation uses the remaining
   budget. Measure this mode on the workload before enabling it routinely.
 
+### Choose the response shape per task
+
+A task can set `"output": "function"` inside its design record when the
+worker tends to return complete Python definitions. Choose this using
+observed edits from that model and runtime. Omit the field for the
+existing body-only behavior. Either choice works with both planning modes.
+
+```json
+{
+  "state": "Title text or an absent value",
+  "steps": ["Handle absence first.", "Join whitespace-separated words with one space."],
+  "invariant": "Word order and case survive.",
+  "output": "function"
+}
+```
+
+Admit the full body of one synchronous top-level function as a line slot.
+The model returns a single definition matching the pinned or reviewed
+signature. Keep imports inside it. A changed signature, decorators or
+additional top-level statements invalidate the response. The host
+preserves the original header, checks that reindentation preserves the
+body's syntax tree and applies only the permitted lines. The attempt
+route retains the submitted definition and the extracted replacement.
+Reviewer answers and continuation still use the body replacement shape.
+Use a fresh admission when changing the output setting.
+
+### Prepare for a measured worker
+
+Use `--worker-profile worker.json` with `local prepare` and a fresh
+`focused` design. This optional input is an owner-reviewed summary of
+prior runs. Copy `artifact_key`, `profile_id` and `runtime.build_id`
+from the same `runtime.json` binding. Supply the build ID as `build_id`.
+Compare the same pinned tasks, checks, budgets and strategy across arms.
+Count accepted tasks, including zero for tasks blocked by a predecessor.
+Keep the underlying records available for review.
+
+```json
+{
+  "artifact_key": "artifact-v2:0000000000000000000000000000000000000000000000000000000000000000",
+  "build_id": "example-build",
+  "profile_id": "single-cuda",
+  "evidence": "pilot/focused/scores.csv",
+  "planned": 24,
+  "body": 2,
+  "function": 7,
+  "stage_below_percent": 50
+}
+```
+
+The host chooses full functions only when they won more accepted tasks.
+Omit `function` for an untested arm. An explicit per-task `output` wins
+even when set to `body`. The optional staging threshold defaults to zero.
+When the better result falls strictly below that percentage, the host
+groups each multi-step algorithm into at most three ordered stages.
+It requests short code fragments for the earlier stages. Each uses at
+most 128 tokens and one third of the remaining configured token budget.
+The final request covers all steps. Fragments are untrusted suggestions
+and never become separate edits or checkpoints. All stages share the
+attempt deadline. A failed draft can prevent a final edit.
+
+Inspect `choices` in `review.json` before approving the admission.
+The profile and resolved design participate in the admission digest.
+Live generation checks the model artifact, runtime build and strategy.
+Reviewer replies and retained edits do not need a running model.
+The evidence reference is descriptive. Long Haul does not authenticate
+the counts, certify placement or verify equivalent device settings.
+Use comparable measurements and evaluate staging on new work before
+adopting a threshold. The example values illustrate the policy.
+
+### Check the resulting candidate
+
 With either mode the runner executes the public examples from both
 the task and its clarifications on each cumulative revision. Use
 importable Python modules and synchronous top-level functions. Encode

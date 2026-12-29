@@ -6,27 +6,45 @@ import ast
 import re
 from typing import Literal
 
-from pydantic import Field, model_serializer
+from pydantic import Field, model_serializer, model_validator
 
 from .contracts import AcceptancePredicate
 from .local_handoff import Example, Text, _Record
 from .local_retrieval import Source
+from .local_worker import WorkerProfile
 
 
 class Algorithm(_Record):
     state: Text
     steps: list[Text] = Field(min_length=1, max_length=12)
     invariant: Text
+    output: Literal["body", "function"] = "body"
+
+    @model_serializer(mode="wrap")
+    def _record(self, handler):
+        data = handler(self)
+        if self.output == "body":
+            data.pop("output", None)
+        return data
 
 
 class Design(_Record):
     mode: Literal["focused", "plan-first"]
     tasks: dict[str, Algorithm] = Field(min_length=1)
+    worker: WorkerProfile | None = None
     checkpoints: dict[str, list[Example]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def focused_worker(self):
+        if self.worker and self.mode != "focused":
+            raise ValueError("worker comparisons require focused mode")
+        return self
 
     @model_serializer(mode="wrap")
     def _record(self, handler):
         record = handler(self)
+        if not self.worker:
+            record.pop("worker", None)
         if not self.checkpoints:
             record.pop("checkpoints", None)
         return record
@@ -106,7 +124,32 @@ def _function(project, key):
     ].name
 
 
-def attach(project, queue, leaves, cases, traces):
+def _use_function(root, task, signature):
+    from .local_review import _function as selected_function
+    from .local_review import _signature
+
+    fn = selected_function(root, task)
+    if (
+        not fn
+        or getattr(fn, "type_params", ())
+        or task.slot.start != fn.body[0].lineno
+        or task.slot.end != fn.end_lineno
+        or getattr(fn.body[0], "decorator_list", None)
+    ):
+        raise ValueError("function output requires the complete function body slot")
+    task._function_signatures = (_signature(fn), signature)
+    for instruction in (
+        "Replace only the body without repeating the header.",
+        "Replace only the body. Do not repeat the function header.",
+    ):
+        task.contract.objective = task.contract.objective.replace(
+            instruction,
+            "Write the complete Python function including its definition.",
+            1,
+        )
+
+
+def attach(project, queue, leaves, cases, traces, root):
     if project.design.tasks.keys() != queue.keys():
         raise ValueError("design must cover the exact admitted tasks")
     parents = {m.feature: m.depends_on for m in project.features}
@@ -121,6 +164,14 @@ def attach(project, queue, leaves, cases, traces):
         task._functions = [_function(project, k) for k in visible]
         task._plan_first = project.design.mode == "plan-first"
         plan = project.design.tasks[key]
+        task._worker = project.design.worker
+        if task._worker and task._worker.staged and len(plan.steps) > 1:
+            width = (len(plan.steps) + 2) // 3
+            task._stages = tuple(
+                " ".join(plan.steps[i : i + width]) for i in range(0, len(plan.steps), width)
+            )
+        if plan.output == "function":
+            _use_function(root, task, project.clarifications[key].signature)
         task.contract.context += "\n" + "\n".join(
             [
                 "State: " + plan.state,

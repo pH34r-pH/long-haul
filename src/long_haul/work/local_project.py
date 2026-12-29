@@ -208,7 +208,7 @@ def compile_project(root, project, kit, *, report=None):
         if not assessment["findings"]:
             enrich(project, queue, leaves)
             if project.design:
-                attach(project, queue, leaves, cases, traces)
+                attach(project, queue, leaves, cases, traces, root)
     return gaps, queue, hashes, {"features": order, "cases": cases, "tasks": traces}
 
 
