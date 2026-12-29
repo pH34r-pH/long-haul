@@ -27,6 +27,12 @@ described in `docs/local-projects.md`. Pin one commit with each graph at
 non-overlapping edit slots and independent cross-feature checks. Describe input
 and output shapes wherever a result passes between features.
 
+When order or helper use matters, include the optional task `operation`
+from the design format in `docs/local-preparation.md`. Resolve ties, empty
+inputs and first qualifying records with the owner. Identify required
+helpers by direct prerequisite task ID and give public boundary examples
+that exercise them. Keep independent regression cases outside the prompt.
+
 For projects using Python function bodies, consider the optional
 `local prepare` review in `docs/local-preparation.md`. Supply the pinned
 project, kit, admission and a fresh output folder. Resolve each finding

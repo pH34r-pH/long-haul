@@ -14,7 +14,40 @@ from .local_retrieval import Source
 from .local_worker import WorkerProfile
 
 
+class Operation(_Record):
+    kind: Literal["filter", "map", "group", "select", "aggregate", "sort", "format"]
+    order: Literal["input", "specified", "irrelevant"]
+    requires: list[Text] = Field(default_factory=list, max_length=12)
+    boundaries: list[Example] = Field(min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if len(set(self.requires)) != len(self.requires):
+            raise ValueError("duplicate required prerequisite")
+        if self.kind == "sort" and self.order != "specified":
+            raise ValueError("sorting requires a specified order")
+        return self
+
+    def instructions(self):
+        action = {
+            "filter": "Keep qualifying elements unchanged.",
+            "map": "Transform each input element.",
+            "group": "Group items as specified.",
+            "select": "Pick one item or use the specified empty result.",
+            "aggregate": "Combine inputs into the requested result.",
+            "sort": "Sort using the declared keys and tie rules.",
+            "format": "Match the exact output format.",
+        }[self.kind]
+        order = {
+            "input": " Preserve input order. Do not sort.",
+            "specified": " Follow the ordering rules in the plan.",
+            "irrelevant": "",
+        }[self.order]
+        return f"Operation {self.kind}: {action}{order}"
+
+
 class Algorithm(_Record):
+    operation: Operation | None = None
     state: Text
     steps: list[Text] = Field(min_length=1, max_length=12)
     invariant: Text
@@ -23,6 +56,8 @@ class Algorithm(_Record):
     @model_serializer(mode="wrap")
     def _record(self, handler):
         data = handler(self)
+        if self.operation is None:
+            data.pop("operation", None)
         if self.output == "body":
             data.pop("output", None)
         return data
@@ -57,11 +92,17 @@ def _literal(text):
         raise ValueError("public examples require Python literal values") from exc
 
 
-def public_check(path, name, examples, signature=None):
-    """Build a separate AppContainer script. Only canonical literals enter its data."""
+def _module(path):
     if not re.fullmatch(r"[A-Za-z_]\w*(/[A-Za-z_]\w*)*\.py", path):
         raise ValueError("executable examples require an importable Python module")
+    return path[:-3].replace("/", ".")
+
+
+def public_check(path, name, examples, signature=None, *, required=()):
+    """Compile literal checks and optionally observe required helper calls."""
+    module = _module(path)
     cases = []
+    outcomes = {}
     for example in examples:
         args = _literal(example.given)
         expected = _literal(example.expected)
@@ -76,6 +117,10 @@ def public_check(path, name, examples, signature=None):
                 or None in params.kw_defaults
             ):
                 raise ValueError(f"example argument count disagrees with {name}")
+        # Compare normalized positional arguments, including scalar vs singleton tuple.
+        previous = outcomes.setdefault(repr(args), expected)
+        if type(previous) is not type(expected) or previous != expected:
+            raise ValueError("conflicting expected results for the same public input")
         cases.append((args, expected))
     if not cases:
         raise ValueError("missing public examples")
@@ -83,14 +128,35 @@ def public_check(path, name, examples, signature=None):
         ast.literal_eval(repr(cases))
     except (ValueError, RecursionError, SyntaxError) as exc:
         raise ValueError("example values must round-trip as finite literals") from exc
-    return f"""from importlib import import_module
+    script = f"""from importlib import import_module
 from ast import literal_eval
-function = getattr(import_module({path[:-3].replace("/", ".")!r}), {name!r})
-for number, (args, expected) in enumerate(literal_eval({repr(cases)!r}), 1):
-    actual = function(*args)
+function = getattr(import_module({module!r}), {name!r})
+"""
+    if required:
+        helpers = [(_module(path), symbol) for path, symbol in required]
+        script += f"""import sys
+missing = {{id(getattr(import_module(mod), symbol).__code__): symbol for mod, symbol in {helpers!r}}}
+def observe(frame, event, arg):
+    if event == 'call':
+        missing.pop(id(frame.f_code), None)
+def invoke(*args):
+    previous = sys.getprofile()
+    sys.setprofile(observe)
+    try:
+        return function(*args)
+    finally:
+        sys.setprofile(previous)
+"""
+    script += f"""for number, (args, expected) in enumerate(literal_eval({repr(cases)!r}), 1):
+    actual = {"invoke" if required else "function"}(*args)
     if type(actual) is not type(expected) or actual != expected:
         raise AssertionError('public example %d failed' % number)
 """
+    if required:
+        script += """if missing:
+    raise AssertionError('required helpers not exercised: ' + ', '.join(missing.values()))
+"""
+    return script
 
 
 def focus(sources, functions):
@@ -164,7 +230,8 @@ def attach(project, queue, leaves, cases, traces, root):
         visible = [key] + [
             k for k in queue if k in direct or k.partition("/")[0] in parents[name]
         ]
-        task._functions = [_function(project, k) for k in visible]
+        functions = {k: _function(project, k) for k in visible}
+        task._functions = list(functions.values())
         task._plan_first = project.design.mode == "plan-first"
         plan = project.design.tasks[key]
         task._worker = project.design.worker
@@ -186,14 +253,28 @@ def attach(project, queue, leaves, cases, traces, root):
         examples = list(project.clarifications[key].examples)
         if leaves[key].behavior:
             examples.extend(leaves[key].behavior.examples)
+        required = []
+        if operation := plan.operation:
+            if set(operation.requires) - set(visible[1:]):
+                raise ValueError("required helper must be a direct prerequisite")
+            if {e.case for e in operation.boundaries} - set(leaves[key].tests):
+                raise ValueError("boundary case is not owned by its task")
+            required = [functions[k] for k in operation.requires]
+            lines = [operation.instructions()]
+            lines.extend(f"Call {symbol} from {path}." for path, symbol in required)
+            lines.extend(f"Boundary {e.case}: {e.given} => {e.expected}" for e in operation.boundaries)
+            task.contract.context += "\n" + "\n".join(lines)
+            examples.extend(operation.boundaries)
         task._review_inputs = {
             "helpers": [project.clarifications[k].signature for k in visible[1:]],
             "examples": [example.model_dump() for example in examples],
             "cases": [name + "/" + case for case in leaves[key].tests],
         }
+        if required:
+            task._review_inputs["required"] = [symbol for _, symbol in required]
         case = "@public/" + key
         scripts[case] = public_check(
-            *task._functions[0], examples, project.clarifications[key].signature
+            *task._functions[0], examples, project.clarifications[key].signature, required=required
         )
         refs = {
             r for c in leaves[key].tests for r in cases[name + "/" + c]["requirements"]

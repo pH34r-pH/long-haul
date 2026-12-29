@@ -80,6 +80,54 @@ or step within 1024 characters. The optional design uses one of two modes.
   the configured attempt allowance. The implementation uses the remaining
   budget. Measure this mode on the workload before enabling it routinely.
 
+### Declare an operation and its boundary cases
+
+When a design depends on ordering or helper reuse, add an optional
+`operation` object to that task in the design file. For example, a planner
+can add this field to `capture/T002` in the sample design.
+
+```json
+{
+  "operation": {
+    "kind": "group",
+    "order": "input",
+    "requires": ["capture/T001"],
+    "boundaries": [
+      {
+        "case": "CASE-002",
+        "given": "([('z', ' '), ('a', 'Ready'), ('z', 'Next')],)",
+        "expected": "[('a', 'Ready'), ('z', 'Next')]"
+      }
+    ]
+  }
+}
+```
+
+Here a blank title cannot reserve an ID's position. The example distinguishes
+the first record from the first accepted record.
+
+- Choose `filter` to keep qualifying elements unchanged, `map` to transform
+  each element, `group` to collect related items, `select` to pick one,
+  `aggregate` to combine inputs, `sort` to reorder or `format` to render.
+- Use `input` for encounter order, `specified` for ordering rules in the
+  plan or `irrelevant` when order has no effect. Sorting requires `specified`.
+  Write down the keys, tie rule and any empty result in the plan.
+- List up to twelve distinct direct prerequisite task IDs in `requires`.
+  Omit the list when reuse is optional. Confirm that the target can call
+  each named Python helper from its existing edit slot.
+- Supply one to eight public `boundaries` using cases owned by the task.
+  Use Python literals. A tuple supplies the positional arguments.
+  Make sure each required helper runs in at least one public example.
+  Preparation rejects contradictory outcomes for the same literal arguments.
+
+The worker and automatic reviewer see these details. The generated public
+check runs the boundary examples alongside the other public examples. It
+observes Python calls while the target runs and fails if any required
+helper never runs across that set. An indirect call counts. This cannot
+prove the caller used the return value or that every path preserves order.
+Keep independent behavioral checks for these properties. Private checkpoints
+stay separate. Omitting `operation` preserves the previous design format.
+
 ### Choose the response shape per task
 
 A task can set `"output": "function"` inside its design record when the

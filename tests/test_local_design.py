@@ -106,3 +106,147 @@ def test_probe_guidance_rewinds_only_failed_producers(monkeypatch, project):
     assert resume(guidance="check order") == ({"A": 1}, "B")
     assert resume(answer={"replacement": "pass"})[1] == "C"
     assert resume(guidance="check order", retry_from="A") == ({}, "A")
+
+
+@pytest.mark.skipif(not KIT, reason="trusted kit needed")
+def test_operation_contract(project, monkeypatch, tmp_path):
+    import runpy
+    import sys
+
+    from long_haul.work.local_design import Operation
+
+    key = "capture/T002"
+    plan = project.design.tasks[key]
+    assert "operation" not in plan.model_dump()
+    plan.operation = Operation.model_validate(
+        {
+            "kind": "group",
+            "order": "input",
+            "requires": ["capture/T001"],
+            "boundaries": [
+                {"case": "CASE-002", "given": "([('x', '')],)", "expected": "[]"}
+            ],
+        }
+    )
+
+    def compile_task():
+        return compile_project(ROOT / "project", project, Path(KIT))[1][key]
+
+    task = compile_task()
+    assert "Preserve input order" in task.contract.context
+    assert "Call normalize" in task.contract.context
+    assert "([('x', '')],) => []" in task.contract.context
+    assert task._review_inputs["examples"][-1]["given"] == "([('x', '')],)"
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(task._scripts["@public/" + key], encoding="utf8")
+
+    def normalize(text):
+        return " ".join((text or "").split())
+
+    def collect(rows):
+        accepted = {}
+        for k, v in rows:
+            if text := clean(v):
+                accepted.setdefault(k, text)
+        return list(accepted.items())
+
+    monkeypatch.setitem(sys.modules, "collect", SimpleNamespace(collect=collect))
+    monkeypatch.setitem(sys.modules, "normalize", SimpleNamespace(normalize=normalize))
+
+    def duplicate(text):
+        return " ".join((text or "").split())
+
+    clean = duplicate
+    with pytest.raises(AssertionError, match="normalize"):
+        runpy.run_path(str(probe))
+    clean = normalize
+    runpy.run_path(str(probe))
+    plan.operation.boundaries[0].given = "([('z', None)],)"
+    plan.operation.boundaries[0].expected = "None"
+    with pytest.raises(ValueError, match="conflicting expected"):
+        compile_task()
+    plan.operation.boundaries[0].given = "([], 3)"
+    with pytest.raises(ValueError, match="argument count"):
+        compile_task()
+    plan.operation.boundaries[0].given = "([('x', '')],)"
+    plan.operation.boundaries[0].expected = "[('x', '')]"
+    probe.write_text(compile_task()._scripts["@public/" + key], encoding="utf8")
+    with pytest.raises(AssertionError, match="public example"):
+        runpy.run_path(str(probe))
+    plan.operation.boundaries[0].case = "absent"
+    with pytest.raises(ValueError, match="case"):
+        compile_task()
+    plan.operation.boundaries[0].case = "CASE-002"
+    plan.operation.requires = ["dependencies/T001"]
+    with pytest.raises(ValueError, match="direct prerequisite"):
+        compile_task()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"kind": "sort", "order": "input"},
+        {"requires": ["a/T001", "a/T001"]},
+        {"boundaries": []},
+        {"kind": "invented"},
+        {"order": "unsure"},
+    ],
+)
+def test_invalid_operation(change):
+    from long_haul.work.local_design import Operation
+
+    data = {
+        "kind": "filter",
+        "order": "input",
+        "boundaries": [{"case": "C1", "given": "[]", "expected": "[]"}],
+    }
+    with pytest.raises(ValueError):
+        Operation.model_validate({**data, **change})
+
+
+def test_public_helper_probe_restores_profile_on_error(tmp_path, monkeypatch):
+    import runpy
+    import sys
+
+    def broken():
+        raise ValueError("failed in target")
+
+    monkeypatch.setitem(
+        sys.modules, "stub", SimpleNamespace(target=broken, helper=broken)
+    )
+    script = public_check(
+        "stub.py",
+        "target",
+        [Example(case="C1", given="()", expected="None")],
+        required=[("stub.py", "helper")],
+    )
+    probe = tmp_path / "probe.py"
+    probe.write_text(script, encoding="utf8")
+    previous = sys.getprofile()
+    with pytest.raises(ValueError, match="failed in target"):
+        runpy.run_path(str(probe))
+    assert sys.getprofile() is previous
+
+
+def test_equivalent_helper_copy_does_not_count(tmp_path, monkeypatch):
+    import runpy
+    import sys
+    from types import FunctionType
+
+    def helper(x):
+        return x
+
+    copy = FunctionType(helper.__code__.replace(), globals())
+    monkeypatch.setitem(
+        sys.modules, "stub", SimpleNamespace(target=copy, helper=helper)
+    )
+    script = public_check(
+        "stub.py",
+        "target",
+        [Example(case="C1", given="1", expected="1")],
+        required=[("stub.py", "helper")],
+    )
+    probe = tmp_path / "probe.py"
+    probe.write_text(script, encoding="utf8")
+    with pytest.raises(AssertionError, match="helper"):
+        runpy.run_path(str(probe))

@@ -51,6 +51,7 @@ def packet(task, result, key, inputs):
         "public_contract": contract["context"],
         "failed_cases": failures,
         "helpers": inputs["helpers"],
+        **({"required": inputs["required"]} if inputs.get("required") else {}),
         "examples": inputs["examples"],
         "rejected_function": source,
         "uncalled": [name for name in helpers if name not in calls],
@@ -72,6 +73,12 @@ def guidance(data, note, plan):
     contract = data["public_contract"]
     target = _signature(note.signature)
     hints = []
+    operation = getattr(plan, "operation", None)
+    if operation:
+        hints.append(operation.instructions())
+        for name in data.get("required", []):
+            hints.append(f"Call the existing {name} helper and use its result.")
+        hints.extend(f"Check {e.given} => {e.expected}." for e in operation.boundaries)
     for signature in data["helpers"]:
         helper = _signature(signature)
         returns = helper.returns
@@ -82,14 +89,14 @@ def guidance(data, note, plan):
         ):
             continue
         label = name + "(" + ast.unparse(helper.args) + ")"
-        if _selection(target.returns, returns.slice) and re.search(
+        if not operation and _selection(target.returns, returns.slice) and re.search(
             r"\b(select|choose|pick)\b", " ".join(plan.steps), re.IGNORECASE
         ):
             hints.append(
                 f"Each item of {label} already has the requested type {ast.unparse(returns.slice)}. "
                 "For selection, try returning one element unchanged. Check singleton and empty cases before combining elements."
             )
-    if data["uncalled"]:
+    if not operation and data["uncalled"]:
         hints.append(
             "No direct call to these available helpers was found. Reuse those required "
             "by the plan instead of duplicating them: "
@@ -97,7 +104,7 @@ def guidance(data, note, plan):
             + "."
         )
     nodes = list(ast.walk(ast.parse(data["rejected_function"])))
-    if re.search(
+    if not operation and re.search(
         r"\b(in order|original order|input order|preserv\w* (?:the )?order)\b",
         contract,
         re.IGNORECASE,

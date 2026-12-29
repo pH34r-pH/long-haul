@@ -98,6 +98,9 @@ The reviewer uses deterministic checks on a rejected complete function,
 the public examples, prerequisite signatures and approved steps. It can
 flag a missing direct helper call, a selection from a list of matching
 items, sorting during an order-preserving filter, or string formatting.
+For a [declared operation](local-preparation.md#declare-an-operation-and-its-boundary-cases),
+the reviewer uses the approved ordering, required helpers and public boundary
+examples in place of guessing these constraints from the rejected code.
 These are hints for a new implementation. The reviewer cannot supply a
 replacement, edit a test, change scope or accept work. No extra reviewer
 model runs. Checks still decide the outcome.

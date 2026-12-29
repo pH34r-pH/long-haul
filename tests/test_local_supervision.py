@@ -342,3 +342,32 @@ def test_malformed_second_response_preserves_checked_rejection(tmp_path):
     assert len(result["attempts"]) == 1
     assert result["candidate_commit"] == result["attempts"][0]["commit"]
     assert result["attempts"][0]["evidence"][0]["state"] == "FAIL"
+
+
+def test_explicit_operation_guidance_preserves_order_and_approved_helpers():
+    from long_haul.work.local_design import Algorithm
+
+    task, result = failure()
+    available = inputs()
+    available["helpers"].append("optional(xs: list[str]) -> str")
+    available["required"] = ["ordered"]
+    data = packet(task, result, "f/T001", available)
+    plan = Algorithm.model_validate(
+        {
+            "state": "Rows",
+            "steps": ["Keep matching rows."],
+            "invariant": "Keep ties.",
+            "operation": {
+                "kind": "filter",
+                "order": "input",
+                "requires": ["g/T001"],
+                "boundaries": [{"case": "C1", "given": "[2,1,2]", "expected": "[2,2]"}],
+            },
+        }
+    )
+    note = SimpleNamespace(signature="pick(xs: list[int]) -> list[int]")
+    reply = guidance(data, note, plan)
+    assert "Preserve input order" in reply
+    assert "existing ordered" in reply and "optional" not in reply
+    assert "[2,1,2] => [2,2]" in reply
+    assert "PRIVATE" not in reply and len(reply) <= 1024
