@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 const MAX_NESTING_DEPTH: usize = 512;
+const JSON_QUOTE_BYTE: u8 = 0x22; // ASCII double quote
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NonFinite {
@@ -230,35 +231,34 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_value(&mut self) -> Result<Value, ParseError> {
-        match self.peek() {
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
-            Some(b'"') => self.parse_string().map(Value::Str),
-            Some(b't') if self.starts_with(b"true") => {
-                self.pos += 4;
-                Ok(Value::Bool(true))
+        let rest = &self.bytes[self.pos..];
+        if rest.starts_with(b"{") {
+            return self.parse_object();
+        }
+        if rest.starts_with(b"[") {
+            return self.parse_array();
+        }
+        if rest.starts_with(&[JSON_QUOTE_BYTE]) {
+            return self.parse_string().map(Value::Str);
+        }
+        for (lit, val) in [
+            (b"true".as_slice(), Value::Bool(true)),
+            (b"false".as_slice(), Value::Bool(false)),
+            (b"null".as_slice(), Value::Null),
+            (b"NaN".as_slice(), Value::NonFinite(NonFinite::NaN)),
+            (b"Infinity".as_slice(), Value::NonFinite(NonFinite::Infinity)),
+            (
+                b"-Infinity".as_slice(),
+                Value::NonFinite(NonFinite::NegInfinity),
+            ),
+        ] {
+            if rest.starts_with(lit) {
+                self.pos += lit.len();
+                return Ok(val);
             }
-            Some(b'f') if self.starts_with(b"false") => {
-                self.pos += 5;
-                Ok(Value::Bool(false))
-            }
-            Some(b'n') if self.starts_with(b"null") => {
-                self.pos += 4;
-                Ok(Value::Null)
-            }
-            Some(b'N') if self.starts_with(b"NaN") => {
-                self.pos += 3;
-                Ok(Value::NonFinite(NonFinite::NaN))
-            }
-            Some(b'I') if self.starts_with(b"Infinity") => {
-                self.pos += 8;
-                Ok(Value::NonFinite(NonFinite::Infinity))
-            }
-            Some(b'-') if self.starts_with(b"-Infinity") => {
-                self.pos += 9;
-                Ok(Value::NonFinite(NonFinite::NegInfinity))
-            }
-            Some(b'-' | b'0'..=b'9') => self.parse_number(),
+        }
+        match rest.first() {
+            Some(b) if *b == b'-' || b.is_ascii_digit() => self.parse_number(),
             _ => Err(ParseError::Malformed("Expecting value".to_string())),
         }
     }
@@ -282,7 +282,7 @@ impl<'a> Parser<'a> {
             return Ok(Value::Object(map));
         }
         loop {
-            if self.peek() != Some(b'"') {
+            if self.peek() != Some(JSON_QUOTE_BYTE) {
                 return Err(ParseError::Malformed(
                     "Expecting property name enclosed in double quotes".to_string(),
                 ));
@@ -355,18 +355,63 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn flush_utf8_chunk(&self, out: &mut String, start: usize, end: usize) {
+        if start < end {
+            let slice = std::str::from_utf8(&self.bytes[start..end])
+                .expect("input is valid UTF-8");
+            out.push_str(slice);
+        }
+    }
+
+    fn parse_unicode_escape(&mut self) -> Result<char, ParseError> {
+        let code = self.parse_hex4()?;
+        if (0xD800..=0xDBFF).contains(&code) {
+            if !self.starts_with(b"\\u") {
+                return Err(ParseError::UnsupportedEdgeCase("lone_surrogate".to_string()));
+            }
+            self.pos += 2;
+            let low = self.parse_hex4()?;
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return Err(ParseError::UnsupportedEdgeCase("lone_surrogate".to_string()));
+            }
+            let combined =
+                0x10000 + (((code as u32) - 0xD800) << 10) + ((low as u32) - 0xDC00);
+            return Ok(char::from_u32(combined).expect("valid Unicode scalar from surrogate pair"));
+        }
+        if (0xDC00..=0xDFFF).contains(&code) {
+            return Err(ParseError::UnsupportedEdgeCase("lone_surrogate".to_string()));
+        }
+        Ok(char::from_u32(code as u32).expect("non-surrogate BMP char"))
+    }
+
+    fn parse_escape_char(&mut self) -> Result<char, ParseError> {
+        self.pos += 1;
+        let esc = self.peek().ok_or_else(|| {
+            ParseError::Malformed("Unterminated string starting at".to_string())
+        })?;
+        self.pos += 1;
+        match &[esc] {
+            [JSON_QUOTE_BYTE] => Ok('"'),
+            b"\\" => Ok('\\'),
+            b"/" => Ok('/'),
+            b"b" => Ok('\u{0008}'),
+            b"f" => Ok('\u{000c}'),
+            b"n" => Ok('\n'),
+            b"r" => Ok('\r'),
+            b"t" => Ok('\t'),
+            b"u" => self.parse_unicode_escape(),
+            _ => Err(ParseError::Malformed("Invalid \\escape".to_string())),
+        }
+    }
+
     fn parse_string(&mut self) -> Result<String, ParseError> {
         self.pos += 1; // opening '"'
         let mut out = String::new();
         let mut chunk_start = self.pos;
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
-            if b == b'"' {
-                if chunk_start < self.pos {
-                    let slice = std::str::from_utf8(&self.bytes[chunk_start..self.pos])
-                        .expect("input is valid UTF-8");
-                    out.push_str(slice);
-                }
+            if b == JSON_QUOTE_BYTE {
+                self.flush_utf8_chunk(&mut out, chunk_start, self.pos);
                 self.pos += 1;
                 return Ok(out);
             }
@@ -374,59 +419,8 @@ impl<'a> Parser<'a> {
                 return Err(ParseError::Malformed("Invalid control character at".to_string()));
             }
             if b == b'\\' {
-                if chunk_start < self.pos {
-                    let slice = std::str::from_utf8(&self.bytes[chunk_start..self.pos])
-                        .expect("input is valid UTF-8");
-                    out.push_str(slice);
-                }
-                self.pos += 1;
-                let esc = self.peek().ok_or_else(|| {
-                    ParseError::Malformed("Unterminated string starting at".to_string())
-                })?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000c}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            if self.starts_with(b"\\u") {
-                                self.pos += 2;
-                                let low = self.parse_hex4()?;
-                                if (0xDC00..=0xDFFF).contains(&low) {
-                                    let combined = 0x10000
-                                        + (((code as u32) - 0xD800) << 10)
-                                        + ((low as u32) - 0xDC00);
-                                    let ch = char::from_u32(combined)
-                                        .expect("valid Unicode scalar from surrogate pair");
-                                    out.push(ch);
-                                } else {
-                                    return Err(ParseError::UnsupportedEdgeCase(
-                                        "lone_surrogate".to_string(),
-                                    ));
-                                }
-                            } else {
-                                return Err(ParseError::UnsupportedEdgeCase(
-                                    "lone_surrogate".to_string(),
-                                ));
-                            }
-                        } else if (0xDC00..=0xDFFF).contains(&code) {
-                            return Err(ParseError::UnsupportedEdgeCase(
-                                "lone_surrogate".to_string(),
-                            ));
-                        } else {
-                            let ch = char::from_u32(code as u32).expect("non-surrogate BMP char");
-                            out.push(ch);
-                        }
-                    }
-                    _ => return Err(ParseError::Malformed("Invalid \\escape".to_string())),
-                }
+                self.flush_utf8_chunk(&mut out, chunk_start, self.pos);
+                out.push(self.parse_escape_char()?);
                 chunk_start = self.pos;
             } else {
                 self.pos += 1;
@@ -440,17 +434,20 @@ impl<'a> Parser<'a> {
             return Err(ParseError::Malformed("Invalid \\uXXXX escape".to_string()));
         }
         let mut acc: u16 = 0;
-        for i in 0..4 {
-            let d = match self.bytes[self.pos + i] {
-                b'0'..=b'9' => (self.bytes[self.pos + i] - b'0') as u16,
-                b'a'..=b'f' => (self.bytes[self.pos + i] - b'a' + 10) as u16,
-                b'A'..=b'F' => (self.bytes[self.pos + i] - b'A' + 10) as u16,
-                _ => return Err(ParseError::Malformed("Invalid \\uXXXX escape".to_string())),
-            };
-            acc = (acc << 4) | d;
+        for &b in &self.bytes[self.pos..self.pos + 4] {
+            let d = (b as char)
+                .to_digit(16)
+                .ok_or_else(|| ParseError::Malformed("Invalid \\uXXXX escape".to_string()))?;
+            acc = (acc << 4) | (d as u16);
         }
         self.pos += 4;
         Ok(acc)
+    }
+
+    fn skip_digits(&mut self) {
+        while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+            self.pos += 1;
+        }
     }
 
     fn parse_number(&mut self) -> Result<Value, ParseError> {
@@ -461,69 +458,66 @@ impl<'a> Parser<'a> {
         } else {
             false
         };
-        match self.peek() {
-            Some(b'0') => self.pos += 1,
-            Some(b'1'..=b'9') => {
-                self.pos += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(ParseError::Malformed("Expecting value".to_string())),
+        if self.starts_with(b"0") {
+            self.pos += 1;
+        } else if self.peek().is_some_and(|b| b.is_ascii_digit()) {
+            self.skip_digits();
+        } else {
+            return Err(ParseError::Malformed("Expecting value".to_string()));
         }
 
         let mut is_float = false;
-        if self.peek() == Some(b'.') {
-            if matches!(self.bytes.get(self.pos + 1), Some(b'0'..=b'9')) {
-                is_float = true;
-                self.pos += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
+        if self.peek() == Some(b'.')
+            && self.bytes.get(self.pos + 1).is_some_and(u8::is_ascii_digit)
+        {
+            is_float = true;
+            self.pos += 1;
+            self.skip_digits();
         }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
+        if self.starts_with(b"e") || self.starts_with(b"E") {
             let mut look = self.pos + 1;
             if matches!(self.bytes.get(look), Some(b'+' | b'-')) {
                 look += 1;
             }
-            if matches!(self.bytes.get(look), Some(b'0'..=b'9')) {
+            if self.bytes.get(look).is_some_and(u8::is_ascii_digit) {
                 is_float = true;
                 self.pos = look + 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
+                self.skip_digits();
             }
         }
 
         let slice = std::str::from_utf8(&self.bytes[start..self.pos])
             .expect("number bytes are ASCII");
-        if !is_float {
-            if let Ok(n) = slice.parse::<i128>() {
-                return Ok(Value::Int(n));
-            }
-            let normalized = if negative && slice[1..].bytes().all(|b| b == b'0') {
-                "0".to_string()
-            } else {
-                slice.to_string()
-            };
-            return Ok(Value::BigInt(normalized));
-        }
+        decode_number_slice(slice, negative, is_float)
+    }
+}
 
-        let val = slice
-            .parse::<f64>()
-            .map_err(|_| ParseError::UnsupportedEdgeCase("unparseable_float".to_string()))?;
-        if val.is_nan() {
-            Ok(Value::NonFinite(NonFinite::NaN))
-        } else if val.is_infinite() {
-            Ok(Value::NonFinite(if val.is_sign_negative() {
-                NonFinite::NegInfinity
-            } else {
-                NonFinite::Infinity
-            }))
-        } else {
-            Ok(Value::Float(val))
+fn decode_number_slice(slice: &str, negative: bool, is_float: bool) -> Result<Value, ParseError> {
+    if !is_float {
+        if let Ok(n) = slice.parse::<i128>() {
+            return Ok(Value::Int(n));
         }
+        let normalized = if negative && slice[1..].trim_start_matches("0").is_empty() {
+            "0".to_string()
+        } else {
+            slice.to_string()
+        };
+        return Ok(Value::BigInt(normalized));
+    }
+
+    let val = slice
+        .parse::<f64>()
+        .map_err(|_| ParseError::UnsupportedEdgeCase("unparseable_float".to_string()))?;
+    if val.is_nan() {
+        Ok(Value::NonFinite(NonFinite::NaN))
+    } else if val.is_infinite() {
+        Ok(Value::NonFinite(if val.is_sign_negative() {
+            NonFinite::NegInfinity
+        } else {
+            NonFinite::Infinity
+        }))
+    } else {
+        Ok(Value::Float(val))
     }
 }
 
@@ -540,7 +534,7 @@ pub fn format_py_float(value: f64) -> String {
     let neg = value.is_sign_negative();
     let abs = value.abs();
     let sci = format!("{abs:e}");
-    let (mantissa, exp_str) = sci.split_once('e').expect("scientific format contains e");
+    let (mantissa, exp_str) = sci.split_once("e").expect("scientific format contains e");
     let exp: i32 = exp_str.parse().expect("valid exponent");
     let mut digits = String::with_capacity(mantissa.len());
     for b in mantissa.bytes() {
@@ -559,20 +553,13 @@ pub fn format_py_float(value: f64) -> String {
             out.push('.');
             out.push_str(&digits[1..]);
         }
-        out.push('e');
-        if exp >= 0 {
-            out.push('+');
-        } else {
-            out.push('-');
-        }
-        let _ = write!(out, "{:02}", exp.unsigned_abs());
+        let exp_prefix = if exp >= 0 { "e+" } else { "e-" };
+        let _ = write!(out, "{exp_prefix}{:02}", exp.unsigned_abs());
     } else if exp >= 0 {
         let int_digits = (exp + 1) as usize;
         if digits.len() <= int_digits {
             out.push_str(&digits);
-            for _ in digits.len()..int_digits {
-                out.push('0');
-            }
+            out.push_str(&"0".repeat(int_digits - digits.len()));
             out.push_str(".0");
         } else {
             out.push_str(&digits[..int_digits]);
@@ -581,9 +568,7 @@ pub fn format_py_float(value: f64) -> String {
         }
     } else {
         out.push_str("0.");
-        for _ in 0..((-exp - 1) as usize) {
-            out.push('0');
-        }
+        out.push_str(&"0".repeat((-exp - 1) as usize));
         out.push_str(&digits);
     }
     out

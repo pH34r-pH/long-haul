@@ -184,29 +184,62 @@ fn has_chain_fields(map: &BTreeMap<String, Value>) -> bool {
     is_present("event_hash") || is_present("seq") || is_present("prev_hash")
 }
 
-fn verify_one_chained_record(
-    path_str: &str,
-    line_no: usize,
+type VerifyOutcome = Result<(IntegrityStatus, Option<ChainCheckpoint>, Option<ScanError>), String>;
+
+struct RecordCtx<'a> {
+    path_str: &'a str,
+    line: usize,
     offset: u64,
+    event_id: Option<String>,
+}
+
+impl RecordCtx<'_> {
+    fn diag(&self, reason: impl Into<String>) -> VerifyFailure {
+        VerifyFailure::Diag(ReplayDiagnostic {
+            path: self.path_str.to_string(),
+            line: self.line,
+            offset: self.offset,
+            reason: reason.into(),
+            event_id: self.event_id.clone(),
+            raw_type: None,
+            schema_version: None,
+        })
+    }
+}
+
+fn scan_err(kind: ErrorKind, diagnostic: ReplayDiagnostic) -> Option<ScanError> {
+    Some(ScanError { kind, diagnostic })
+}
+
+fn replay_corrupted(diagnostic: ReplayDiagnostic) -> VerifyOutcome {
+    Ok((
+        IntegrityStatus::Corrupted,
+        None,
+        scan_err(ErrorKind::Replay, diagnostic),
+    ))
+}
+
+fn verify_failure_outcome(err: VerifyFailure) -> VerifyOutcome {
+    match err {
+        VerifyFailure::Fallback(reason) => Err(reason),
+        VerifyFailure::Diag(diag) => replay_corrupted(diag),
+    }
+}
+
+fn field_repr(val: Option<&Value>) -> String {
+    val.map_or_else(|| "None".to_string(), Value::to_python_str)
+}
+
+fn verify_one_chained_record(
+    ctx: &RecordCtx<'_>,
     rec: &BTreeMap<String, Value>,
     expected_log_id: Option<&str>,
     expected_seq: usize,
     expected_prev: Option<&str>,
 ) -> Result<(String, String), VerifyFailure> {
-    let event_id = event_id_of(rec);
     let rec_log_id = match rec.get("log_id") {
         Some(Value::Str(s)) if !s.is_empty() => s.as_str(),
-        _ => {
-            return Err(VerifyFailure::Diag(ReplayDiagnostic {
-                path: path_str.to_string(),
-                line: line_no,
-                offset,
-                reason: "missing log_id in chained record".to_string(),
-                event_id,
-                raw_type: None,
-                schema_version: None,
-            }));
-        }
+        _ => return Err(ctx.diag("missing log_id in chained record")),
     };
 
     let log_id = expected_log_id.unwrap_or(rec_log_id);
@@ -220,71 +253,53 @@ fn verify_one_chained_record(
     };
 
     if rec_log_id != log_id {
-        return Err(VerifyFailure::Diag(ReplayDiagnostic {
-            path: path_str.to_string(),
-            line: line_no,
-            offset,
-            reason: format!("log_id mismatch: expected {log_id}, got {rec_log_id}"),
-            event_id,
-            raw_type: None,
-            schema_version: None,
-        }));
+        return Err(ctx.diag(format!("log_id mismatch: expected {log_id}, got {rec_log_id}")));
     }
 
     let seq_val = rec.get("seq");
-    let seq_ok = seq_val.is_some_and(|v| v.py_eq_usize(expected_seq));
-    if !seq_ok {
-        let got = seq_val.map_or_else(|| "None".to_string(), Value::to_python_str);
-        return Err(VerifyFailure::Diag(ReplayDiagnostic {
-            path: path_str.to_string(),
-            line: line_no,
-            offset,
-            reason: format!("sequence mismatch: expected {expected_seq}, got {got}"),
-            event_id,
-            raw_type: None,
-            schema_version: None,
-        }));
+    if !seq_val.is_some_and(|v| v.py_eq_usize(expected_seq)) {
+        return Err(ctx.diag(format!(
+            "sequence mismatch: expected {expected_seq}, got {}",
+            field_repr(seq_val)
+        )));
     }
 
     let prev_val = rec.get("prev_hash");
-    let prev_ok = matches!(prev_val, Some(Value::Str(s)) if s == prev_expected);
-    if !prev_ok {
-        let got = prev_val.map_or_else(|| "None".to_string(), Value::to_python_str);
-        return Err(VerifyFailure::Diag(ReplayDiagnostic {
-            path: path_str.to_string(),
-            line: line_no,
-            offset,
-            reason: format!(
-                "prev_hash mismatch at seq {expected_seq}: expected {prev_expected}, got {got}"
-            ),
-            event_id,
-            raw_type: None,
-            schema_version: None,
-        }));
+    if !matches!(prev_val, Some(Value::Str(s)) if s == prev_expected) {
+        return Err(ctx.diag(format!(
+            "prev_hash mismatch at seq {expected_seq}: expected {prev_expected}, got {}",
+            field_repr(prev_val)
+        )));
     }
 
     let actual_hash = compute_event_hash(rec).map_err(|err| match err {
-        ParseError::UnsupportedEdgeCase(r) => VerifyFailure::Fallback(r),
-        ParseError::Malformed(r) => VerifyFailure::Fallback(r),
+        ParseError::UnsupportedEdgeCase(r) | ParseError::Malformed(r) => VerifyFailure::Fallback(r),
     })?;
     let hash_val = rec.get("event_hash");
-    let hash_ok = matches!(hash_val, Some(Value::Str(s)) if s == &actual_hash);
-    if !hash_ok {
-        let got = hash_val.map_or_else(|| "None".to_string(), Value::to_python_str);
-        return Err(VerifyFailure::Diag(ReplayDiagnostic {
-            path: path_str.to_string(),
-            line: line_no,
-            offset,
-            reason: format!(
-                "event_hash mismatch at seq {expected_seq}: expected {actual_hash}, got {got}"
-            ),
-            event_id,
-            raw_type: None,
-            schema_version: None,
-        }));
+    if !matches!(hash_val, Some(Value::Str(s)) if s == &actual_hash) {
+        return Err(ctx.diag(format!(
+            "event_hash mismatch at seq {expected_seq}: expected {actual_hash}, got {}",
+            field_repr(hash_val)
+        )));
     }
 
     Ok((log_id.to_string(), actual_hash))
+}
+
+fn verify_parsed_line(
+    path_str: &str,
+    item: &ParsedLine,
+    expected_log_id: Option<&str>,
+    expected_seq: usize,
+    expected_prev: Option<&str>,
+) -> Result<(String, String), VerifyFailure> {
+    let ctx = RecordCtx {
+        path_str,
+        line: item.line,
+        offset: item.offset,
+        event_id: event_id_of(&item.map),
+    };
+    verify_one_chained_record(&ctx, &item.map, expected_log_id, expected_seq, expected_prev)
 }
 
 enum VerifyFailure {
@@ -335,132 +350,101 @@ fn verify_anchor(
     Ok(IntegrityStatus::VerifiedAgainstAnchor)
 }
 
+fn verify_empty_chain(
+    path_str: &str,
+    anchor: Option<&ChainCheckpoint>,
+    since: Option<&ChainCheckpoint>,
+) -> VerifyOutcome {
+    if anchor.is_some_and(|a| a.seq > 0) {
+        return replay_corrupted(ReplayDiagnostic::simple(
+            path_str,
+            0,
+            0,
+            "log is empty but trusted anchor requires records",
+        ));
+    }
+    let status = if anchor.is_some() {
+        IntegrityStatus::VerifiedAgainstAnchor
+    } else {
+        IntegrityStatus::LegacyUnverified
+    };
+    let cp = anchor.cloned();
+    let err = since
+        .filter(|s| s.seq > 0)
+        .map(|_| {
+            ScanError {
+                kind: ErrorKind::StaleCheckpoint,
+                diagnostic: ReplayDiagnostic::simple(
+                    path_str,
+                    0,
+                    0,
+                    "log is empty but trusted anchor requires records",
+                ),
+            }
+        });
+    Ok((status, cp, err))
+}
+
+fn verify_unchained_log(
+    path_str: &str,
+    anchor: Option<&ChainCheckpoint>,
+    since: Option<&ChainCheckpoint>,
+) -> VerifyOutcome {
+    let diag = || {
+        ReplayDiagnostic::simple(
+            path_str,
+            1,
+            0,
+            "legacy unchained log cannot satisfy trusted anchor",
+        )
+    };
+    if anchor.is_some() {
+        return replay_corrupted(diag());
+    }
+    let err = since.map(|_| ScanError {
+        kind: ErrorKind::StaleCheckpoint,
+        diagnostic: diag(),
+    });
+    Ok((IntegrityStatus::LegacyUnverified, None, err))
+}
+
 fn verify_chain_records_internal(
     path_str: &str,
     parsed: &[ParsedLine],
     anchor: Option<&ChainCheckpoint>,
     since: Option<&ChainCheckpoint>,
-) -> Result<(IntegrityStatus, Option<ChainCheckpoint>, Option<ScanError>), String> {
+) -> VerifyOutcome {
     if parsed.is_empty() {
-        if let Some(a) = anchor {
-            if a.seq > 0 {
-                return Ok((
-                    IntegrityStatus::Corrupted,
-                    None,
-                    Some(ScanError {
-                        kind: ErrorKind::Replay,
-                        diagnostic: ReplayDiagnostic::simple(
-                            path_str,
-                            0,
-                            0,
-                            "log is empty but trusted anchor requires records",
-                        ),
-                    }),
-                ));
-            }
-        }
-        let status = if anchor.is_some() {
-            IntegrityStatus::VerifiedAgainstAnchor
-        } else {
-            IntegrityStatus::LegacyUnverified
-        };
-        let cp = anchor.cloned();
-        if let Some(s) = since {
-            if s.seq > 0 {
-                return Ok((
-                    status,
-                    cp,
-                    Some(ScanError {
-                        kind: ErrorKind::StaleCheckpoint,
-                        diagnostic: ReplayDiagnostic::simple(
-                            path_str,
-                            0,
-                            0,
-                            "log is empty but trusted anchor requires records",
-                        ),
-                    }),
-                ));
-            }
-        }
-        return Ok((status, cp, None));
+        return verify_empty_chain(path_str, anchor, since);
+    }
+    if !parsed.iter().any(|p| has_chain_fields(&p.map)) {
+        return verify_unchained_log(path_str, anchor, since);
     }
 
-    let chained = parsed.iter().any(|p| has_chain_fields(&p.map));
-    if !chained {
-        if anchor.is_some() {
-            return Ok((
-                IntegrityStatus::Corrupted,
-                None,
-                Some(ScanError {
-                    kind: ErrorKind::Replay,
-                    diagnostic: ReplayDiagnostic::simple(
-                        path_str,
-                        1,
-                        0,
-                        "legacy unchained log cannot satisfy trusted anchor",
-                    ),
-                }),
-            ));
-        }
-        if since.is_some() {
-            return Ok((
-                IntegrityStatus::LegacyUnverified,
-                None,
-                Some(ScanError {
-                    kind: ErrorKind::StaleCheckpoint,
-                    diagnostic: ReplayDiagnostic::simple(
-                        path_str,
-                        1,
-                        0,
-                        "legacy unchained log cannot satisfy trusted anchor",
-                    ),
-                }),
-            ));
-        }
-        return Ok((IntegrityStatus::LegacyUnverified, None, None));
-    }
-
+    let track_hashes = anchor.is_some() || since.is_some();
     let mut log_id: Option<String> = None;
     let mut prev_hash: Option<String> = None;
     let mut last_hash = String::new();
-    let mut seen_hashes = HashMap::with_capacity(if anchor.is_some() || since.is_some() {
-        parsed.len()
-    } else {
-        0
-    });
-    let track_hashes = anchor.is_some() || since.is_some();
+    let mut seen_hashes = HashMap::with_capacity(if track_hashes { parsed.len() } else { 0 });
 
     for (idx, item) in parsed.iter().enumerate() {
         let seq = idx + 1;
-        match verify_one_chained_record(
+        let (id, hash) = match verify_parsed_line(
             path_str,
-            item.line,
-            item.offset,
-            &item.map,
+            item,
             log_id.as_deref(),
             seq,
             prev_hash.as_deref(),
         ) {
-            Ok((id, hash)) => {
-                if track_hashes {
-                    seen_hashes.insert(seq, hash.clone());
-                }
-                log_id = Some(id);
-                last_hash = hash.clone();
-                prev_hash = Some(hash);
-            }
-            Err(VerifyFailure::Fallback(reason)) => return Err(reason),
-            Err(VerifyFailure::Diag(diag)) => {
-                return Ok((
-                    IntegrityStatus::Corrupted,
-                    None,
-                    Some(ScanError {
-                        kind: ErrorKind::Replay,
-                        diagnostic: diag,
-                    }),
-                ));
-            }
+            Ok(pair) => pair,
+            Err(err) => return verify_failure_outcome(err),
+        };
+        if track_hashes {
+            seen_hashes.insert(seq, hash.clone());
         }
+        log_id = Some(id);
+        last_hash = hash.clone();
+        prev_hash = Some(hash);
     }
 
     let checkpoint = ChainCheckpoint {
@@ -470,78 +454,45 @@ fn verify_chain_records_internal(
         event_count: parsed.len(),
         offset: None,
     };
-
-    let status = if let Some(a) = anchor {
-        match verify_anchor(path_str, &checkpoint, &seen_hashes, parsed.len(), a) {
+    let status = match anchor {
+        Some(a) => match verify_anchor(path_str, &checkpoint, &seen_hashes, parsed.len(), a) {
             Ok(s) => s,
-            Err(diag) => {
-                return Ok((
-                    IntegrityStatus::Corrupted,
-                    None,
-                    Some(ScanError {
-                        kind: ErrorKind::Replay,
-                        diagnostic: diag,
-                    }),
-                ));
-            }
-        }
-    } else {
-        IntegrityStatus::LocallyConsistentUnanchored
+            Err(diag) => return replay_corrupted(diag),
+        },
+        None => IntegrityStatus::LocallyConsistentUnanchored,
     };
-
-    if let Some(s) = since {
-        if let Err(diag) = verify_anchor(path_str, &checkpoint, &seen_hashes, parsed.len(), s) {
-            return Ok((
-                status,
-                Some(checkpoint),
-                Some(ScanError {
-                    kind: ErrorKind::StaleCheckpoint,
-                    diagnostic: diag,
-                }),
-            ));
-        }
-    }
-
-    Ok((status, Some(checkpoint), None))
+    let stale = since.and_then(|s| {
+        verify_anchor(path_str, &checkpoint, &seen_hashes, parsed.len(), s)
+            .err()
+            .and_then(|diag| scan_err(ErrorKind::StaleCheckpoint, diag))
+    });
+    Ok((status, Some(checkpoint), stale))
 }
 
 fn verify_chain_suffix_internal(
     path_str: &str,
     parsed: &[ParsedLine],
     start: &ChainCheckpoint,
-) -> Result<(IntegrityStatus, Option<ChainCheckpoint>, Option<ScanError>), String> {
+) -> VerifyOutcome {
     let mut log_id = start.log_id.clone();
     let mut expected_prev = start.head_hash.clone();
     let mut last_hash = start.head_hash.clone();
 
     for (idx, item) in parsed.iter().enumerate() {
         let seq = start.seq + idx + 1;
-        match verify_one_chained_record(
+        let (id, hash) = match verify_parsed_line(
             path_str,
-            item.line,
-            item.offset,
-            &item.map,
+            item,
             Some(&log_id),
             seq,
             Some(&expected_prev),
         ) {
-            Ok((id, hash)) => {
-                log_id = id;
-                last_hash = hash.clone();
-                expected_prev = hash;
-            }
-            Err(VerifyFailure::Fallback(reason)) => return Err(reason),
-            Err(VerifyFailure::Diag(diag)) => {
-                return Ok((
-                    IntegrityStatus::Corrupted,
-                    None,
-                    Some(ScanError {
-                        kind: ErrorKind::Replay,
-                        diagnostic: diag,
-                    }),
-                ));
-            }
-        }
+            Ok(pair) => pair,
+            Err(err) => return verify_failure_outcome(err),
+        };
+        log_id = id;
+        last_hash = hash.clone();
+        expected_prev = hash;
     }
 
     let count = start.seq + parsed.len();
@@ -558,47 +509,144 @@ fn verify_chain_suffix_internal(
     ))
 }
 
-/// Read-only JSONL replay scan and hash-chain verification matching `EventStore._scan_unlocked`
-/// and `verify_chain_records` / `verify_chain_suffix`.
-pub fn scan_file(path: &Path, display_path: &str, options: &ScanOptions) -> io::Result<ScanOutput> {
-    if !path.exists() {
-        let empty: Vec<ParsedLine> = Vec::new();
-        return match verify_chain_records_internal(
+struct LineSpan {
+    line_no: usize,
+    offset: u64,
+    end_offset: u64,
+    is_last: bool,
+}
+
+enum LineOutcome {
+    Blank,
+    Parsed(Option<ScannedRecord>, ParsedLine),
+    Fallback(String),
+    IncompleteTail(ReplayDiagnostic),
+    ParseError(ReplayDiagnostic),
+}
+
+fn parse_jsonl_line(
+    display_path: &str,
+    span: LineSpan,
+    raw: &[u8],
+    include_records: bool,
+) -> LineOutcome {
+    let ended_with_newline = raw.ends_with(b"\n");
+    let decoded = String::from_utf8_lossy(raw);
+    let text_slice = decoded.trim_end_matches(['\r', '\n']);
+
+    if is_python_blank(text_slice) {
+        return LineOutcome::Blank;
+    }
+    let value = match parse_json(text_slice) {
+        Ok(v) => v,
+        Err(ParseError::UnsupportedEdgeCase(reason)) => return LineOutcome::Fallback(reason),
+        Err(ParseError::Malformed(msg)) => {
+            let diag = ReplayDiagnostic::simple(
+                display_path,
+                span.line_no,
+                span.offset,
+                format!("malformed JSON: {msg}"),
+            );
+            return if span.is_last && !ended_with_newline {
+                LineOutcome::IncompleteTail(diag)
+            } else {
+                LineOutcome::ParseError(diag)
+            };
+        }
+    };
+    let Value::Object(map) = value else {
+        return LineOutcome::ParseError(ReplayDiagnostic::simple(
             display_path,
-            &empty,
-            options.anchor.as_ref(),
-            options.since.as_ref(),
-        ) {
-            Ok((status, checkpoint, chain_error)) => Ok(ScanOutput {
-                integrity_status: status,
-                checkpoint,
-                incomplete_tail: None,
-                end_offset: None,
-                parse_error: None,
-                chain_error,
-                records: Vec::new(),
-                fallback_reason: None,
-                record_count: 0,
-            }),
-            Err(reason) => Ok(ScanOutput::fallback(reason)),
-        };
-    }
+            span.line_no,
+            span.offset,
+            "event record must be a JSON object",
+        ));
+    };
+    let rec = include_records.then(|| ScannedRecord {
+        line: span.line_no,
+        offset: span.offset,
+        end_offset: span.end_offset,
+        text: text_slice.to_string(),
+        ended_with_newline,
+        is_last: span.is_last,
+        seq: None,
+    });
+    let parsed = ParsedLine {
+        line: span.line_no,
+        offset: span.offset,
+        map,
+    };
+    LineOutcome::Parsed(rec, parsed)
+}
 
-    let file = File::open(path)?;
-    let file_size = file.metadata()?.len();
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    if options.start_offset > 0 {
-        reader.seek(SeekFrom::Start(options.start_offset))?;
+fn scan_missing_file(display_path: &str, options: &ScanOptions) -> ScanOutput {
+    let empty: Vec<ParsedLine> = Vec::new();
+    match verify_chain_records_internal(
+        display_path,
+        &empty,
+        options.anchor.as_ref(),
+        options.since.as_ref(),
+    ) {
+        Ok((status, checkpoint, chain_error)) => ScanOutput {
+            integrity_status: status,
+            checkpoint,
+            incomplete_tail: None,
+            end_offset: None,
+            parse_error: None,
+            chain_error,
+            records: Vec::new(),
+            fallback_reason: None,
+            record_count: 0,
+        },
+        Err(reason) => ScanOutput::fallback(reason),
     }
+}
 
+fn attach_checkpoint_offset(
+    checkpoint: &mut Option<ChainCheckpoint>,
+    options: &ScanOptions,
+    record_count: usize,
+    end_offset: Option<u64>,
+) {
+    let Some(ref mut cp) = checkpoint else {
+        return;
+    };
+    if options.suffix_from.is_some() {
+        let start_off = options.start_offset;
+        cp.offset = Some(end_offset.filter(|&end| end > start_off).unwrap_or(start_off));
+    } else if record_count > 0 {
+        if let Some(end) = end_offset {
+            cp.offset = Some(end);
+        }
+    }
+}
+
+struct ReadLinesState {
+    parsed: Vec<ParsedLine>,
+    records: Vec<ScannedRecord>,
+    incomplete_tail: Option<ReplayDiagnostic>,
+    parse_error: Option<ReplayDiagnostic>,
+    end_offset: Option<u64>,
+    fallback_reason: Option<String>,
+}
+
+fn read_jsonl_lines(
+    reader: &mut BufReader<File>,
+    file_size: u64,
+    display_path: &str,
+    options: &ScanOptions,
+) -> io::Result<ReadLinesState> {
+    let mut state = ReadLinesState {
+        parsed: Vec::new(),
+        records: Vec::new(),
+        incomplete_tail: None,
+        parse_error: None,
+        end_offset: None,
+        fallback_reason: None,
+    };
     let mut pos = options.start_offset;
     let mut line_no = options.start_line;
     let mut raw = Vec::with_capacity(512);
-    let mut parsed: Vec<ParsedLine> = Vec::new();
-    let mut records: Vec<ScannedRecord> = Vec::new();
-    let mut incomplete_tail: Option<ReplayDiagnostic> = None;
-    let mut parse_error: Option<ReplayDiagnostic> = None;
-    let mut end_offset: Option<u64> = None;
 
     loop {
         raw.clear();
@@ -606,116 +654,119 @@ pub fn scan_file(path: &Path, display_path: &str, options: &ScanOptions) -> io::
         if bytes_read == 0 {
             break;
         }
-        let offset = pos;
-        pos = pos.saturating_add(bytes_read as u64);
-        line_no += 1;
-        let line_end = pos;
-        let is_last = line_end >= file_size;
-        let ended_with_newline = raw.ends_with(b"\n");
-
-        let decoded = String::from_utf8_lossy(&raw);
-        let text_slice = decoded.trim_end_matches(['\r', '\n']);
-
-        if is_python_blank(text_slice) {
-            end_offset = Some(line_end);
-            continue;
-        }
-
-        let value = match parse_json(text_slice) {
-            Ok(v) => v,
-            Err(ParseError::UnsupportedEdgeCase(reason)) => {
-                return Ok(ScanOutput::fallback(reason));
-            }
-            Err(ParseError::Malformed(msg)) => {
-                let diag = ReplayDiagnostic::simple(
-                    display_path,
-                    line_no,
-                    offset,
-                    format!("malformed JSON: {msg}"),
-                );
-                if is_last && !ended_with_newline {
-                    incomplete_tail = Some(diag);
-                } else {
-                    parse_error = Some(diag);
+        let span = LineSpan {
+            line_no: {
+                line_no += 1;
+                line_no
+            },
+            offset: pos,
+            end_offset: {
+                pos = pos.saturating_add(bytes_read as u64);
+                pos
+            },
+            is_last: pos >= file_size,
+        };
+        match parse_jsonl_line(display_path, span, &raw, options.include_records) {
+            LineOutcome::Blank => state.end_offset = Some(pos),
+            LineOutcome::Parsed(rec, item) => {
+                if let Some(r) = rec {
+                    state.records.push(r);
                 }
+                state.parsed.push(item);
+                state.end_offset = Some(pos);
+            }
+            LineOutcome::Fallback(reason) => {
+                state.fallback_reason = Some(reason);
                 break;
             }
-        };
-
-        let map = match value {
-            Value::Object(map) => map,
-            _ => {
-                parse_error = Some(ReplayDiagnostic::simple(
-                    display_path,
-                    line_no,
-                    offset,
-                    "event record must be a JSON object",
-                ));
+            LineOutcome::IncompleteTail(diag) => {
+                state.incomplete_tail = Some(diag);
                 break;
             }
-        };
-
-        if options.include_records {
-            records.push(ScannedRecord {
-                line: line_no,
-                offset,
-                end_offset: line_end,
-                text: text_slice.to_string(),
-                ended_with_newline,
-                is_last,
-                seq: None,
-            });
+            LineOutcome::ParseError(diag) => {
+                state.parse_error = Some(diag);
+                break;
+            }
         }
-        parsed.push(ParsedLine {
-            line: line_no,
-            offset,
-            map,
-        });
-        end_offset = Some(line_end);
+    }
+    Ok(state)
+}
+
+/// Read-only JSONL replay scan and hash-chain verification matching `EventStore._scan_unlocked`
+/// and `verify_chain_records` / `verify_chain_suffix`.
+pub fn scan_file(path: &Path, display_path: &str, options: &ScanOptions) -> io::Result<ScanOutput> {
+    if !path.exists() {
+        return Ok(scan_missing_file(display_path, options));
+    }
+    let file = File::open(path)?;
+    let file_size = file.metadata()?.len();
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    if options.start_offset > 0 {
+        reader.seek(SeekFrom::Start(options.start_offset))?;
     }
 
-    let record_count = parsed.len();
-    let verify_res = if let Some(ref start) = options.suffix_from {
-        verify_chain_suffix_internal(display_path, &parsed, start)
-    } else {
-        verify_chain_records_internal(
+    let state = read_jsonl_lines(&mut reader, file_size, display_path, options)?;
+    if let Some(reason) = state.fallback_reason {
+        return Ok(ScanOutput::fallback(reason));
+    }
+    let record_count = state.parsed.len();
+    let verify_res = match options.suffix_from {
+        Some(ref start) => verify_chain_suffix_internal(display_path, &state.parsed, start),
+        None => verify_chain_records_internal(
             display_path,
-            &parsed,
+            &state.parsed,
             options.anchor.as_ref(),
             options.since.as_ref(),
-        )
+        ),
     };
-
     let (status, mut checkpoint, chain_error) = match verify_res {
         Ok(tuple) => tuple,
         Err(reason) => return Ok(ScanOutput::fallback(reason)),
     };
-
-    if options.suffix_from.is_some() {
-        if let Some(ref mut cp) = checkpoint {
-            let start_off = options.start_offset;
-            cp.offset = Some(match end_offset {
-                Some(end) if end > start_off => end,
-                _ => start_off,
-            });
-        }
-    } else if record_count > 0 {
-        if let (Some(ref mut cp), Some(end)) = (&mut checkpoint, end_offset) {
-            cp.offset = Some(end);
-        }
-    }
+    attach_checkpoint_offset(&mut checkpoint, options, record_count, state.end_offset);
 
     Ok(ScanOutput {
         integrity_status: status,
         checkpoint,
-        incomplete_tail,
-        end_offset,
-        parse_error,
+        incomplete_tail: state.incomplete_tail,
+        end_offset: state.end_offset,
+        parse_error: state.parse_error,
         chain_error,
-        records,
+        records: state.records,
         fallback_reason: None,
         record_count,
     })
+}
+
+fn read_line_ending_at(file: &mut File, end: u64) -> Option<Vec<u8>> {
+    let file_len = file.metadata().ok()?.len();
+    let mut position = end.min(file_len);
+    let mut buffer: Vec<u8> = Vec::new();
+    while position > 0 {
+        let step = HEAD_READ_CHUNK.min(position);
+        position -= step;
+        file.seek(SeekFrom::Start(position)).ok()?;
+        let mut chunk = vec![0u8; step as usize];
+        file.read_exact(&mut chunk).ok()?;
+        if buffer.is_empty() {
+            buffer = chunk;
+        } else {
+            chunk.extend_from_slice(&buffer);
+            buffer = chunk;
+        }
+        let mut trimmed_len = buffer.len();
+        while trimmed_len > 0 && matches!(buffer[trimmed_len - 1], b'\r' | b'\n') {
+            trimmed_len -= 1;
+        }
+        let trimmed = &buffer[..trimmed_len];
+        if let Some(nl) = trimmed.iter().rposition(|&b| b == b'\n') {
+            return Some(trimmed[nl + 1..].to_vec());
+        }
+        if position == 0 {
+            return Some(trimmed.to_vec());
+        }
+    }
+    Some(Vec::new())
 }
 
 /// Read the JSON object whose line ends at byte `end` (terminator optional) in 64 KiB
@@ -730,66 +781,27 @@ pub fn verify_head_record(
     if end == 0 {
         return Ok(false);
     }
-    let mut file = match File::open(path) {
-        Ok(f) => f,
-        Err(_) => return Ok(false),
+    let Ok(mut file) = File::open(path) else {
+        return Ok(false);
     };
-    let file_len = match file.metadata() {
-        Ok(m) => m.len(),
-        Err(_) => return Ok(false),
+    let Some(line_bytes) = read_line_ending_at(&mut file, end) else {
+        return Ok(false);
     };
-    let mut position = end.min(file_len);
-    let mut buffer: Vec<u8> = Vec::new();
-    let mut line_bytes: &[u8] = &[];
-
-    while position > 0 {
-        let step = HEAD_READ_CHUNK.min(position);
-        position -= step;
-        if file.seek(SeekFrom::Start(position)).is_err() {
-            return Ok(false);
-        }
-        let mut chunk = vec![0u8; step as usize];
-        if file.read_exact(&mut chunk).is_err() {
-            return Ok(false);
-        }
-        if buffer.is_empty() {
-            buffer = chunk;
-        } else {
-            chunk.extend_from_slice(&buffer);
-            buffer = chunk;
-        }
-        let mut trimmed_len = buffer.len();
-        while trimmed_len > 0 && matches!(buffer[trimmed_len - 1], b'\r' | b'\n') {
-            trimmed_len -= 1;
-        }
-        let trimmed = &buffer[..trimmed_len];
-        if let Some(nl) = trimmed.iter().rposition(|&b| b == b'\n') {
-            line_bytes = &trimmed[nl + 1..];
-            break;
-        }
-        line_bytes = trimmed;
-    }
-
-    let text = match std::str::from_utf8(line_bytes) {
-        Ok(s) => s,
-        Err(_) => return Ok(false),
+    let Ok(text) = std::str::from_utf8(&line_bytes) else {
+        return Ok(false);
     };
     let value = match parse_json(text) {
         Ok(v) => v,
         Err(ParseError::UnsupportedEdgeCase(r)) => return Err(r),
         Err(ParseError::Malformed(_)) => return Ok(false),
     };
-    let map = match value {
-        Value::Object(m) => m,
-        _ => return Ok(false),
+    let Value::Object(map) = value else {
+        return Ok(false);
     };
-    if !map.get("seq").is_some_and(|v| v.py_eq_usize(expected_seq)) {
-        return Ok(false);
-    }
-    if map.get("log_id").and_then(Value::as_str) != Some(expected_log_id) {
-        return Ok(false);
-    }
-    if map.get("event_hash").and_then(Value::as_str) != Some(expected_hash) {
+    let fields_match = map.get("seq").is_some_and(|v| v.py_eq_usize(expected_seq))
+        && map.get("log_id").and_then(Value::as_str) == Some(expected_log_id)
+        && map.get("event_hash").and_then(Value::as_str) == Some(expected_hash);
+    if !fields_match {
         return Ok(false);
     }
     let actual = compute_event_hash(&map).map_err(|e| match e {

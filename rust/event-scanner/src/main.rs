@@ -16,6 +16,7 @@
 //!   0 = completed cleanly (inspect JSON `status` field for ok / error / unsupported_edge_case)
 //!   2 = invalid invocation / I/O failure
 
+use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -59,62 +60,62 @@ fn run(args: &[String]) -> Result<(), String> {
             let digest = genesis_hash(log_id);
             write_stdout(format!("{digest}\n").as_bytes())
         }
-        "canonical" => {
-            let input = read_stdin_utf8()?;
-            match parse_json(&input) {
-                Ok(Value::Object(map)) => match canonical_event_json(&map) {
-                    Ok(canon) => write_stdout(format!(
-                        "{{\"status\":\"ok\",\"canonical\":{}}}\n",
-                        json_str(&canon)
-                    ).as_bytes()),
-                    Err(ParseError::UnsupportedEdgeCase(r)) | Err(ParseError::Malformed(r)) => {
-                        write_stdout(format!(
-                            "{{\"status\":\"unsupported_edge_case\",\"fallback_reason\":{}}}\n",
-                            json_str(&r)
-                        ).as_bytes())
-                    }
-                },
-                Ok(_) => write_stdout(b"{\"status\":\"error\",\"error\":\"event record must be a JSON object\"}\n"),
-                Err(ParseError::UnsupportedEdgeCase(r)) => write_stdout(format!(
-                    "{{\"status\":\"unsupported_edge_case\",\"fallback_reason\":{}}}\n",
-                    json_str(&r)
-                ).as_bytes()),
-                Err(ParseError::Malformed(r)) => write_stdout(format!(
-                    "{{\"status\":\"error\",\"error\":{}}}\n",
-                    json_str(&format!("malformed JSON: {r}"))
-                ).as_bytes()),
-            }
-        }
-        "hash" => {
-            let input = read_stdin_utf8()?;
-            match parse_json(&input) {
-                Ok(Value::Object(map)) => match compute_event_hash(&map) {
-                    Ok(digest) => write_stdout(format!(
-                        "{{\"status\":\"ok\",\"hash\":{}}}\n",
-                        json_str(&digest)
-                    ).as_bytes()),
-                    Err(ParseError::UnsupportedEdgeCase(r)) | Err(ParseError::Malformed(r)) => {
-                        write_stdout(format!(
-                            "{{\"status\":\"unsupported_edge_case\",\"fallback_reason\":{}}}\n",
-                            json_str(&r)
-                        ).as_bytes())
-                    }
-                },
-                Ok(_) => write_stdout(b"{\"status\":\"error\",\"error\":\"event record must be a JSON object\"}\n"),
-                Err(ParseError::UnsupportedEdgeCase(r)) => write_stdout(format!(
-                    "{{\"status\":\"unsupported_edge_case\",\"fallback_reason\":{}}}\n",
-                    json_str(&r)
-                ).as_bytes()),
-                Err(ParseError::Malformed(r)) => write_stdout(format!(
-                    "{{\"status\":\"error\",\"error\":{}}}\n",
-                    json_str(&format!("malformed JSON: {r}"))
-                ).as_bytes()),
-            }
-        }
+        "canonical" => run_stdin_event_op("canonical", canonical_event_json),
+        "hash" => run_stdin_event_op("hash", compute_event_hash),
         "verify-head" => run_verify_head(rest),
         "scan" => run_scan(rest),
         "export" => run_export(rest),
         other => Err(format!("unknown subcommand: {other}")),
+    }
+}
+
+fn run_stdin_event_op<F>(field: &str, op: F) -> Result<(), String>
+where
+    F: FnOnce(&BTreeMap<String, Value>) -> Result<String, ParseError>,
+{
+    let input = read_stdin_utf8()?;
+    match parse_json(&input) {
+        Ok(Value::Object(map)) => match op(&map) {
+            Ok(value) => write_stdout(
+                format!("{{\"status\":\"ok\",\"{field}\":{}}}\n", json_str(&value)).as_bytes(),
+            ),
+            Err(ParseError::UnsupportedEdgeCase(r)) | Err(ParseError::Malformed(r)) => {
+                write_stdout(
+                    format!(
+                        "{{\"status\":\"unsupported_edge_case\",\"fallback_reason\":{}}}\n",
+                        json_str(&r)
+                    )
+                    .as_bytes(),
+                )
+            }
+        },
+        Ok(_) => write_stdout(
+            b"{\"status\":\"error\",\"error\":\"event record must be a JSON object\"}\n",
+        ),
+        Err(ParseError::UnsupportedEdgeCase(r)) => write_stdout(
+            format!(
+                "{{\"status\":\"unsupported_edge_case\",\"fallback_reason\":{}}}\n",
+                json_str(&r)
+            )
+            .as_bytes(),
+        ),
+        Err(ParseError::Malformed(r)) => write_stdout(
+            format!(
+                "{{\"status\":\"error\",\"error\":{}}}\n",
+                json_str(&format!("malformed JSON: {r}"))
+            )
+            .as_bytes(),
+        ),
+    }
+}
+
+fn parse_display_path_flag(args: &[String], idx: &mut usize, display_path: &mut String) -> bool {
+    if args[*idx] == "--display-path" && *idx + 1 < args.len() {
+        *display_path = args[*idx + 1].clone();
+        *idx += 2;
+        true
+    } else {
+        false
     }
 }
 
@@ -194,11 +195,10 @@ fn run_scan(args: &[String]) -> Result<(), String> {
     let mut options = ScanOptions::default();
     let mut i = 1;
     while i < args.len() {
+        if parse_display_path_flag(args, &mut i, &mut display_path) {
+            continue;
+        }
         match args[i].as_str() {
-            "--display-path" if i + 1 < args.len() => {
-                display_path = args[i + 1].clone();
-                i += 2;
-            }
             "--start-offset" if i + 1 < args.len() => {
                 options.start_offset = args[i + 1].parse().map_err(|_| "invalid --start-offset".to_string())?;
                 i += 2;
@@ -236,13 +236,10 @@ fn run_export(args: &[String]) -> Result<(), String> {
     let mut display_path = path.clone();
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() {
-            "--display-path" if i + 1 < args.len() => {
-                display_path = args[i + 1].clone();
-                i += 2;
-            }
-            flag => return Err(format!("unknown argument for export: {flag}")),
+        if parse_display_path_flag(args, &mut i, &mut display_path) {
+            continue;
         }
+        return Err(format!("unknown argument for export: {}", args[i]));
     }
     match export_jsonl(Path::new(path), &display_path).map_err(|e| format!("failed to export {path}: {e}"))? {
         Ok(text) => {

@@ -316,6 +316,27 @@ class EventStore:
             and compute_event_hash(record) == head_hash
         )
 
+    def _warm_head_rust(self, head: _Head, result: ReplayResult) -> tuple[bool, _Head | None]:
+        resp = scan_log_rust(
+            self.path,
+            start_offset=head.size,
+            include_records=True,
+            suffix_from=head.checkpoint(),
+        )
+        if resp.status == "unsupported_edge_case":
+            return False, None
+        if resp.incomplete_tail is not None or resp.parse_error is not None or resp.chain_error is not None:
+            return True, None
+        records, _consumed_end = self._consume(resp.records, result)
+        end_offset = resp.end_offset
+        if end_offset is None:
+            return True, None
+        if not records:  # only blank lines were added
+            return True, replace(head, size=end_offset)
+        if resp.checkpoint is None:
+            return True, None
+        return True, _Head(end_offset, resp.checkpoint.seq, resp.checkpoint.head_hash, resp.checkpoint.log_id)
+
     def _warm_head(self, head: _Head) -> _Head | None:
         """Re-establish ``head`` in time proportional to what was appended since, or None if that is not safe.
 
@@ -332,24 +353,9 @@ class EventStore:
                 return head
             result = ReplayResult()
             if active_backend(self.path, offset=head.size) == "rust":
-                resp = scan_log_rust(
-                    self.path,
-                    start_offset=head.size,
-                    include_records=True,
-                    suffix_from=head.checkpoint(),
-                )
-                if resp.status != "unsupported_edge_case":
-                    if resp.incomplete_tail is not None or resp.parse_error is not None or resp.chain_error is not None:
-                        return None
-                    records, _consumed_end = self._consume(resp.records, result)
-                    end_offset = resp.end_offset
-                    if end_offset is None:
-                        return None
-                    if not records:  # only blank lines were added
-                        return replace(head, size=end_offset)
-                    if resp.checkpoint is None:
-                        return None
-                    return _Head(end_offset, resp.checkpoint.seq, resp.checkpoint.head_hash, resp.checkpoint.log_id)
+                handled, warm = self._warm_head_rust(head, result)
+                if handled:
+                    return warm
             records, end_offset = self._consume(iter_jsonl_spans(self.path, start_offset=head.size), result)
             if result.incomplete_tail is not None or end_offset is None:
                 return None
@@ -591,34 +597,29 @@ class EventStore:
         except (ReplayError, OSError):
             return None
 
-    def _read_since_full(self, since: ChainCheckpoint) -> ReplayResult:
-        if active_backend(self.path) == "rust":
-            rust_result = self._scan_unlocked_rust(since=since)
-            if rust_result is not None:
-                full, _parsed_records = rust_result
-                newer = {q.offset for q in full.quarantined if (q.parsed.get("seq") or 0) > since.seq}
-                return ReplayResult(
-                    events=[e for e in full.events if (e.seq or 0) > since.seq],
-                    quarantined=[q for q in full.quarantined if q.offset in newer],
-                    incomplete_tail=full.incomplete_tail,
-                    diagnostics=[d for d in full.diagnostics if d.offset in newer],
-                    integrity_status=full.integrity_status,
-                    checkpoint=full.checkpoint,
-                )
-        full, parsed_records = self._scan_unlocked_python()
-        try:
-            verify_chain_records(self.path, parsed_records, anchor=since)
-        except ReplayError as exc:  # the chain itself verified above, so this is "since is not a prefix"
-            raise StaleCheckpoint(exc.diagnostic) from exc
-        newer = {q.offset for q in full.quarantined if (q.parsed.get("seq") or 0) > since.seq}
+    @staticmethod
+    def _slice_replay_since(full: ReplayResult, since_seq: int) -> ReplayResult:
+        newer = {q.offset for q in full.quarantined if (q.parsed.get("seq") or 0) > since_seq}
         return ReplayResult(
-            events=[e for e in full.events if (e.seq or 0) > since.seq],
+            events=[e for e in full.events if (e.seq or 0) > since_seq],
             quarantined=[q for q in full.quarantined if q.offset in newer],
             incomplete_tail=full.incomplete_tail,
             diagnostics=[d for d in full.diagnostics if d.offset in newer],
             integrity_status=full.integrity_status,
             checkpoint=full.checkpoint,
         )
+
+    def _read_since_full(self, since: ChainCheckpoint) -> ReplayResult:
+        if active_backend(self.path) == "rust":
+            rust_result = self._scan_unlocked_rust(since=since)
+            if rust_result is not None:
+                return self._slice_replay_since(rust_result[0], since.seq)
+        full, parsed_records = self._scan_unlocked_python()
+        try:
+            verify_chain_records(self.path, parsed_records, anchor=since)
+        except ReplayError as exc:  # the chain itself verified above, so this is "since is not a prefix"
+            raise StaleCheckpoint(exc.diagnostic) from exc
+        return self._slice_replay_since(full, since.seq)
 
     def verify_chain(self, *, anchor: ChainCheckpoint | None = None) -> ReplayResult:
         return self.read_replay(strict=False, anchor=anchor)
