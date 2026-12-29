@@ -20,6 +20,8 @@ from pydantic import (
     model_validator,
 )
 
+from ..local_presets import WORKERS
+
 MODEL_ID = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 SECTION_NAME = r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
 PLACEHOLDERS = ("{port}", "{context}", "{api_key}")
@@ -61,7 +63,7 @@ class LlamaServerBackend(_Strict):
     kind: Literal["llama-server"] = "llama-server"
     server: Path
     model: Path = Field(description="GGUF file or the first shard of a split GGUF")
-    profile: Literal["resident-mtp2", "partial-mmap-mtp2", "single-cuda", "cpu", "generic"]
+    profile: Literal["resident-mtp2", "partial-mmap-mtp2", "single-cuda", "cpu", "generic", "kolibri", "ministral"]
     devices: str | None = Field(None, description="CUDA ordinals or UUIDs, comma separated")
     cpu_moe_layers: int | None = Field(None, ge=0, le=64)
     draft_depth: int | None = Field(None, ge=0, le=2)
@@ -73,10 +75,20 @@ class LlamaServerBackend(_Strict):
     extra_args: tuple[str, ...] = ()
     readiness: ReadinessCheck | None = None
 
+    @model_validator(mode="after")
+    def _worker_settings(self):
+        if self.profile in WORKERS and (
+            self.cpu_moe_layers is not None or self.draft_depth is not None
+            or self.kv_cache is not None or self.gpu_layers != 99 or self.extra_args
+            or (self.profile == "kolibri" and self.devices is not None)
+        ):
+            raise ValueError("worker preset conflicts with manual placement or server overrides")
+        return self
+
     @property
     def cuda_devices_required(self) -> int:
         """CUDA devices the profile needs; the provider refuses to start it with fewer visible."""
-        if self.profile == "cpu" or (self.profile == "generic" and self.gpu_layers == 0):
+        if self.profile in ("cpu", "kolibri") or (self.profile == "generic" and self.gpu_layers == 0):
             return 0
         return 2 if self.profile in ("resident-mtp2", "partial-mmap-mtp2") else 1
 
@@ -142,6 +154,8 @@ class ModelEntry(_Strict):
 
     @model_validator(mode="after")
     def _output_fits(self):
+        if isinstance(self.backend, LlamaServerBackend) and self.backend.profile in WORKERS and self.reasoning:
+            raise ValueError("worker presets disable hidden reasoning")
         if self.max_output >= self.context:
             raise ValueError(f"{self.id}: max_output must be smaller than the serving context")
         return self

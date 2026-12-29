@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "feature": "dependencies",
+  "status": "local-reviewed",
+  "tasks": {
+    "T001": {
+      "parents": [],
+      "tests": [
+        "CASE-001"
+      ],
+      "paths": [
+        "ready.py"
+      ],
+      "expected": "needs maps IDs to lists of prerequisite IDs. done is a set of finished IDs. Return a boolean. A key is ready only if unfinished and all prerequisites are finished. Missing mapping means no prerequisites.",
+      "behavior": {
+        "interface": "ready(key, needs, done)",
+        "invariants": [
+          "Use set membership for every prerequisite. No recursive traversal."
+        ],
+        "examples": [
+          {
+            "case": "CASE-001",
+            "given": "'b', {'b':['a']}, set()",
+            "expected": "False"
+          }
+        ]
+      }
+    },
+    "T002": {
+      "parents": [
+        "T001"
+      ],
+      "tests": [
+        "CASE-002"
+      ],
+      "paths": [
+        "eligible.py"
+      ],
+      "expected": "Return a list of every ready ID from the given list of IDs in input order. Each eligible ID occurs once, at its first position.",
+      "behavior": {
+        "interface": "eligible(keys, needs, done)",
+        "invariants": [
+          "Use ready with the shared needs dict and done set. Do not mutate inputs.",
+          "The index of a value always points at its first occurrence, even on a later duplicate. Walk keys in order maintaining a set of already emitted IDs and a separate result list. Emit only ready keys not previously emitted. Do not modify done or keys."
+        ],
+        "examples": [
+          {
+            "case": "CASE-002",
+            "given": "['c','b','c','a'], {}, {'b'}",
+            "expected": "['c','a']"
+          }
+        ]
+      }
+    }
+  }
+}

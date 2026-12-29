@@ -1,0 +1,68 @@
+{
+  "capture/T001": {
+    "signature": "normalize(title: str | None) -> str",
+    "boundary": "Missing titles are empty.",
+    "examples": [
+      {
+        "case": "CASE-001",
+        "given": "None",
+        "expected": "''"
+      }
+    ]
+  },
+  "capture/T002": {
+    "signature": "collect(records: list[tuple[str,str | None]]) -> list[tuple[str,str]]",
+    "boundary": "No valid titles means no records.",
+    "examples": [
+      {
+        "case": "CASE-002",
+        "given": "[('z',None)]",
+        "expected": "[]"
+      }
+    ]
+  },
+  "dependencies/T001": {
+    "signature": "ready(key: str, needs: dict[str,list[str]], done: set[str]) -> bool",
+    "boundary": "A completed key is not ready.",
+    "examples": [
+      {
+        "case": "CASE-001",
+        "given": "'z', {}, {'z'}",
+        "expected": "False"
+      }
+    ]
+  },
+  "dependencies/T002": {
+    "signature": "eligible(keys: list[str], needs: dict[str,list[str]], done: set[str]) -> list[str]",
+    "boundary": "Never duplicate eligible IDs.",
+    "examples": [
+      {
+        "case": "CASE-002",
+        "given": "['x','x'], {}, set()",
+        "expected": "['x']"
+      }
+    ]
+  },
+  "agenda/T001": {
+    "signature": "select_today(records: list[tuple[str,str | None]], needs: dict[str,list[str]], done: set[str], limit: int) -> list[tuple[str,str]]",
+    "boundary": "Zero admits no tasks.",
+    "examples": [
+      {
+        "case": "CASE-001",
+        "given": "[('a','a')], {}, set(), 0",
+        "expected": "[]"
+      }
+    ]
+  },
+  "agenda/T002": {
+    "signature": "agenda(records: list[tuple[str,str | None]], needs: dict[str,list[str]], done: set[str], limit: int) -> str",
+    "boundary": "Use the empty label for zero selected tasks.",
+    "examples": [
+      {
+        "case": "CASE-002",
+        "given": "[], {}, set(), 1",
+        "expected": "'Clear'"
+      }
+    ]
+  }
+}

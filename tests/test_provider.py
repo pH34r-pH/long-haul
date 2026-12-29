@@ -1110,3 +1110,38 @@ def test_the_gateway_forwards_each_model_its_own_tools_and_logs_the_change(tmp_p
     assert captured["system"] == [system] and captured["system_forwarded"] == ["harness prompt\n\n"]
     assert len(captured["tools_forwarded"]) == 4
     assert "private user text" not in captures[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("profile,devices,count", [("kolibri", None, 0), ("ministral", "1", 1)])
+def test_worker_profiles_are_direct_pi_models(tmp_path, profile, devices, count):
+    raw = _three_models(tmp_path)
+    entry = raw["models"][-1]
+    entry.update(id=profile, label=profile.title())
+    entry["backend"].update(profile=profile, devices=devices)
+    config = ProviderConfig.model_validate(raw)
+    model = config.model(profile)
+    assert model.backend.cuda_devices_required == count
+    offered = pi_agent.models_json(config, "key")["providers"][config.provider_id]["models"]
+    assert offered[-1]["id"] == profile
+    spec = launch_spec(model, 41000, tmp_path / "key", "secret")
+    text = " ".join(spec.argv)
+    assert f"-c {model.context}" in text and "--reasoning off" in text
+    assert spec.environment["CUDA_VISIBLE_DEVICES"] == (devices or "-1")
+    if devices:
+        assert "-ctk q8_0 -ctv q8_0" in text and "--spec-type none" in text
+        assert "-ncmoe" not in spec.argv
+    else:
+        assert "--device none -ngl 0" in text
+        assert "--no-repack --load-mode mmap -b 64 -ub 64" in text
+
+
+@pytest.mark.parametrize("profile,change", [
+    ("kolibri", {"devices": "0"}), ("ministral", {"draft_depth": 1}),
+    ("ministral", {"kv_cache": "f16"}), ("kolibri", {"extra_args": ["-b", "512"]}),
+])
+def test_direct_worker_profiles_reject_conflicting_settings(tmp_path, profile, change):
+    raw = _three_models(tmp_path)
+    backend = raw["models"][-1]["backend"]
+    backend.update({"profile": profile, "devices": None, **change})
+    with pytest.raises(ValueError, match="preset"):
+        ProviderConfig.model_validate(raw)

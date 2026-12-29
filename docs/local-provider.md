@@ -60,6 +60,8 @@ release is pinned to these three backend kinds:
 | `backend.kind` / `profile` | Server | Use |
 | --- | --- | --- |
 | `llama-server` with `resident-mtp2`, `partial-mmap-mtp2`, `single-cuda` or `cpu` | llama.cpp with the measured flags of the [Windows executor](windows-local-executor.md), including MTP drafting and host-backed expert placement, at the configured context | Qwen4 35B A3B GGUF |
+| `llama-server` with `kolibri` | CPU mmap with repacking disabled and batch size 64 | Kolibri 1 IQ1_S |
+| `llama-server` with `ministral` | One GPU with Q8 KV cache, no MTP or host expert offload | Mistral Ministral 3 8B Instruct 2512 Q4_K_M |
 | `llama-server` with `generic` | llama.cpp with every layer on the selected device and a quantized KV cache | A dense GGUF that fits one GPU |
 | `command` | Any OpenAI-compatible server started from a command line, such as a LookAtMyQuant server | Models that need their own runtime |
 
@@ -80,12 +82,26 @@ release is pinned to these three backend kinds:
                  "command": ["C:/lamq/.venv-pascal/Scripts/python.exe", "-I", "-X", "utf8", "-u",
                              "C:/lamq/serve_anchorage.py", "C:/lamq/snapshot", "--port", "{port}", "--context", "{context}"],
                  "environment": {"CUDA_VISIBLE_DEVICES": "GPU-<uuid>"}}},
+    {"id": "kolibri-1", "label": "Kolibri 1 (CPU)", "context": 8192, "max_output": 2048,
+     "backend": {"kind": "llama-server", "server": "C:/models/kolibri/llama-server.exe",
+                 "model": "C:/models/Kolibri-1-IQ1_S.gguf", "profile": "kolibri"}},
+    {"id": "ministral-3-8b", "label": "Mistral Ministral 3 8B Instruct", "context": 16384, "max_output": 4096,
+     "backend": {"kind": "llama-server", "server": "C:/models/cuda/llama-server.exe",
+                 "model": "C:/models/mistralai_Ministral-3-8B-Instruct-2512-Q4_K_M.gguf",
+                 "profile": "ministral", "devices": "1"}},
     {"id": "qwen3.5-9b", "label": "Qwen3.5 9B", "context": 49152, "max_output": 8192,
      "backend": {"kind": "llama-server", "server": "C:/models/llama-b10443/llama-server.exe",
                  "model": "C:/models/Qwen3.5-9B-Q4_K_M.gguf", "profile": "generic", "devices": "1"}}
   ]
 }
 ```
+
+The `kolibri` and `ministral` profiles reuse the local worker launch flags for direct Pi chat.
+Use a compatible llama-server build for each GGUF. Omit manual cache, draft, placement and
+extra argument overrides. Only Ministral takes a CUDA device. Both disable hidden reasoning.
+The provider loads the configured file without claiming worker qualification. Selecting a model
+in T3 starts an ordinary conversation. Use `local submit` for the supervised project workflow
+with pinned artifact and runtime checks.
 
 A model entry with `variant_of` names another entry and differs from it only in `label` and
 `harness`; it takes that entry's backend, context and other serving settings. T3 lists it as its

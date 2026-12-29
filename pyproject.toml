@@ -17,8 +17,10 @@ dependencies = [
 long-haul = "long_haul.__main__:main"
 
 [project.optional-dependencies]
+review = ["hypothesis>=6.120,<7"]
 spdx = ["license-expression==30.4.4"]
 dev = [
+  "hypothesis>=6.120,<7",
   "pytest>=8.0",
   "ruff>=0.6",
   "license-expression==30.4.4",

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "documents": {
+    "pilot/overview": {
+      "path": "index.md",
+      "role": "overview",
+      "normative_dependencies": [],
+      "assets": [],
+      "visibility": "public"
+    },
+    "pilot/freight": {
+      "path": "features/freight/index.md",
+      "role": "feature",
+      "normative_dependencies": [],
+      "assets": [],
+      "visibility": "public"
+    }
+  },
+  "features": {
+    "freight": {
+      "root": "pilot/freight"
+    }
+  },
+  "assets": {}
+}

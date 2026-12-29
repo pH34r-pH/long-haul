@@ -1,0 +1,40 @@
+{
+  "mode": "focused",
+  "tasks": {
+    "capture/T001": {
+      "state": "Title text or an absent value",
+      "steps": ["Handle absence first.", "Split on whitespace and join words using one space."],
+      "invariant": "Word order and case survive."
+    },
+    "capture/T002": {
+      "state": "An empty set of accepted IDs and an empty ordered list",
+      "steps": ["Normalize each title.", "For a nonblank title with a new ID, record the ID and append the pair."],
+      "invariant": "A rejected title never reserves its ID."
+    },
+    "dependencies/T001": {
+      "state": "The given completed set and prerequisite map",
+      "steps": ["Reject completed keys.", "Check membership of every prerequisite in the completed set."],
+      "invariant": "An absent prerequisite list has no blockers."
+    },
+    "dependencies/T002": {
+      "state": "Ordered eligible IDs",
+      "steps": ["Visit input IDs in order.", "Append each ready ID only on its first occurrence."],
+      "invariant": "No duplicates."
+    },
+    "agenda/T001": {
+      "state": "Ordered collected pairs",
+      "steps": ["Return an empty list for a nonpositive limit.", "Collect records and find eligible IDs.", "Select matching pairs up to the limit."],
+      "invariant": "Filtering happens before truncation."
+    },
+    "agenda/T002": {
+      "state": "Selected pairs",
+      "steps": ["Call select_today.", "Handle an empty result.", "Number titles from one and join lines."],
+      "invariant": "No trailing newline."
+    }
+  },
+  "checkpoints": {
+    "capture/T001": [
+      {"case": "CASE-001", "given": "('  Two   words ',)", "expected": "'Two words'"}
+    ]
+  }
+}

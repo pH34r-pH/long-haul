@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "documents": {
+    "pilot/overview": {
+      "path": "index.md",
+      "role": "overview",
+      "normative_dependencies": [],
+      "assets": [],
+      "visibility": "public"
+    },
+    "pilot/capture": {
+      "path": "features/capture/index.md",
+      "role": "feature",
+      "normative_dependencies": [],
+      "assets": [],
+      "visibility": "public"
+    },
+    "pilot/dependencies": {
+      "path": "features/dependencies/index.md",
+      "role": "feature",
+      "normative_dependencies": [],
+      "assets": [],
+      "visibility": "public"
+    },
+    "pilot/agenda": {
+      "path": "features/agenda/index.md",
+      "role": "feature",
+      "normative_dependencies": [],
+      "assets": [],
+      "visibility": "public"
+    }
+  },
+  "features": {
+    "capture": {
+      "root": "pilot/capture"
+    },
+    "dependencies": {
+      "root": "pilot/dependencies"
+    },
+    "agenda": {
+      "root": "pilot/agenda"
+    }
+  },
+  "assets": {}
+}

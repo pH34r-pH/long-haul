@@ -97,17 +97,13 @@ def _cuda_devices(strategy: str, devices: str | None) -> list[str]:
     return resources
 
 
-def _server_config(binary, model, port, strategy, devices, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS,
-                   *, context: int = CONTEXT):
-    single = strategy == "single-cuda"
-    if not single and options != _DEFAULT_CUDA_OPTIONS:
-        raise ValueError("expert placement, MTP depth, KV cache and expert I/O overrides require --profile single-cuda")
-    args = [str(binary), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--alias", "long-haul-local",
-            "--no-webui", "-c", str(context), "-np", "1", "--no-context-shift", "--no-warmup",
-            "--jinja", "--reasoning", "off", "--cache-ram", "0", "--fit", "off", "-t", "6"]
-    if strategy == "cpu":
-        return [*args, "--device", "none", "-ngl", "0"], [], {}
-    resources = _cuda_devices(strategy, devices)
+@dataclass(frozen=True)
+class _ServerSettings:
+    context: int = CONTEXT
+    cpu_mmap: bool = False
+
+
+def _cuda_parameters(options, strategy):
     layers = options.cpu_moe_layers
     if layers is None:
         layers = {"single-cuda": 32, "partial-mmap-mtp2": 16}.get(strategy, 0)
@@ -115,6 +111,28 @@ def _server_config(binary, model, port, strategy, devices, options: SingleCudaOp
     cache = options.kv_cache or "f16"
     if options.expert_io and not layers:
         raise ValueError("--expert-io requires CPU-backed experts")
+    return layers, depth, cache
+
+
+def _server_config(binary, model, port, strategy, devices, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS,
+                   **settings):
+    config = _ServerSettings(**settings)
+    context, cpu_mmap = config.context, config.cpu_mmap
+    if cpu_mmap and strategy != "cpu":
+        raise ValueError("CPU mmap requires the CPU strategy")
+    single = strategy == "single-cuda"
+    if not single and options != _DEFAULT_CUDA_OPTIONS:
+        raise ValueError("expert placement, MTP depth, KV cache and expert I/O overrides require --profile single-cuda")
+    args = [str(binary), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--alias", "long-haul-local",
+            "--no-webui", "-c", str(context), "-np", "1", "--no-context-shift", "--no-warmup",
+            "--jinja", "--reasoning", "off", "--cache-ram", "0", "--fit", "off", "-t", "6"]
+    if strategy == "cpu":
+        args += ["--device", "none", "-ngl", "0"]
+        if cpu_mmap:
+            args += ["--no-repack", "--load-mode", "mmap", "-b", "64", "-ub", "64"]
+        return args, [], {}
+    resources = _cuda_devices(strategy, devices)
+    layers, depth, cache = _cuda_parameters(options, strategy)
     args += ["-ngl", "99", "-b", "256", "-ub", "256", "-tb", "6", "-fa", "on", "-ctk", cache, "-ctv", cache,
              "--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"]
     args += ["-sm", "none"] if single else ["-sm", "layer", "-ts", "48,52"]
@@ -143,21 +161,42 @@ class LocalCompletion:
         prompt = self.adapter.apply_template(messages, deadline=self.deadline, template_kwargs=TEMPLATE)
         return prompt, len(self.adapter.tokenize(prompt, deadline=self.deadline))
 
-    def complete(self, prompt: str, prompt_tokens: int, *, max_output: int | None = None) -> tuple[str, dict]:
+    def _constrained(self, schema: dict) -> tuple[LlamaServerAdapter, InferenceProfile]:
+        # Each grammar changes the profile fingerprint. Only the local owner can
+        # create this unqualified binding. Never inherit a measured validation.
+        if self.adapter.validate(self.profile).state is not ValidationState.UNKNOWN:
+            raise ValueError("schema changes require an owned unqualified local profile")
+        profile = self.profile.model_copy(deep=True)
+        profile.options["json_schema"] = schema
+        binding = ProfileValidation.for_profile(
+            profile, runtime=self.adapter.identity(), state=ValidationState.UNKNOWN,
+            rationale="request-specific grammar on the owned local server, unverified placement",
+        )
+        return LlamaServerAdapter(self.adapter.port, binding, observe=self.adapter.observe,
+                                  max_json_bytes=self.adapter.max_json_bytes), profile
+
+    def complete(self, prompt: str, prompt_tokens: int, *, max_output: int | None = None,
+                 json_schema: dict | None = None) -> tuple[str, dict]:
         available = min(4096, CONTEXT - prompt_tokens)
         if max_output is not None:
             available = min(available, max_output)
+        adapter, profile = ((self.adapter, self.profile) if json_schema is None else self._constrained(json_schema))
         request = ExecutionRequest(
-            request_id=uuid.uuid4().hex, profile=self.profile, prompt=prompt, prompt_mode="rendered",
+            request_id=uuid.uuid4().hex, profile=profile, prompt=prompt, prompt_mode="rendered",
             context_tokens=CONTEXT, max_tokens=available, temperature=.6, seed=83,
             timeout_seconds=min(240, max(.001, self.deadline - time.monotonic())), allow_unknown_runtime=True,
         )
-        result = self.adapter.execute(request)
+        self.generation = {}
+        result = adapter.execute(request)
         if not result.success or result.output is None:
             raise RuntimeError(result.error_detail or "local Qwen inference failed")
         if self.generation.get("finish") != "eos":
             raise RuntimeError("the model did not reach a natural stop; narrow the task")
-        return result.output, result.timings.model_dump() | self.generation
+        timing = result.timings.model_dump() | self.generation
+        if json_schema is not None:
+            timing["profile_fingerprint"] = adapter.binding.profile_fingerprint
+            timing["schema_sha256"] = hashlib.sha256(json.dumps(json_schema, sort_keys=True).encode()).hexdigest()
+        return result.output, timing
 
 
 @contextmanager
@@ -195,7 +234,8 @@ def _ready_server(args, env, log_path: Path, adapter: LlamaServerAdapter, port: 
 
 @contextmanager
 def local_completion(*, binary: Path, model: Path, strategy: str, devices: str | None,
-                     out: Path, deadline: float, options: SingleCudaOptions = _DEFAULT_CUDA_OPTIONS) -> Iterator[LocalCompletion]:
+                     out: Path, deadline: float, **settings) -> Iterator[LocalCompletion]:
+    options = settings.pop("options", _DEFAULT_CUDA_OPTIONS)
     if strategy not in PROFILES:
         raise ValueError(f"unknown local profile {strategy}")
     binary, model = binary.resolve(strict=True), model.resolve(strict=True)
@@ -206,7 +246,8 @@ def local_completion(*, binary: Path, model: Path, strategy: str, devices: str |
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
             port = reserve.getsockname()[1]
-        args, resources, placement_env = _server_config(binary, model, port, strategy, devices, options)
+        args, resources, placement_env = _server_config(binary, model, port, strategy, devices, options,
+                                                        **settings)
         env = _probe_environment("nt", os.environ) | _device_environment(
             {"cuda_visible_devices": ",".join(resources) if resources else "-1"}) | placement_env
         shards = {path.name: _digest(path) for path in _shards(model)}

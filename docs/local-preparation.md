@@ -1,0 +1,402 @@
+# Prepare a reviewed project
+
+Before delegating a [local project](local-projects.md), an agent or a
+person can inspect its interfaces, public boundary examples and integration
+coverage. This is an optional planning step. It reads pinned source as text
+and uses the trusted Specified Development validators. It neither loads a
+model nor runs the project's code or checkers.
+
+## Scan and clarify
+
+Use the external admission, trusted kit and committed fixture from the
+[project walkthrough](local-projects.md#try-the-three-feature-fixture).
+Keep outputs in fresh directories outside the target repository.
+
+```powershell
+$scan = Join-Path $homeDir 'scan'
+long-haul local prepare @plan --out $scan
+Get-Content (Join-Path $scan 'review.json')
+```
+
+Exit 1 means the planner has findings to resolve. The scan writes a
+task-keyed worksheet to `clarifications.json`. Review it against the
+approved behavior and the exact pinned revision. Never copy hidden
+assertions or test data into it. Supply public information only.
+
+- `signature` is the Python signature without the leading def or final
+  colon. Preserve the callable name, parameter order, defaults, parameter
+  kinds and any pinned annotations. Specify concrete input and return
+  shapes, including container element types and optional values.
+- `boundary` describes a behavior the planner has confirmed. Explain the
+  consequence of a tie, missing input, repeated ID or exact threshold.
+- `examples` contains at least one additional public example per local case.
+  Each entry names the exact case and gives input and expected output as
+  strings. Use examples that distinguish plausible wrong implementations.
+
+A complete example is in
+[project-clarifications.json](../tests/fixtures/project-clarifications.json).
+For that fixture, run the following from the Long Haul source root.
+
+```powershell
+$ready = Join-Path $homeDir 'ready'
+$notes = 'tests/fixtures/project-clarifications.json'
+long-haul local prepare @plan --clarifications $notes --out $ready
+if ($LASTEXITCODE -ne 0) { throw 'Review the preparation findings' }
+$prepared = Join-Path $ready 'prepared.json'
+```
+
+Exit 0 produces an admission for owner review. Exit 2 indicates invalid
+input or a setup failure. Keep the original input, review directory and
+approved clarifications. A passing scan grants no permission to run or
+publish a candidate.
+
+## Supply a task design
+
+Use the [Specified Development design review](https://github.com/pH34r-pH/specified-development/blob/research/long-haul-design/kit/design-review.md)
+to settle observable behavior with the owner. Record implementation choices
+in the plan. Derive independent checkers from accepted requirements. An
+agent or human can then supply a [design file](../tests/fixtures/project-design.json)
+alongside the clarifications for the same fixture.
+
+```powershell
+$designed = Join-Path $homeDir 'designed'
+$design = 'tests/fixtures/project-design.json'
+long-haul local prepare @plan --clarifications $notes --design $design --out $designed
+if ($LASTEXITCODE -ne 0) { throw 'Review the task design' }
+$prepared = Join-Path $designed 'prepared.json'
+```
+
+Each admitted task needs a state description, one to twelve ordered steps
+and an invariant. Name initial values, ties, guards and unconditional
+updates. Trace a boundary input before approving the plan. Keep each field
+or step within 1024 characters. The optional design uses one of two modes.
+
+- `focused` gives the worker the target function, local parent functions
+  and functions from direct prerequisite features. The host retains the
+  original file for slot checks. Include relevant imports and constants in
+  the plan if the worker needs them.
+- `plan-first` also requests a short structured draft before each edit.
+  The draft is advisory. It spends at most 224 tokens and at most half
+  the configured attempt allowance. The implementation uses the remaining
+  budget. Measure this mode on the workload before enabling it routinely.
+
+### Declare an operation and its boundary cases
+
+When a design depends on ordering or helper reuse, add an optional
+`operation` object to that task in the design file. For example, a planner
+can add this field to `capture/T002` in the sample design.
+
+```json
+{
+  "operation": {
+    "kind": "group",
+    "order": "input",
+    "requires": ["capture/T001"],
+    "fields": {"records": ["item_id", "title"]},
+    "boundaries": [
+      {
+        "case": "CASE-002",
+        "given": "([('z', ' '), ('a', 'Ready'), ('z', 'Next')],)",
+        "expected": "[('a', 'Ready'), ('z', 'Next')]"
+      }
+    ]
+  }
+}
+```
+
+Here a blank title cannot reserve an ID's position. The example distinguishes
+the first record from the first accepted record.
+
+- Choose `filter` to keep qualifying elements unchanged, `map` to transform
+  each element, `group` to collect related items, `select` to pick one,
+  `aggregate` to combine inputs, `sort` to reorder or `format` to render.
+- Use `input` for encounter order, `specified` for ordering rules in the
+  plan or `irrelevant` when order has no effect. Sorting requires `specified`.
+  Write down the keys, tie rule and any empty result in the plan.
+- List up to twelve distinct direct prerequisite task IDs in `requires`.
+  Omit the list when reuse is optional. Confirm that the target can call
+  each named Python helper from its existing edit slot.
+- Use `fields` to label the positions in a parameter of type
+  `list[tuple[...]]`. Supply one distinct Python identifier per position.
+  In this example the worker sees `row[0] = item_id, row[1] = title`.
+  Label each consuming task explicitly. A helper may change the row shape.
+- Use `source` when one required helper must receive the original arguments
+  on every input. Both functions need identical fixed positional parameters.
+  For example, a sort with `"requires": ["clip/T001"], "source": "clip/T001"`
+  asks the worker to clip before sorting. On every public example the
+  target must call that helper directly, with values equal to the original
+  arguments. Include a case where reversing the steps changes the result.
+- If that helper returns a list of fixed tuples, label the returned rows
+  separately with `source_fields`. For example, a formatter can declare
+  `"source_fields": ["position", "post_id"]` for a ranking helper returning
+  `list[tuple[int, str]]`. The input posts can have different fields.
+- Supply one to eight public `boundaries` using cases owned by the task.
+  Use Python literals. A tuple supplies the positional arguments.
+  Make sure each required helper runs in at least one public example.
+  Preparation rejects contradictory outcomes for the same literal arguments.
+
+The worker and automatic reviewer see these details. The generated public
+check runs the boundary examples alongside the other public examples. It
+observes Python calls while the target runs and fails if any required
+helper never runs across that set. An indirect call counts. This cannot
+prove the caller used the return value or that every path preserves order.
+Keep independent behavioral checks for these properties. Private checkpoints
+stay separate. Omitting `operation` preserves the previous design format.
+
+### Propose and approve boundary inputs
+
+Install the optional review extra in the planner environment with
+`python -m pip install ".[review]"` from the Long Haul source root.
+A planner can use the following sequence after adding an operation to
+each task that needs extra cases. Use a working directory outside the
+target checkout for the review and any Hypothesis caches.
+
+```powershell
+$draft = Join-Path $homeDir 'boundary-draft'
+long-haul local prepare @plan --clarifications $notes --design $design --worker ministral `
+  --suggest-boundaries 3 --out $draft
+if ($LASTEXITCODE -ne 0) { throw 'Resolve preparation findings first' }
+$sheet = Join-Path $draft 'boundary-review.json'
+$answers = Join-Path $homeDir 'reviewed-answers.json'
+Copy-Item -LiteralPath $sheet -Destination $answers
+```
+
+[Hypothesis strategies](https://hypothesis.readthedocs.io/en/latest/reference/strategies.html)
+vary one part of a public literal at a time, including nested text, integers,
+booleans, lists and dictionaries. The generator considers up to 128 sites
+and requests at most 64 examples per task. It proposes up to the requested
+one to eight distinct new inputs. For lists of tuples it can pair a row
+with an otherwise identical copy whose first differing field is blank.
+It also tries duplicates, integer boundaries and empty strings. A task without usable seeds can receive fewer proposals or none.
+Keep the worksheet and its generator version. Regenerating on another
+version can give different inputs.
+
+Inspect each proposed `given` against the input domain. It is a Python
+tuple of positional arguments. Supply `expected` in the copy as a JSON
+string containing the correct Python literal. For example, use `"None"`
+for an absent result, `"''"` for an empty string or `"[]"` for an empty
+list. Leave JSON `null` to skip a suggestion. Settle ambiguous behavior
+with the owner. Use approved requirements or a separately trusted
+reference for answers. Never derive answers from a worker edit or a
+private test.
+
+```powershell
+$checked = Join-Path $homeDir 'boundary-approved'
+long-haul local prepare --repo $repo --kit $kit `
+  --admission (Join-Path $draft 'prepared.json') --boundary-answers $answers --out $checked
+if ($LASTEXITCODE -ne 0) { throw 'Review the boundary answers' }
+$prepared = Join-Path $checked 'prepared.json'
+```
+
+Suggestions alone leave admission unchanged. Importing an answered
+worksheet checks the revision and admission digest, appends the approved
+cases to their operations and validates the new admission. Treat the
+whole edited worksheet as owner input. The digest identifies its base
+and does not authenticate the edits. Approve at least one input and keep
+at most eight boundaries in total per operation. The model sees approved
+examples and the public checker executes them. Keep independent adversarial
+tests separate. No Hypothesis installation is needed to run a prepared plan.
+
+### Choose the response shape per task
+
+A task can set `"output": "function"` inside its design record when the
+worker tends to return complete Python definitions. Choose this using
+observed edits from that model and runtime. Omit the field for the
+existing body-only behavior. Either choice works with both planning modes.
+
+```json
+{
+  "state": "Title text or an absent value",
+  "steps": ["Handle absence first.", "Join whitespace-separated words with one space."],
+  "invariant": "Word order and case survive.",
+  "output": "function"
+}
+```
+
+Admit the full body of one synchronous top-level function as a line slot.
+The model returns a single definition matching the pinned or reviewed
+signature. Keep imports inside it. A changed signature, decorators or
+additional top-level statements invalidate the response. The host
+preserves the original header, checks that reindentation preserves the
+body's syntax tree and applies only the permitted lines. The attempt
+route retains the submitted definition and the extracted replacement.
+Reviewer answers and continuation still use the body replacement shape.
+Use a fresh admission when changing the output setting.
+
+### Accept either format for a complete body
+
+Set `"output": "body-or-function"` on an individual design task when a
+worker sometimes wraps the requested body in a definition. The runner
+still requests `replacement`. It checks a single returned definition
+against the same two approved signatures as `function` mode and records
+the original function alongside the extracted answer. A different
+signature, a decorator or additional statements alongside a redefinition
+of the target fail validation. Ordinary bodies can contain local helpers.
+The slot must cover the entire body. The reviewed header, examples and
+independent checks remain authoritative. Existing admissions and preset
+defaults keep their original formats.
+
+### Prepare for a measured worker
+
+Ministral 3 8B is the preferred experimental worker. Use `--worker` by
+itself or `--worker ministral` to select it. This choice is opt-in.
+Omitting the option leaves manual launches unchanged. For delegated
+projects, see [bounded automatic review](local-delegation.md#bounded-automatic-review).
+
+Two experimental presets carry the observations from the nine planned
+tasks per format in the local project 05 comparison. Use the same
+`--worker` for preparation and for `plan`, `submit` or `chat` with
+the approved admission. Supply the matching server and GGUF yourself.
+
+| Worker | Body accepted | Function accepted | Default and launch settings |
+| --- | --- | --- | --- |
+| `kolibri` | 9/9 | 8/9 | Body, Kolibri 1 IQ1_S on CPU, mmap without repack, batch and microbatch 64 |
+| `ministral` | 8/9 | 9/9 | Function, Ministral 3 8B Instruct 2512 Q4_K_M on one CUDA device, q8_0 KV, no MTP or CPU experts |
+
+```powershell
+long-haul local prepare --repo $repo --kit $kit --admission $base `
+  --clarifications $notes --design $design --worker ministral --out $review
+# Inspect and approve the prepared project before launching it.
+long-haul local plan --repo $repo --kit $kit --worker ministral `
+  --admission "$review/prepared.json" --llama-server $server --model $gguf
+```
+
+Both presets require a fresh `focused` design at preparation. Explicit
+task formats win. Neither preset enables staged drafting or grants
+scheduler qualification. The runner checks the prepared comparison,
+then checks the actual artifact key, server build and strategy before
+generation. See [the pinned observations](../src/long_haul/local_presets.py)
+for exact identities. For Ministral choose `--devices 1` to reproduce
+the trial's device selection or omit it for device 0. Keep manual
+`--profile` and tuning flags separate from presets.
+
+Use `--worker-profile worker.json` with `local prepare` and a fresh
+`focused` design. This optional input is an owner-reviewed summary of
+prior runs. Copy `artifact_key`, `profile_id` and `runtime.build_id`
+from the same `runtime.json` binding. Supply the build ID as `build_id`.
+Compare the same pinned tasks, checks, budgets and strategy across arms.
+Count accepted tasks, including zero for tasks blocked by a predecessor.
+Keep the underlying records available for review.
+
+```json
+{
+  "artifact_key": "artifact-v2:0000000000000000000000000000000000000000000000000000000000000000",
+  "build_id": "example-build",
+  "profile_id": "single-cuda",
+  "evidence": "pilot/focused/scores.csv",
+  "planned": 24,
+  "body": 2,
+  "function": 7,
+  "stage_below_percent": 50
+}
+```
+
+The host chooses full functions only when they won more accepted tasks.
+Omit `function` for an untested arm. An explicit per-task `output` wins
+even when set to `body`. The optional staging threshold defaults to zero.
+When the better result falls strictly below that percentage, the host
+groups each multi-step algorithm into at most three ordered stages.
+It requests short code fragments for the earlier stages. Each uses at
+most 128 tokens and one third of the remaining configured token budget.
+The final request covers all steps. Fragments are untrusted suggestions
+and never become separate edits or checkpoints. All stages share the
+attempt deadline. A failed draft can prevent a final edit.
+
+Inspect `choices` in `review.json` before approving the admission.
+The profile and resolved design participate in the admission digest.
+Live generation checks the model artifact, runtime build and strategy.
+Reviewer replies and retained edits do not need a running model.
+The evidence reference is descriptive. Long Haul does not authenticate
+the counts, certify placement or verify equivalent device settings.
+Use comparable measurements and evaluate staging on new work before
+adopting a threshold. The example values illustrate the policy.
+
+### Check the resulting candidate
+
+With either mode the runner executes the public examples from both
+the task and its clarifications on each cumulative revision. Use
+importable Python modules and synchronous top-level functions. Encode
+`given` as a literal tuple of positional arguments. A non-tuple literal
+means a single argument. To pass one tuple, use `((1, 2),)`. Use a Python
+literal for `expected`. The check requires the same top-level type and
+equal value. It does not establish nested types, exception behavior,
+side effects or general correctness. Keep independent checks for those.
+Preparation parses literals without running candidate code. Execution
+uses the same Windows AppContainer policy as the other Python checks.
+
+Optional `checkpoints` map a producer task to one to sixteen additional
+examples referencing its own case IDs. The host keeps their data out of
+the generation prompts and tests them on the final candidate. They remain
+visible in the admission and evidence files. A checkpoint failure can
+identify a producer even when the integration case spans many tasks.
+
+The result's `localization` lists direct owners in execution order. An
+integration failure alone cannot select a producer. When replying with
+guidance and no explicit `retry_from`, a failed checkpoint rewinds to
+the earliest completed producer with a failing checkpoint. Explicit
+selection takes priority. A proposed replacement stays with the current
+task unless explicitly redirected. Check `resume_task` for the chosen
+target. Retained answers are revalidated and the suffix is rerun.
+Changing the design or expected outcomes requires a fresh admission.
+
+### Require independent examples before acceptance
+
+For pure functions, supply an optional `adversarial` object inside the
+design. Use the same task IDs as `tasks`. For each task, supply 1–1,024
+examples in the same literal format as `boundaries`, up to 16,384 total.
+For example, the entry for the first capture task could be
+`"capture/T001": [{"case": "CASE-001", "given": "'  Red   fox '", "expected": "'Red fox'"}]`.
+Use a separately authored reference or oracle. Preparation checks case
+ownership and rejects repeated positional inputs within a task, including
+overlap with public examples and checkpoints. It cannot certify independence
+or check that an expected answer is correct.
+
+Keep admissions and run directories with the owner. They contain the
+examples. Worker prompts, automated review packets and the candidate
+repository do not receive them. After the ordinary checks and gap report
+pass, the runner materializes the final commit and checks each producer
+in a separate Windows AppContainer process with a 120-second limit.
+Each call must return the expected top-level type and value and leave
+its arguments equal to their original values. Any failure or missing
+result blocks acceptance, even if all requirements have passing public
+evidence. A passing receipt includes the independent example count and
+a digest of `adversarial.json`. The wait command rechecks the revision,
+admission and producer outcomes. Omitting the suite retains the original
+acceptance rules.
+
+## Delegate the reviewed revision
+
+After approval, supply the prepared admission to the usual job or chat
+interface. The runner recomputes the review from pinned content. Each task
+receives its own interface, boundary and examples plus the signatures of
+its direct prerequisites. The existing checks, budgets and task scopes
+remain in force. Continue an escalation with the same prepared admission.
+
+```powershell
+$approved = @('--repo', $repo, '--kit', $kit, '--admission', $prepared)
+$job = long-haul local submit @approved @runtime | ConvertFrom-Json
+$result = long-haul local wait --out $job.output | ConvertFrom-Json
+$result.state
+```
+
+Changing a clarification invalidates pending replies. Prepare a new
+submission after revising the contract. For an implementation mistake
+within the approved specification, send targeted reviewer guidance via
+the [existing reply protocol](local-delegation.md#a-supervising-agent).
+
+## Limits of the review
+
+Preparation currently covers line slots inside top-level Python functions.
+It compares signatures syntactically without importing modules, resolving
+aliases or type-checking code. It detects exact textual contradictions in
+examples. Boundary suggestions use words in the public contract. Every
+direct feature dependency needs at least one integration check tracing
+both sides. A declared link cannot establish that a check exercises that
+behavior. The planner still reviews the checker and expected results.
+
+Without a design the model sees complete selected files. In a shared module a neighboring
+function may be visible even when it is outside the dependency graph.
+Make the intended calls explicit. The host only applies the approved
+span. Judge results by the final cumulative evidence. Extra detail can
+also distract a small worker, so compare against ordinary admissions
+before adopting this step for a workload.
