@@ -143,6 +143,55 @@ prove the caller used the return value or that every path preserves order.
 Keep independent behavioral checks for these properties. Private checkpoints
 stay separate. Omitting `operation` preserves the previous design format.
 
+### Let the host implement grouped loops
+
+Use `"scaffold": "grouped"` in a task design when a direct prerequisite
+already returns groups and the remaining work is a traversal or a fixed
+block projection. For example, a helper returns `list[list[str]]` and
+the target returns `list[str]`. The existing helper takes the same arguments.
+
+```json
+{
+  "scaffold": "grouped",
+  "state": "Use the groups from lanes without changing them.",
+  "steps": ["Emit the first item of every group, then the second, and so on."],
+  "invariant": "Skip exhausted groups and keep duplicates.",
+  "operation": {
+    "kind": "map",
+    "order": "specified",
+    "requires": ["lanes/T001"],
+    "source": "lanes/T001",
+    "boundaries": [
+      {"case": "CASE-001", "given": "([],)", "expected": "[]"}
+    ]
+  }
+}
+```
+
+Admit the complete Python function body as a line slot. Both typed
+interfaces must use identical fixed positional parameters. The scaffold
+requires exactly one source and reserves names beginning with `_lh_`.
+The host calls the source once with the original arguments and builds
+the loops. Review the allowed choices in `review.json` under `scaffolds`.
+The source must return `list[list[T]]`. The target shape determines the choices.
+
+- For `list[T]`, choose `by_group` to flatten or `by_depth` to interleave
+  unequal groups. For the example, a reviewer can supply
+  `"answer": {"traversal": "by_depth"}`.
+- For a list of fixed tuples with an integer group label followed by
+  2, 4, 6 or 8 values of type `T`, every group must contain a whole
+  number of blocks. The host raises an error for an incomplete block.
+  Choose `consecutive` blocks or `outside_in` pairs of half-blocks,
+  `zero_based` or `one_based` group labels, and one position per output
+  field. For example, `left_1` and `right_1` select the two outermost
+  items of the current block. Positions may repeat.
+
+The scaffold takes precedence over the worker's usual output format.
+Only the declared choices are accepted from the worker, reviewer or
+saved answer. The route records the choices and the rendered function.
+The original file slot, attempt budgets and all acceptance checks still
+apply. Omit the scaffold for other algorithms or output shapes.
+
 ### Review ordering warnings
 
 After a design compiles, `local prepare` reports possible conflicts in

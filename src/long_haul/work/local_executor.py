@@ -22,6 +22,7 @@ from .contracts import (
 from .local_context import Source, TaskContext, implement, resolve_mode, supplied_edit
 from .local_function import FunctionShapeError
 from .local_git import LocalGit, windows_path
+from .local_scaffold import Grouped
 from .local_slots import Slot, resolve_slot
 from .local_tools import CandidateEdits
 from .local_worker import WorkerProfile
@@ -40,6 +41,7 @@ class LocalTask(BaseModel):
     _functions: list[tuple[str, str]] = PrivateAttr(default_factory=list)
     _scripts: dict[str, str] = PrivateAttr(default_factory=dict)
     _worker: WorkerProfile | None = PrivateAttr(None)
+    _scaffold: Grouped | None = PrivateAttr(None)
     _stages: tuple[str, ...] = PrivateAttr(())
     _plan_first: bool = PrivateAttr(False)
     _optional_signatures: tuple[str, str] | None = PrivateAttr(None)
@@ -201,7 +203,8 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
 
         core = focus(core, task._functions)
     return TaskContext(specification, core, evidence, task.research, targets, slot, task._plan_first,
-                       task._function_signatures, task._stages, optional_signatures=task._optional_signatures)
+                       task._function_signatures, task._stages, optional_signatures=task._optional_signatures,
+                       scaffold=task._scaffold)
 
 
 @dataclass(frozen=True)
@@ -232,9 +235,11 @@ def _duplicate(rejected, replacements):
     return False
 
 
-def _feedback(context, initial_context, proposal, observations, mode, policy):
+def _feedback(context, initial_context, proposal, observations, mode, policy, route):
     details = "\n".join(item.detail if policy.include_check_details else f"Failed case {item.predicate_id}"
                         for item in observations if item.state is EvidenceState.FAIL)
+    if context.scaffold:
+        details += "\nRejected choices: " + json.dumps(route["answer"]) + ". Revise the choices."
     context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
                       core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
                       research=initial_context.research if mode in ("guided", "structured", "compute", "targeted") else [])
@@ -311,7 +316,7 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
             break
         if policy.supplied is not None or not any(item.state is EvidenceState.FAIL for item in observations):
             break
-        context = _feedback(context, initial_context, proposal, observations, mode, policy)
+        context = _feedback(context, initial_context, proposal, observations, mode, policy, route)
         if mode not in ("inspect", "guided", "structured", "compute", "targeted"):
             mode = "auto"
     _json(out / "result.json", summary)

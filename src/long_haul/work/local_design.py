@@ -13,6 +13,7 @@ from .contracts import AcceptancePredicate
 from .local_flow import Flow
 from .local_handoff import Example, Text, _Record
 from .local_retrieval import Source
+from .local_scaffold import Grouped
 from .local_worker import WorkerProfile
 
 
@@ -109,16 +110,28 @@ class Operation(_Record):
 
 class Algorithm(_Record):
     operation: Operation | None = None
+    scaffold: Literal["grouped"] | None = None
     state: Text
     steps: list[Text] = Field(min_length=1, max_length=12)
     invariant: Text
     output: Literal["body", "function", "body-or-function"] = "body"
+
+    @model_validator(mode="after")
+    def scaffold_source(self):
+        if self.scaffold and (
+            not self.operation or self.operation.kind != "map" or not self.operation.source
+            or self.operation.requires != [self.operation.source]
+        ):
+            raise ValueError("grouped scaffold requires a map with one required source")
+        return self
 
     @model_serializer(mode="wrap")
     def _record(self, handler):
         data = handler(self)
         if self.operation is None:
             data.pop("operation", None)
+        if self.scaffold is None:
+            data.pop("scaffold", None)
         if self.output == "body":
             data.pop("output", None)
         return data
@@ -331,9 +344,9 @@ def _apply_plan(project, key, task, root):
         task._stages = tuple(
             " ".join(plan.steps[i : i + width]) for i in range(0, len(plan.steps), width)
         )
-    if plan.output != "body":
+    if plan.scaffold or plan.output != "body":
         _use_function(root, task, project.clarifications[key].signature,
-                      optional=plan.output == "body-or-function")
+                      optional=not plan.scaffold and plan.output == "body-or-function")
     task.contract.context += "\n" + "\n".join(
         [
             "State: " + plan.state,
@@ -390,6 +403,8 @@ def attach(project, queue, leaves, cases, traces, root):
             examples.extend(leaves[key].behavior.examples)
         operation = plan.operation
         required = _apply_operation(project, key, task, leaves[key], functions, examples)
+        if plan.scaffold:
+            task._scaffold = Grouped.for_task(project, key)
         task._review_inputs = {
             "helpers": [project.clarifications[k].signature for k in visible[1:]],
             "examples": [example.model_dump() for example in examples],

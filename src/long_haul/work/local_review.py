@@ -313,9 +313,15 @@ def prepare(git, admission: Path, kit: Path, out: Path, options: Preparation):
     if project.design and project.design.worker:
         report["worker"] = project.design.worker.model_dump()
         report["choices"] = {
-            key: {"output": task.output, "stages": len(queue[key]._stages) or 1}
+            key: {"output": task.scaffold or task.output, "stages": len(queue[key]._stages) or 1}
             for key, task in project.design.tasks.items() if key in queue
         }
+    scaffolds = {
+        key: {"instructions": task._scaffold.instructions(), "choices": task._scaffold.choices()}
+        for key, task in queue.items() if task._scaffold
+    }
+    if scaffolds:
+        report["scaffolds"] = scaffolds
     if worksheet := report.pop("boundary_review", None):
         worksheet["admission_sha256"] = report["admission_sha256"]
         worksheet["revision"] = project.revision
