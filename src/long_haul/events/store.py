@@ -42,6 +42,11 @@ from .integrity import (
     verify_chain_records,
     verify_chain_suffix,
 )
+from .rust_scanner import (
+    active_backend,
+    scan_log_rust,
+    verify_head_rust,
+)
 
 EventType = Literal[
     "observation", "self_report", "inference", "unknown", "request", "decision", "decision_lifecycle", "objection_lifecycle",
@@ -207,7 +212,9 @@ class EventStore:
             end_offset = end
         return parsed_records, end_offset
 
-    def _scan_unlocked(self, *, anchor: ChainCheckpoint | None = None) -> tuple[ReplayResult, list[tuple[int, int, dict[str, Any]]]]:
+    def _scan_unlocked_python(
+        self, *, anchor: ChainCheckpoint | None = None
+    ) -> tuple[ReplayResult, list[tuple[int, int, dict[str, Any]]]]:
         result = ReplayResult()
         parsed_records, end_offset = self._consume(iter_jsonl_spans(self.path), result)
         if anchor is None and self.anchor_sink is not None:
@@ -218,6 +225,57 @@ class EventStore:
             checkpoint = replace(checkpoint, offset=end_offset)
         result.checkpoint = checkpoint
         return result, parsed_records
+
+    def _scan_unlocked_rust(
+        self,
+        *,
+        anchor: ChainCheckpoint | None = None,
+        since: ChainCheckpoint | None = None,
+        out_raw_lines: list[str] | None = None,
+    ) -> tuple[ReplayResult, list[tuple[int, int, dict[str, Any]]]] | None:
+        pending_anchor_error: Exception | None = None
+        resolved_anchor = anchor
+        if resolved_anchor is None and self.anchor_sink is not None:
+            try:
+                resolved_anchor = self.anchor_sink.latest()
+            except Exception as exc:  # noqa: BLE001 — preserve record-error-before-anchor precedence
+                pending_anchor_error = exc
+        resp = scan_log_rust(
+            self.path,
+            include_records=True,
+            anchor=resolved_anchor,
+            since=since,
+        )
+        if resp.status == "unsupported_edge_case":
+            return None
+        result = ReplayResult()
+        parsed_records, _consumed_end = self._consume(resp.records, result)
+        end_offset = resp.end_offset
+        if resp.incomplete_tail is not None:
+            result.incomplete_tail = resp.incomplete_tail
+        if resp.parse_error is not None:
+            raise ReplayError(resp.parse_error)
+        if pending_anchor_error is not None:
+            raise pending_anchor_error
+        if resp.chain_error is not None:
+            if resp.chain_error_kind == "stale_checkpoint":
+                raise StaleCheckpoint(resp.chain_error)
+            raise ReplayError(resp.chain_error)
+        result.integrity_status = resp.integrity_status
+        checkpoint = resp.checkpoint
+        if checkpoint is not None and parsed_records and end_offset is not None:
+            checkpoint = replace(checkpoint, offset=end_offset)
+        result.checkpoint = checkpoint
+        if out_raw_lines is not None:
+            out_raw_lines.extend(text + "\n" for _line_no, _offset, _end, text, _ended_with_nl, _is_last in resp.records)
+        return result, parsed_records
+
+    def _scan_unlocked(self, *, anchor: ChainCheckpoint | None = None) -> tuple[ReplayResult, list[tuple[int, int, dict[str, Any]]]]:
+        if active_backend(self.path) == "rust":
+            rust_result = self._scan_unlocked_rust(anchor=anchor)
+            if rust_result is not None:
+                return rust_result
+        return self._scan_unlocked_python(anchor=anchor)
 
     def _read_record_ending_at(self, end: int) -> dict[str, Any] | None:
         """Parse the record whose line ends at byte ``end`` (its terminator is optional), or None if it cannot be read."""
@@ -245,6 +303,10 @@ class EventStore:
         return record if isinstance(record, dict) else None
 
     def _is_head_record(self, rec_end: int, seq: int, head_hash: str, log_id: str) -> bool:
+        if active_backend(self.path, head_only=True) == "rust":
+            matched = verify_head_rust(self.path, offset=rec_end, seq=seq, head_hash=head_hash, log_id=log_id)
+            if matched is not None:
+                return matched
         record = self._read_record_ending_at(rec_end)
         return (
             record is not None
@@ -253,6 +315,27 @@ class EventStore:
             and record.get("event_hash") == head_hash
             and compute_event_hash(record) == head_hash
         )
+
+    def _warm_head_rust(self, head: _Head, result: ReplayResult) -> tuple[bool, _Head | None]:
+        resp = scan_log_rust(
+            self.path,
+            start_offset=head.size,
+            include_records=True,
+            suffix_from=head.checkpoint(),
+        )
+        if resp.status == "unsupported_edge_case":
+            return False, None
+        if resp.incomplete_tail is not None or resp.parse_error is not None or resp.chain_error is not None:
+            return True, None
+        records, _consumed_end = self._consume(resp.records, result)
+        end_offset = resp.end_offset
+        if end_offset is None:
+            return True, None
+        if not records:  # only blank lines were added
+            return True, replace(head, size=end_offset)
+        if resp.checkpoint is None:
+            return True, None
+        return True, _Head(end_offset, resp.checkpoint.seq, resp.checkpoint.head_hash, resp.checkpoint.log_id)
 
     def _warm_head(self, head: _Head) -> _Head | None:
         """Re-establish ``head`` in time proportional to what was appended since, or None if that is not safe.
@@ -269,6 +352,10 @@ class EventStore:
             if size == head.size:
                 return head
             result = ReplayResult()
+            if active_backend(self.path, offset=head.size) == "rust":
+                handled, warm = self._warm_head_rust(head, result)
+                if handled:
+                    return warm
             records, end_offset = self._consume(iter_jsonl_spans(self.path, start_offset=head.size), result)
             if result.incomplete_tail is not None or end_offset is None:
                 return None
@@ -480,6 +567,26 @@ class EventStore:
             if not self._is_head_record(since.offset, since.seq, since.head_hash, since.log_id):
                 return None
             result = ReplayResult(integrity_status="locally_consistent_unanchored")
+            if active_backend(self.path, offset=since.offset) == "rust":
+                resp = scan_log_rust(
+                    self.path,
+                    start_offset=since.offset,
+                    include_records=True,
+                    suffix_from=since,
+                )
+                if resp.status != "unsupported_edge_case":
+                    if resp.parse_error is not None or resp.chain_error is not None:
+                        return None
+                    records, _consumed_end = self._consume(resp.records, result)
+                    end_offset = resp.end_offset
+                    if resp.incomplete_tail is not None:
+                        result.incomplete_tail = resp.incomplete_tail
+                    end = since.offset if end_offset is None else max(end_offset, since.offset)
+                    if records and resp.checkpoint is not None:
+                        result.checkpoint = replace(resp.checkpoint, offset=end)
+                    else:
+                        result.checkpoint = replace(since, offset=end)
+                    return result
             records, end_offset = self._consume(iter_jsonl_spans(self.path, start_offset=since.offset), result)
             end = since.offset if end_offset is None else max(end_offset, since.offset)
             if records:
@@ -490,21 +597,29 @@ class EventStore:
         except (ReplayError, OSError):
             return None
 
-    def _read_since_full(self, since: ChainCheckpoint) -> ReplayResult:
-        full, parsed_records = self._scan_unlocked()
-        try:
-            verify_chain_records(self.path, parsed_records, anchor=since)
-        except ReplayError as exc:  # the chain itself verified above, so this is "since is not a prefix"
-            raise StaleCheckpoint(exc.diagnostic) from exc
-        newer = {q.offset for q in full.quarantined if (q.parsed.get("seq") or 0) > since.seq}
+    @staticmethod
+    def _slice_replay_since(full: ReplayResult, since_seq: int) -> ReplayResult:
+        newer = {q.offset for q in full.quarantined if (q.parsed.get("seq") or 0) > since_seq}
         return ReplayResult(
-            events=[e for e in full.events if (e.seq or 0) > since.seq],
+            events=[e for e in full.events if (e.seq or 0) > since_seq],
             quarantined=[q for q in full.quarantined if q.offset in newer],
             incomplete_tail=full.incomplete_tail,
             diagnostics=[d for d in full.diagnostics if d.offset in newer],
             integrity_status=full.integrity_status,
             checkpoint=full.checkpoint,
         )
+
+    def _read_since_full(self, since: ChainCheckpoint) -> ReplayResult:
+        if active_backend(self.path) == "rust":
+            rust_result = self._scan_unlocked_rust(since=since)
+            if rust_result is not None:
+                return self._slice_replay_since(rust_result[0], since.seq)
+        full, parsed_records = self._scan_unlocked_python()
+        try:
+            verify_chain_records(self.path, parsed_records, anchor=since)
+        except ReplayError as exc:  # the chain itself verified above, so this is "since is not a prefix"
+            raise StaleCheckpoint(exc.diagnostic) from exc
+        return self._slice_replay_since(full, since.seq)
 
     def verify_chain(self, *, anchor: ChainCheckpoint | None = None) -> ReplayResult:
         return self.read_replay(strict=False, anchor=anchor)
@@ -556,6 +671,11 @@ class EventStore:
 
     def export_jsonl(self) -> str:
         """The committed records exactly as stored and in log order, so the export verifies like the log itself."""
+        if active_backend(self.path) == "rust":
+            raw_lines: list[str] = []
+            rust_result = self._scan_unlocked_rust(out_raw_lines=raw_lines)
+            if rust_result is not None:
+                return "".join(raw_lines)
         replay = self.read_replay(strict=False)
         lines: list[str] = []
         for _line_no, _offset, _end, text, ended_with_nl, is_last in iter_jsonl_spans(self.path):
