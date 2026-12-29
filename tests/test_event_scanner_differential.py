@@ -222,6 +222,8 @@ def test_differential_errors_tampering_invalid_utf8_and_anchors(tmp_path: Path, 
         ("wrong-hash-anchor", src.read_bytes(), ChainCheckpoint(anchor.log_id, 2, "0" * 64, 2)),
         ("invalid-utf8-in-legacy", b'{"id":"utf8-1","timestamp":"2026-12-29T12:00:00Z","event_type":"observation","payload":{"s":"\xff\xfe"}}\n', None),
         ("trailing-comma", b'{"event_type":"observation",}\n', None),
+        ("array-trailing-comma", b'{"payload":[0, ]}\n', None),
+        ("array-comma-tail", b'{"payload":[0,]}', None),
         ("extra-data", b'{"event_type":"observation"} trailing\n', None),
     ]
     for name, content, anc in cases:

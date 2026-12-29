@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -166,6 +167,18 @@ def _run_json_cli(
     return doc
 
 
+def _host_json_reason(reason: str) -> str:
+    # CPython 3.13 introduced specific diagnostics for trailing commas.
+    if sys.version_info >= (3, 13):
+        return reason
+    return {
+        "malformed JSON: Illegal trailing comma before end of object":
+            "malformed JSON: Expecting property name enclosed in double quotes",
+        "malformed JSON: Illegal trailing comma before end of array":
+            "malformed JSON: Expecting value",
+    }.get(reason, reason)
+
+
 def _decode_diagnostic(raw: Any) -> ReplayDiagnostic | None:
     if raw is None:
         return None
@@ -175,7 +188,7 @@ def _decode_diagnostic(raw: Any) -> ReplayDiagnostic | None:
         path=str(raw["path"]),
         line=int(raw["line"]),
         offset=int(raw["offset"]),
-        reason=str(raw["reason"]),
+        reason=_host_json_reason(str(raw["reason"])),
         event_id=raw.get("event_id"),
         raw_type=raw.get("raw_type"),
         schema_version=raw.get("schema_version"),
