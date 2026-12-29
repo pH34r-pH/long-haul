@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ast
+import keyword
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_serializer, model_validator
 
@@ -14,19 +15,73 @@ from .local_retrieval import Source
 from .local_worker import WorkerProfile
 
 
+def _row_fields(annotation, labels):
+    if not (
+        isinstance(annotation, ast.Subscript)
+        and ast.unparse(annotation.value) == "list"
+        and isinstance(row := annotation.slice, ast.Subscript)
+        and ast.unparse(row.value) == "tuple"
+        and isinstance(row.slice, ast.Tuple)
+        and len(row.slice.elts) == len(labels) == len(set(labels))
+        and all(label.isidentifier() and not keyword.iskeyword(label) for label in labels)
+        and not any(isinstance(t, ast.Constant) and t.value is Ellipsis for t in row.slice.elts)
+    ):
+        raise ValueError("fields require unique names matching a fixed list of tuples")
+    return ", ".join(f"row[{i}] = {label}" for i, label in enumerate(labels))
+
+
 class Operation(_Record):
     kind: Literal["filter", "map", "group", "select", "aggregate", "sort", "format"]
     order: Literal["input", "specified", "irrelevant"]
     requires: list[Text] = Field(default_factory=list, max_length=12)
+    fields: dict[Text, list[Text]] = Field(default_factory=dict, max_length=12)
+    source: Text | None = None
+    source_fields: list[Text] = Field(default_factory=list, max_length=32)
     boundaries: list[Example] = Field(min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def consistent(self):
         if len(set(self.requires)) != len(self.requires):
             raise ValueError("duplicate required prerequisite")
+        if self.source_fields and not self.source:
+            raise ValueError("source_fields require a source helper")
         if self.kind == "sort" and self.order != "specified":
             raise ValueError("sorting requires a specified order")
         return self
+
+    @model_serializer(mode="wrap")
+    def _record(self, handler):
+        record = handler(self)
+        for key in ("fields", "source", "source_fields"):
+            if not getattr(self, key):
+                record.pop(key, None)
+        return record
+
+    def describe(self, signature, helpers):
+        """Bind row labels and an optional first transform to the reviewed signatures."""
+        target = _definition(signature)
+        params = {arg.arg: arg.annotation for arg in target.args.args}
+        lines = [
+            f"Each row in {name}: {_row_fields(params.get(name), labels)}."
+            for name, labels in self.fields.items()
+        ]
+        if self.source:
+            if self.source not in self.requires:
+                raise ValueError("source must be a required helper")
+            helper = _definition(helpers[self.source].signature)
+            if ast.dump(target.args) != ast.dump(helper.args) or any(
+                (target.args.kwonlyargs, target.args.vararg, target.args.kwarg,
+                 target.args.posonlyargs, target.args.defaults)
+            ):
+                raise ValueError("source requires matching fixed positional parameters")
+            lines.append(
+                f"First call {helper.name}({', '.join(params)}) with the original arguments unchanged "
+                f"on every input. Apply the {self.kind} operation to its result."
+            )
+            if self.source_fields:
+                positions = _row_fields(helper.returns, self.source_fields)
+                lines.append(f"Each row returned by {helper.name}: {positions}.")
+        return lines
 
     def instructions(self):
         action = {
@@ -67,6 +122,7 @@ class Design(_Record):
     mode: Literal["focused", "plan-first"]
     tasks: dict[str, Algorithm] = Field(min_length=1)
     worker: WorkerProfile | None = None
+    adversarial: dict[str, Annotated[list[Example], Field(min_length=1, max_length=1024)]] | None = None
     checkpoints: dict[str, list[Example]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -80,6 +136,8 @@ class Design(_Record):
         record = handler(self)
         if not self.worker:
             record.pop("worker", None)
+        if self.adversarial is None:
+            record.pop("adversarial", None)
         if not self.checkpoints:
             record.pop("checkpoints", None)
         return record
@@ -98,18 +156,18 @@ def _module(path):
     return path[:-3].replace("/", ".")
 
 
-def public_check(path, name, examples, signature=None, *, required=()):
+def public_check(path, name, examples, signature=None, *, required=(), source=None, independent=False):
     """Compile literal checks and optionally observe required helper calls."""
     module = _module(path)
     cases = []
     outcomes = {}
+    params = _definition(signature).args if signature else None
     for example in examples:
         args = _literal(example.given)
         expected = _literal(example.expected)
         if type(args) is not tuple:
             args = (args,)
-        if signature:
-            params = ast.parse(f"def {signature}:\n    pass").body[0].args
+        if params:
             positional = len(params.args) + len(params.posonlyargs)
             if (
                 len(args) < positional - len(params.defaults)
@@ -132,18 +190,43 @@ def public_check(path, name, examples, signature=None, *, required=()):
 from ast import literal_eval
 function = getattr(import_module({module!r}), {name!r})
 """
+    if independent:
+        # A separate process per producer, with fresh inputs for each call.
+        return script + f"""from copy import deepcopy
+for line in {tuple(map(repr, cases))!r}:
+    args, expected = literal_eval(line)
+    original = deepcopy(args)
+    actual = function(*args)
+    if type(actual) is not type(expected) or actual != expected or args != original:
+        raise AssertionError('independent example failed')
+print('checks completed')
+"""
     if required:
         helpers = [(_module(path), symbol) for path, symbol in required]
+        source_index = list(required).index(source) if source else None
         script += f"""import sys
-missing = {{id(getattr(import_module(mod), symbol).__code__): symbol for mod, symbol in {helpers!r}}}
+from copy import deepcopy
+helpers = [getattr(import_module(mod), symbol) for mod, symbol in {helpers!r}]
+missing = {{id(fn.__code__): fn.__name__ for fn in helpers}}
+source_index = {source_index!r}
+source = helpers[source_index].__code__ if source_index is not None else None
 def observe(frame, event, arg):
     if event == 'call':
         missing.pop(id(frame.f_code), None)
+        if source is frame.f_code and frame.f_back.f_code is function.__code__:
+            values = tuple(frame.f_locals[k] for k in source.co_varnames[:source.co_argcount])
+            calls.append(values == original)
 def invoke(*args):
+    global calls, original
+    calls = []
+    original = deepcopy(args) if source else None
     previous = sys.getprofile()
     sys.setprofile(observe)
     try:
-        return function(*args)
+        result = function(*args)
+        if source and (not calls or not all(calls)):
+            raise AssertionError('source must receive original arguments on every example')
+        return result
     finally:
         sys.setprofile(previous)
 """
@@ -183,11 +266,13 @@ def focus(sources, functions):
     return result
 
 
+def _definition(signature):
+    return ast.parse(f"def {signature}:\n    pass").body[0]
+
+
 def _function(project, key):
     signature = project.clarifications[key].signature
-    return project.slots[key].path, ast.parse(f"def {signature}:\n    pass").body[
-        0
-    ].name
+    return project.slots[key].path, _definition(signature).name
 
 
 def _use_function(root, task, signature, *, optional=False):
@@ -260,7 +345,8 @@ def attach(project, queue, leaves, cases, traces, root):
             if {e.case for e in operation.boundaries} - set(leaves[key].tests):
                 raise ValueError("boundary case is not owned by its task")
             required = [functions[k] for k in operation.requires]
-            lines = [operation.instructions()]
+            lines = operation.describe(project.clarifications[key].signature, project.clarifications)
+            lines.append(operation.instructions())
             lines.extend(f"Call {symbol} from {path}." for path, symbol in required)
             lines.extend(f"Boundary {e.case}: {e.given} => {e.expected}" for e in operation.boundaries)
             task.contract.context += "\n" + "\n".join(lines)
@@ -274,7 +360,8 @@ def attach(project, queue, leaves, cases, traces, root):
             task._review_inputs["required"] = [symbol for _, symbol in required]
         case = "@public/" + key
         scripts[case] = public_check(
-            *task._functions[0], examples, project.clarifications[key].signature, required=required
+            *task._functions[0], examples, project.clarifications[key].signature,
+            required=required, source=functions[operation.source] if operation and operation.source else None,
         )
         refs = {
             r for c in leaves[key].tests for r in cases[name + "/" + c]["requirements"]

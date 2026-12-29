@@ -35,12 +35,13 @@ def parse(*extra, action="plan"):
 
 
 def test_experimental_default_and_forwarding(tmp_path):
-    args = parse("--auto-reviews", "2", action="submit")
+    args = parse("--auto-reviews", "2", "--review-policy", "neutral", action="submit")
     assert launch(args)[0] == "single-cuda" and args.worker == "ministral"
     args.admission = tmp_path / "base"
     args.admission.write_text("{}")
     parts = local_job._arguments(args, tmp_path)
     assert parts[parts.index("--auto-reviews") + 1] == "2"
+    assert parts[parts.index("--review-policy") + 1] == "neutral"
     assert parts[parts.index("--worker") + 1] == "ministral"
     assert parse("--worker").worker == "ministral"
     assert launch(parse())[0] == "resident-mtp2"
@@ -148,11 +149,18 @@ def test_unprepared_projects_cannot_use_reviewer(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "limit,keys,rounds",
-    [(1, ["a", "b"], 1), (3, ["a", "a"], 1), (2, ["a", "b", None], 2)],
+    "limit,keys,rounds,policy",
+    [
+        (1, ["a", "b"], 1, "guided"),
+        (3, ["a", "a"], 1, "guided"),
+        (2, ["a", "b", None], 2, "guided"),
+        (3, ["a", "a", "a"], 2, "guided-then-neutral"),
+        (2, ["a", "a", None], 2, "neutral-then-guided"),
+        (3, ["a", "a"], 1, "neutral"),
+    ],
 )
 def test_guidance_only_continuation_bounds_and_receipts(
-    tmp_path, monkeypatch, limit, keys, rounds
+    tmp_path, monkeypatch, limit, keys, rounds, policy
 ):
 
     from long_haul.work import local_supervision as review
@@ -187,7 +195,8 @@ def test_guidance_only_continuation_bounds_and_receipts(
         if n:
             assert resume == seen[-1]
             assert reply.request_id == str(n - 1) * 64 and reply.answer is None
-            assert "ordered" in reply.guidance
+            style = policy.split("-then-")[keys[:n].count(keys[n - 1]) - 1]
+            assert ("ordered" in reply.guidance) == (style == "guided")
         key = keys[n]
         seen.append(folder)
         if key:
@@ -217,7 +226,7 @@ def test_guidance_only_continuation_bounds_and_receipts(
         return summary
 
     monkeypatch.setattr(review, "run_plan", plan)
-    result = supervise(None, project, run, limit=limit, session_factory=None)
+    result = supervise(None, project, run, limit=limit, policy=policy, session_factory=None)
     assert len(seen) == rounds + 1
     assert result["review_round"] == rounds
     assert "PRIVATE" not in (seen[0] / "review.json").read_text()
@@ -299,6 +308,13 @@ def test_only_verified_malformed_retries_can_reuse_prior_rejection(tmp_path, rea
     )
     reply = _review(tmp_path, summary, binding)
     assert bool(reply) == (reason == "malformed_retry")
+    if reply:
+        local_job._publish(tmp_path / "review-inputs.json", {key: {**inputs(), "helpers": []}})
+        binding.design.tasks[key].steps = ["Read values."]
+        binding.design.tasks[key].invariant = "Keep values."
+        binding.clarifications[key].signature = "pick(xs: list[str]) -> int"
+        assert _review(tmp_path, summary, binding, ("guided", "neutral")).guidance.startswith("Retry")
+        assert json.loads((tmp_path / "review.json").read_text())["style"] == "neutral"
     summary["escalation"]["candidate"] = "another"
     assert _review(tmp_path, summary, binding) is None
 

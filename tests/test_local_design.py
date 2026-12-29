@@ -250,3 +250,160 @@ def test_equivalent_helper_copy_does_not_count(tmp_path, monkeypatch):
     probe.write_text(script, encoding="utf8")
     with pytest.raises(AssertionError, match="helper"):
         runpy.run_path(str(probe))
+
+
+@pytest.mark.skipif(not KIT, reason="trusted kit needed")
+def test_record_fields_bind_to_positional_types(project):
+    from long_haul.work.local_design import Operation
+
+    key = "capture/T002"
+    plan = project.design.tasks[key]
+    plan.operation = Operation(
+        kind="filter", order="input", fields={"records": ["item_id", "title"]},
+        boundaries=project.clarifications[key].examples,
+    )
+
+    def compile_now():
+        return compile_project(ROOT / "project", project, Path(KIT))[1][key]
+
+    assert "row[1] = title" in compile_now().contract.context
+    for fields in ({"wrong": ["a", "b"]}, {"records": ["a"]}, {"records": ["a", "a"]}):
+        with pytest.raises(ValueError):
+            plan.operation = plan.operation.model_copy(update={"fields": fields})
+            compile_now()
+
+
+def test_source_receives_unmodified_arguments_per_example(tmp_path, monkeypatch):
+    import runpy
+    import sys
+
+    def clipped(rows):
+        return list(rows)
+
+    module = SimpleNamespace(clipped=clipped, target=lambda rows: sorted(clipped(rows)))
+    monkeypatch.setitem(sys.modules, "stub", module)
+    script = public_check(
+        "stub.py", "target",
+        [Example(case="C1", given=rows, expected="[1, 2]") for rows in ("[1, 2]", "[2, 1]")],
+        required=[("stub.py", "clipped")], source=("stub.py", "clipped"),
+    )
+    path = tmp_path / "probe.py"
+    path.write_text(script)
+    runpy.run_path(str(path))
+    module.target = lambda rows: clipped(sorted(rows))
+    with pytest.raises(AssertionError, match="original"):
+        runpy.run_path(str(path))
+    module.target = lambda rows: clipped(rows) if rows[0] == 1 else sorted(rows)
+    with pytest.raises(AssertionError, match="original"):
+        runpy.run_path(str(path))
+
+
+@pytest.mark.skipif(not KIT, reason="trusted kit needed")
+def test_private_suite_is_complete_disjoint_and_outside_worker(project):
+    data = project.model_dump()
+    suite = data["design"]["adversarial"] = {
+        key: [{"case": note.examples[0].case, "given": given, "expected": "None"}]
+        for (key, note), given in zip(project.clarifications.items(), [
+            "'SENTINEL'", "[('SENTINEL', None)]", "'SENTINEL', {}, set()",
+            "['SENTINEL'], {}, set()", "[('SENTINEL', None)], {}, set(), 1",
+            "[('SENTINEL', None)], {}, set(), 1",
+        ])
+    }
+
+    def compile_now():
+        return compile_project(ROOT / "project", Project.model_validate(data), Path(KIT))[1]
+
+    for task in compile_now().values():
+        assert "SENTINEL" not in str((task.contract, task._scripts, task._review_inputs))
+    suite["capture/T001"][0]["given"] = "(None,)"
+    with pytest.raises(ValueError, match="overlap"):
+        compile_now()
+    del suite["capture/T001"]
+    with pytest.raises(ValueError, match="every task"):
+        compile_now()
+
+
+def test_source_requires_matching_helper_and_parameters():
+    from long_haul.work.local_design import Operation
+
+    op = Operation(
+        kind="sort", order="specified", source="clip/T001",
+        boundaries=[Example(case="C", given="([], 0)", expected="[]")],
+    )
+    target = "ordered(xs: list[int], end: int) -> list[int]"
+    with pytest.raises(ValueError, match="required helper"):
+        op.describe(target, {})
+    op.requires.append(op.source)
+    helper = SimpleNamespace(signature="clip(xs: list[int]) -> list[int]")
+    with pytest.raises(ValueError, match="matching"):
+        op.describe(target, {op.source: helper})
+    helper.signature = target.replace("ordered", "clip")
+    assert "First call clip(xs, end)" in op.describe(target, {op.source: helper})[0]
+
+
+def test_legacy_operation_has_no_implicit_constraints(project):
+    from long_haul.work.local_design import Operation
+
+    data = {
+        "kind": "filter", "order": "input", "requires": [],
+        "boundaries": [{"case": "C", "given": "[]", "expected": "[]"}],
+    }
+    assert Operation.model_validate(data).model_dump() == data
+    assert "adversarial" not in project.design.model_dump()
+
+
+def test_independent_check_rejects_input_mutation(tmp_path, monkeypatch):
+    import runpy
+    import sys
+
+    def mutate(rows):
+        rows.clear()
+        return []
+
+    monkeypatch.setitem(sys.modules, "stub", SimpleNamespace(target=mutate))
+    code = public_check(
+        "stub.py", "target", [Example(case="C", given="[1]", expected="[]")],
+        independent=True,
+    )
+    probe = tmp_path / "check.py"
+    probe.write_text(code)
+    with pytest.raises(AssertionError, match="independent"):
+        runpy.run_path(str(probe))
+
+
+def test_field_labels_follow_the_source_result():
+    from long_haul.work.local_design import Operation
+
+    config = {
+        "kind": "format", "order": "input", "requires": ["rank/T001"],
+        "boundaries": [{"case": "C", "given": "[]", "expected": "''"}],
+        "source_fields": ["position", "post_id"],
+    }
+    target = "render(posts: list[str]) -> str"
+    helper = SimpleNamespace(signature="rank(posts: list[str]) -> list[tuple[int, str]]")
+    helpers = {"rank/T001": helper}
+    with pytest.raises(ValueError, match="source"):
+        Operation.model_validate(config).describe(target, helpers)
+    config["source"] = "rank/T001"
+    op = Operation.model_validate(config)
+    assert "row[1] = post_id" in op.describe(target, helpers)[-1]
+    helper.signature = "rank(posts: list[str]) -> list[str]"
+    with pytest.raises(ValueError, match="fields"):
+        op.describe(target, helpers)
+
+
+def test_unknown_private_evidence_requires_manual_review(project, tmp_path):
+    order = list(project.design.tasks)
+    results = dict.fromkeys(order, "PASS")
+    results[order[1]] = "UNKNOWN"
+    results[order[3]] = "FAIL"
+    summary = {"completed": order, "pending": [], "candidate_commit": "c"}
+    answers = {key: {"replacement": "pass"} for key in order}
+    summary = sd._reject_final(tmp_path, summary, project, {}, "agent", answers, results)
+    assert summary["disposition"] == "INCOMPLETE"
+    assert summary["pending"] == order[1:]
+    request = summary["escalation"]
+    assert request["unverified_cases"] == ["@adversarial/" + order[1]]
+    assert request["failed_cases"] == ["@adversarial/" + order[3]]
+    assert request["task"] == order[1]
+    assert list(load_record(tmp_path / "accepted-answers.json")) == order[:1]

@@ -57,7 +57,11 @@ checker output out of the worker context.
 For experimental focused projects, prefer `--worker ministral` when
 the operator has the matching model and server. If additional task
 budgets are authorized, `--auto-reviews 2` on submit allows up to two
-guidance-only continuations before handing back unresolved decisions.
+guided continuations. Add `--review-policy guided-then-neutral` to allow
+one neutral retry when guidance leaves a task blocked. If the owner
+supplies an independent `design.adversarial` suite, require its receipt
+before reporting acceptance. Route `adversarial_review` to the owner
+without forwarding held-out data to the worker.
 Use the final `run` returned by wait. See `docs/local-delegation.md`
 for the review limits and pinned runtime options.
 

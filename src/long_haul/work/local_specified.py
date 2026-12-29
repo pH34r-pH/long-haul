@@ -224,11 +224,11 @@ def _trace(binding, graph, cases):
     }
 
 
-def _prepare(root, binding, kit):
+def _prepare(root, binding, kit, final_checks):
     if not isinstance(binding, Admission):
         from .local_project import compile_project
 
-        return compile_project(root, binding, kit)
+        return compile_project(root, binding, kit, final_checks=final_checks)
     gaps, graph, hashes, requirements, cases, plan, tasks = _documents(root, binding, kit)
     queue = _compile(binding, graph, requirements, cases, plan, tasks)
     return gaps, queue, hashes, _trace(binding, graph, cases)
@@ -291,6 +291,27 @@ def _resume(resume, reply, binding, validators, audience, queue):
     return {key: retained[key] for key in prefix}, rewind
 
 
+def _reject_final(out, summary, binding, validators, audience, answers, results):
+    # Keep the rejected revision for inspection. Only replay the prefix before the first blocker.
+    order = list(answers)
+    blocked = [key for key in order if results[key] != "PASS"]
+    start = order.index(blocked[0])
+    observations = [
+        {"predicate_id": "@adversarial/" + key, "state": results[key]} for key in blocked
+    ]
+    summary.update(
+        disposition="INCOMPLETE" if "UNKNOWN" in results.values() else "REJECTED",
+        completed=order[:start], pending=order[start:],
+    )
+    failure = {
+        "stop_reason": "adversarial_review",
+        "candidate_commit": summary["candidate_commit"],
+        "attempts": [{"evidence": observations}],
+    }
+    retained = {key: answers[key] for key in order[:start]}
+    return _escalate(out, summary, binding, validators, audience, blocked[0], retained, failure)
+
+
 def _finish(out, binding, summary):
     if not summary["gaps"]:
         if not isinstance(binding, Admission):
@@ -332,7 +353,8 @@ def run_plan(
     with tempfile.TemporaryDirectory(prefix="long-haul-spec-") as tmp:
         root = Path(tmp)
         git.materialize(base, root)
-        gaps, queue, hashes, trace = _prepare(root, binding, kit)
+        final_checks = {}
+        gaps, queue, hashes, trace = _prepare(root, binding, kit, final_checks)
         if not isinstance(binding, Admission):
             summary.update(kind=binding.kind, features=trace["features"], admission=digest(binding.model_dump(mode="json")))
         slots = _validate(git, binding, queue)
@@ -390,5 +412,17 @@ def run_plan(
             summary["pending"].remove(key)
             summary.update(candidate_commit=base, disposition="INCOMPLETE", worktree=result["worktree"])
             _json(out / "plan-result.json", summary)
+        if final_checks and not summary["gaps"]:
+            from .local_adversarial import evaluate
+
+            try:
+                results = evaluate(git, base, final_checks)
+            except (OSError, RuntimeError, ValueError):
+                results = dict.fromkeys(final_checks, "UNKNOWN")
+            _json(out / "adversarial.json", {
+                "revision": base, "admission": summary["admission"], "results": results,
+            })
+            if any(state != "PASS" for state in results.values()):
+                return _reject_final(out, summary, binding, validators, audience, answers, results)
         _finish(out, binding, summary)
     return summary

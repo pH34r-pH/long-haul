@@ -92,6 +92,7 @@ can add this field to `capture/T002` in the sample design.
     "kind": "group",
     "order": "input",
     "requires": ["capture/T001"],
+    "fields": {"records": ["item_id", "title"]},
     "boundaries": [
       {
         "case": "CASE-002",
@@ -115,6 +116,20 @@ the first record from the first accepted record.
 - List up to twelve distinct direct prerequisite task IDs in `requires`.
   Omit the list when reuse is optional. Confirm that the target can call
   each named Python helper from its existing edit slot.
+- Use `fields` to label the positions in a parameter of type
+  `list[tuple[...]]`. Supply one distinct Python identifier per position.
+  In this example the worker sees `row[0] = item_id, row[1] = title`.
+  Label each consuming task explicitly. A helper may change the row shape.
+- Use `source` when one required helper must receive the original arguments
+  on every input. Both functions need identical fixed positional parameters.
+  For example, a sort with `"requires": ["clip/T001"], "source": "clip/T001"`
+  asks the worker to clip before sorting. On every public example the
+  target must call that helper directly, with values equal to the original
+  arguments. Include a case where reversing the steps changes the result.
+- If that helper returns a list of fixed tuples, label the returned rows
+  separately with `source_fields`. For example, a formatter can declare
+  `"source_fields": ["position", "post_id"]` for a ranking helper returning
+  `list[tuple[int, str]]`. The input posts can have different fields.
 - Supply one to eight public `boundaries` using cases owned by the task.
   Use Python literals. A tuple supplies the positional arguments.
   Make sure each required helper runs in at least one public example.
@@ -323,6 +338,31 @@ selection takes priority. A proposed replacement stays with the current
 task unless explicitly redirected. Check `resume_task` for the chosen
 target. Retained answers are revalidated and the suffix is rerun.
 Changing the design or expected outcomes requires a fresh admission.
+
+### Require independent examples before acceptance
+
+For pure functions, supply an optional `adversarial` object inside the
+design. Use the same task IDs as `tasks`. For each task, supply 1–1,024
+examples in the same literal format as `boundaries`, up to 16,384 total.
+For example, the entry for the first capture task could be
+`"capture/T001": [{"case": "CASE-001", "given": "'  Red   fox '", "expected": "'Red fox'"}]`.
+Use a separately authored reference or oracle. Preparation checks case
+ownership and rejects repeated positional inputs within a task, including
+overlap with public examples and checkpoints. It cannot certify independence
+or check that an expected answer is correct.
+
+Keep admissions and run directories with the owner. They contain the
+examples. Worker prompts, automated review packets and the candidate
+repository do not receive them. After the ordinary checks and gap report
+pass, the runner materializes the final commit and checks each producer
+in a separate Windows AppContainer process with a 120-second limit.
+Each call must return the expected top-level type and value and leave
+its arguments equal to their original values. Any failure or missing
+result blocks acceptance, even if all requirements have passing public
+evidence. A passing receipt includes the independent example count and
+a digest of `adversarial.json`. The wait command rechecks the revision,
+admission and producer outcomes. Omitting the suite retains the original
+acceptance rules.
 
 ## Delegate the reviewed revision
 

@@ -40,6 +40,8 @@ def _arguments(args, folder):
         value = getattr(args, key)
         if value is not None:
             command.extend(["--" + key.replace("_", "-"), str(value)])
+    if getattr(args, "review_policy", None):
+        command.extend(["--review-policy", args.review_policy])
     for key in ("admission", "reply"):
         path = getattr(args, key)
         if path:

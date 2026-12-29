@@ -11,6 +11,7 @@ from .local_project import ProjectReply
 from .local_specified import run_plan
 
 MAX_REVIEWS = 3
+POLICIES = ("guided", "neutral", "guided-then-neutral", "neutral-then-guided")
 
 
 def packet(task, result, key, inputs):
@@ -145,7 +146,7 @@ def guidance(data, note, plan):
     return text or None
 
 
-def _review(folder, summary, binding):
+def _review(folder, summary, binding, styles=("guided",)):
     request = summary["escalation"]
     key = request["task"]
     if request["reason"] not in ("checks_failed", "repeated_edit", "malformed_retry"):
@@ -162,21 +163,29 @@ def _review(folder, summary, binding):
         or request["failed_cases"] != data["failed_cases"]
     ):
         return None
-    advice = guidance(data, binding.clarifications[key], binding.design.tasks[key])
+    for style in styles:
+        advice = (
+            guidance(data, binding.clarifications[key], binding.design.tasks[key])
+            if style == "guided"
+            else "Retry this task using the approved specification and plan."
+        )
+        if advice:
+            break
+    else:
+        return None
     record = {
         "request_id": request["request_id"],
         "commit": last["commit"],
         "input": data,
+        "style": style,
         "guidance": advice,
     }
     _json(folder / "review.json", record)
-    if advice:
-        return ProjectReply(request_id=request["request_id"], guidance=advice)
-    return None
+    return ProjectReply(request_id=request["request_id"], guidance=advice)
 
 
 def supervise(
-    git, binding, out, *, limit, session_factory, resume=None, reply=None, **options
+    git, binding, out, *, limit, session_factory, policy="guided", resume=None, reply=None, **options
 ):
     """Each continuation keeps the original admission, budget per run and independent checks."""
     design = getattr(binding, "design", None)
@@ -186,7 +195,10 @@ def supervise(
         )
     if type(limit) is not int or not 1 <= limit <= MAX_REVIEWS:
         raise ValueError("invalid automatic review limit")
-    reviewed = set()
+    if policy not in POLICIES:
+        raise ValueError("invalid automatic review policy")
+    styles = policy.split("-then-")
+    remaining = {}
     for index in range(limit + 1):
         folder = out / f"round-{index}"
         folder.mkdir()
@@ -203,10 +215,13 @@ def supervise(
         summary = {**result, "review_round": index}
         _json(out / "plan-result.json", summary)
         request = result.get("escalation")
-        if not request or index == limit or request["task"] in reviewed:
+        if not request or index == limit:
             break
+        key = request["task"]
+        # Consume each style at most once per task, skipping guidance when no hint applies.
+        choices = remaining.setdefault(key, iter(styles))
         try:
-            reply = _review(folder, result, binding)
+            reply = _review(folder, result, binding, choices)
         except (
             OSError,
             RuntimeError,
@@ -220,7 +235,6 @@ def supervise(
             break
         if not reply:
             break
-        reviewed.add(request["task"])
         resume = folder
     return summary
 

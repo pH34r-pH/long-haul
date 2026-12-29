@@ -301,3 +301,87 @@ def test_project_lease_lazy_shared_and_released(tmp_path):
             assert first is second and second.deadline == 2
             raise RuntimeError("interrupt")
     assert events == [("opened", 1), "closed"]
+
+
+@pytest.mark.skipif(not KIT or os.name != "nt", reason="Needs Windows and trusted kit")
+def test_independent_gate_rewinds_then_rechecks_and_binds_receipt(project, tmp_path):
+    from long_haul.work.local_handoff import load_record
+    from long_haul.work.local_supervision import _review
+
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "project", repo)
+    git = LocalGit(repo)
+    git.run("init", "--quiet", "--template=")
+    git.run("add", ".")
+    git.run("commit", "-qm", "Example")
+    design = load_record(FIXTURES / "project-design.json")
+    details = load_record(FIXTURES / "project-clarifications.json")
+    private = [
+        ("'SENTINEL'", "'SENTINEL'"),
+        ("[('SENTINEL', None)]", "[]"),
+        ("'SENTINEL', {}, set()", "True"),
+        ("['SENTINEL'], {}, set()", "['SENTINEL']"),
+        ("[('SENTINEL', None)], {}, set(), 1", "[]"),
+        ("[('SENTINEL', None)], {}, set(), 1", "'Clear'"),
+    ]
+    design["adversarial"] = {
+        k: [{"case": details[k]["examples"][0]["case"], "given": given, "expected": expected}]
+        for k, (given, expected) in zip(ORDER, private)
+    }
+    data = project.model_dump()
+    data.update(revision=git.run("rev-parse", "HEAD").decode().strip(), design=design, clarifications=details)
+    binding = Project.model_validate(data)
+    incorrect = SOLUTIONS.copy()
+    incorrect[3] = "if keys == ['SENT' + 'INEL']: return []\n" + SOLUTIONS[3]
+    replies = iter(incorrect + SOLUTIONS[3:])
+    prompts = []
+
+    class Session:
+        def prepare(self, messages):
+            prompts.append(json.dumps(messages))
+            return "prompt", 90
+
+        def complete(self, *args, **kwargs):
+            return json.dumps({"replacement": next(replies)}), {"generated_tokens": 12}
+
+    @contextmanager
+    def session(*args):
+        yield Session()
+
+    def run(folder, **kwargs):
+        folder.mkdir()
+        return sd.run_plan(
+            git, binding, folder, kit=Path(KIT), session_factory=session,
+            record_review_inputs=True, **kwargs,
+        )
+
+    prior = tmp_path / "first"
+    failed = run(prior)
+    assert failed["disposition"] == "REJECTED" and "verification" not in failed
+    assert failed["gaps"] == [] and failed["completed"] == ORDER[:3]
+    request = failed["escalation"]
+    assert request["failed_cases"] == ["@adversarial/dependencies/T002"]
+    assert _review(prior, failed, binding, ("neutral",)) is None
+    assert "SENTINEL" not in json.dumps(failed) + (prior / "review-inputs.json").read_text()
+    reply = ProjectReply(request_id=request["request_id"], guidance="Revisit the eligibility filter.")
+    folder = tmp_path / "run"
+    result = run(folder, resume=prior, reply=reply)
+    assert len(prompts) == 9 and all("SENTINEL" not in p for p in prompts)
+    assert result["disposition"] == "ACCEPTED"
+    assert result["verification"]["adversarial_examples"] == 6
+    local_job._publish(tmp_path / "job.json", {"job_id": "job"})
+    local_job._publish(
+        tmp_path / "finished.json",
+        {"job_id": "job", "exit_code": 0, "result_sha256": digest(result)},
+    )
+    assert local_job.wait(tmp_path, 0)[0] == 0
+    path = folder / "adversarial.json"
+    receipt = load_record(path)
+    for change in ({"revision": failed["candidate_commit"]}, {"results": {}},
+                   {"results": dict.fromkeys(ORDER, "UNKNOWN")}):
+        local_job._publish(path, {**receipt, **change})
+        with pytest.raises(ValueError, match="adversarial evidence"):
+            local_job.wait(tmp_path, 0)
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        local_job.wait(tmp_path, 0)

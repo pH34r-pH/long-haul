@@ -89,7 +89,7 @@ and server and omit manual tuning flags.
 ```powershell
 $plan = @('--repo', $repo, '--kit', $kit, '--admission', $prepared)
 $runtime = @('--llama-server', $server, '--model', $gguf, '--devices', '1')
-$job = long-haul local submit @plan @runtime --auto-reviews 2 | ConvertFrom-Json
+$job = long-haul local submit @plan @runtime --auto-reviews 2 --review-policy guided-then-neutral | ConvertFrom-Json
 $result = long-haul local wait --out $job.output | ConvertFrom-Json
 $result.run
 ```
@@ -105,12 +105,25 @@ These are hints for a new implementation. The reviewer cannot supply a
 replacement, edit a test, change scope or accept work. No extra reviewer
 model runs. Checks still decide the outcome.
 
-The supervisor retries a task at most once through review. Every
-continuation revalidates the retained prefix and uses the same admission
-and validator identities. A failure without a supported hint, an
-integration or checkpoint failure, unknown evidence or a repeated block
-returns control to the caller. If a malformed response follows a checked
-rejection, the reviewer can use the earlier rejected function.
+Choose a retry order per task with `--review-policy`. The default
+`guided` offers one supported hint. The `neutral` policy requests a
+fresh implementation from the approved plan. Use `guided-then-neutral`
+or `neutral-then-guided` to try each style once if the same task still
+blocks progress. If guidance has no applicable hint, the supervisor
+can still use a remaining neutral retry. Every continuation spends one
+of the project-wide `--auto-reviews` rounds and revalidates the retained prefix under the
+same admission and validators. Both styles require a checked rejection
+of a complete function on that task's public cases. If a malformed
+response follows a checked rejection, the reviewer can use the earlier
+rejected function. Integration, checkpoint and unknown results return
+control to the caller.
+
+When the [independent suite](local-preparation.md#require-independent-examples-before-acceptance)
+blocks acceptance, the caller receives an `adversarial_review` request.
+Inspect `adversarial.json` for the tested commit and producer outcomes.
+The request retains only the prefix before the earliest blocked task.
+A manual continuation revalidates that prefix, reruns the suffix and
+must pass the suite on the new commit. Keep the examples private.
 
 Each `round-N` directory preserves a complete run. Inspect `review.json`
 for the proposed guidance and `reply.json` in the next round for the

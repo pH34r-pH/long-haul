@@ -64,6 +64,10 @@ def add_commands(parent) -> None:
             command.add_argument("--admission", type=Path)
             command.add_argument("--resume", type=Path, help="prior human escalation directory")
         if action in ("plan", "submit"):
+            from .work.local_supervision import POLICIES
+
+            command.add_argument("--review-policy", choices=POLICIES,
+                                 help="retry order per blocker with --auto-reviews (default guided)")
             command.add_argument("--auto-reviews", type=int, choices=(1, 2, 3),
                                  help="allow up to N guidance-only continuations with Ministral")
             command.add_argument("--audience", choices=("agent", "human"), default="agent" if action == "submit" else "human")
@@ -112,7 +116,8 @@ def _plan(args, out, session):
         if args.auto_reviews:
             from .work.local_supervision import supervise
 
-            return supervise(LocalGit(args.repo), admission, out, limit=args.auto_reviews, **options)
+            return supervise(LocalGit(args.repo), admission, out, limit=args.auto_reviews,
+                             policy=args.review_policy or "guided", **options)
         return run_plan(LocalGit(args.repo), admission, out, **options)
 
 
@@ -145,6 +150,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         if args.action in ("prepare", "wait"):
             return _inspect(args, out)
+        if getattr(args, "review_policy", None) and not args.auto_reviews:
+            raise ValueError("--review-policy requires --auto-reviews")
         strategy, devices, options, cpu_mmap = launch(args)
         if args.action == "run":
             task = LocalTask.model_validate_json(args.task.read_bytes())

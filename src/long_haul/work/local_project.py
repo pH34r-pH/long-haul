@@ -171,7 +171,7 @@ def _integrate(project, queue, cases, traces, hashes):
         raise ValueError("integration checks must cover every admitted feature")
 
 
-def compile_project(root, project, kit, *, report=None, suggest_boundaries=None):
+def compile_project(root, project, kit, *, report=None, suggest_boundaries=None, final_checks=None):
     leaves = {}
     queue, outputs, cases, traces, hashes = {}, {}, {}, {}, {}
     order, prior = [], []
@@ -221,6 +221,12 @@ def compile_project(root, project, kit, *, report=None, suggest_boundaries=None)
             enrich(project, queue, leaves)
             if project.design:
                 attach(project, queue, leaves, cases, traces, root)
+                if project.design.adversarial is not None:
+                    from .local_adversarial import compile_checks
+
+                    scripts = compile_checks(project, queue)
+                    if final_checks is not None:
+                        final_checks.update(scripts)
     return gaps, queue, hashes, {"features": order, "cases": cases, "tasks": traces}
 
 
@@ -253,7 +259,13 @@ def project_receipt(out, summary):
         or evidence["cases"].keys() != required.keys()
     ):
         raise ValueError("project acceptance requires complete matching evidence")
+    private = {}
+    if project.design and project.design.adversarial is not None:
+        from .local_adversarial import receipt
+
+        private = receipt(out, project, summary)
     return {
+        **private,
         "revision": revision,
         "checks_passed": len(required),
         "requirements": len(gaps["requirements"]),
