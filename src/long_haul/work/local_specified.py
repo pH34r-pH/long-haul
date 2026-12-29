@@ -338,6 +338,7 @@ class _PlanOptions:
     resume: Path | None = None
     reply: Reply | None = None
     record_review_inputs: bool = False
+    batch_answers: dict[str, dict] | None = None
 
 
 def _begin(git, binding, kit, out, resume, reply):
@@ -426,6 +427,12 @@ def run_plan(git: LocalGit, binding: Admission | Project, out: Path, *, kit: Pat
             _json(out / "review-inputs.json", {k: t._review_inputs for k, t in queue.items()})
         summary.update(pending=list(queue), audience=audience)
         _json(out / "plan-result.json", summary)
+        if settings.batch_answers is not None and (
+            resume is not None or isinstance(binding, Admission)
+            or settings.batch_answers.keys() != queue.keys()
+            or any(not isinstance(a, dict) for a in settings.batch_answers.values())
+        ):
+            raise ValueError("batch answers require an entire fresh project")
         retained, target = {}, None
         if resume is not None:
             retained, target = _resume(resume, reply, binding, validators, audience, queue)
@@ -439,6 +446,8 @@ def run_plan(git: LocalGit, binding: Admission | Project, out: Path, *, kit: Pat
             try:
                 current = _bound_task(git, task, base, slots[key])
                 current, supplied = _direct(current, reply, key, target, retained)
+                if settings.batch_answers is not None:
+                    supplied = settings.batch_answers[key]
                 result = _run_current(git, current, dest, session_factory, record_review_inputs,
                                       supplied, key in retained)
             except (ValueError, RuntimeError, OSError) as exc:

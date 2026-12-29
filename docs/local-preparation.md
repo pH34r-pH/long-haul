@@ -782,3 +782,72 @@ alongside the study. It cannot detect omitted hosted turns or authenticate
 a bill. Savings equal direct cost minus supervised cost. A negative amount
 means delegation cost more. If verified project sets differ or are empty,
 the savings estimate is null. Per-success estimates include failed work.
+
+
+## Batch independent Python tasks in one supervisor session
+
+The optional Python entry point `long_haul.work.local_project_batch.run_project_batch`
+takes a pinned project, a trusted kit, a fresh output directory and a hosted
+session supplied by the caller. It keeps that session for handoff, corrections
+and review. Providers own session persistence and metering. Implement
+`ask(phase, prompt, keys)` on the session and return a dictionary of exactly
+the requested keys and nonempty string values. Preserve the same conversation
+across calls. Keep an independent session for each control.
+
+~~~python
+from long_haul.work.local_project_batch import run_project_batch
+
+summary = run_project_batch(
+    git, project, output, kit=kit, session=hosted_session,
+    session_factory=local_worker_factory, retries=1,
+)
+~~~
+
+Omit the local factory for a direct implementation control. Use a fresh
+output path. The ordinary plan runner remains the default for dependent
+tasks, shared files, references, operations, scaffolds and checkpoints.
+Batch mode requires independent features, one focused line replacement in
+a separate Python file per feature, and private early and final checks.
+Declare dependencies accurately. The bridge checks the declared shape but
+does not infer independence from program semantics.
+
+After the handoff, each local task is screened on its own pinned base.
+Screen outputs are provisional. The first escalation groups all unresolved
+tasks, including private failures. It includes each signature, requirements,
+failure category and at most one matching public example. A reply of
+`@inspect` requests the other public examples. Private inputs, logs and
+rejected code stay out of the packet. Supplied bodies are rebound to the
+original slots and rerun through the ordinary cumulative plan verifier.
+Only its complete receipt counts. Remaining failures can trigger a bounded
+correction in the same session. The hosted review cannot grant acceptance.
+A declined handoff or malformed response interrupts the batch.
+
+For accounting, include every screened task's usage record once, each
+numbered plan's top-level record once, and every hosted turn including
+handoff and review. The existing compare-cost command expects ordinary plan
+chains and a common price schedule. Do not feed it screened subruns as if
+they were independent verified projects.
+
+## Estimate capacity before continuous operation
+
+Use `long_haul.work.local_budget.savings_percent` with comparable totals in
+one unit. Identify projects using their base, admission and verifier hashes.
+The alternative must preserve every verified baseline project for savings
+to be defined. Compare the same supervisor against direct implementation
+first, then against a fixed reference model. Include model-specific cache
+and reasoning charges once. A free endpoint with a zero baseline cost has
+undefined dollar savings. Track its observed usage separately.
+
+`Window` and `affordable_batches` in the same module are advisory pacing
+helpers. Use a conservative upper bound on percentage points per batch
+from isolated measurements for each provider window. Pass the meter's
+resolution, outstanding reservations and concurrent demand in the
+uncertainty allowance. The smallest capacity across windows wins. Refresh
+on reset. Missing or zero charge observations cannot establish capacity.
+The caller owns atomic reservations, polling, backoff and dispatch.
+
+At a fresh weekly reset a 20% reserve permits average automated use of
+80/168 percentage points per hour. A 10% reserve permits 90/168. An
+already depleted window needs its own remaining balance and time to reset.
+API prices, nominal credits and subscription percentages use different
+units. A short run cannot demonstrate week-long availability.
