@@ -269,7 +269,7 @@ def _feedback(context, initial_context, proposal, observations, mode, policy, ro
         )
         if context.scaffold:
             details += "\nRejected choices: " + json.dumps(route["answer"])
-        return replace(initial_context, specification=initial_context.specification + details)
+        return replace(initial_context, specification=initial_context.specification + details, repairing=True)
     details = "\n".join(item.detail if policy.include_check_details else f"Failed case {item.predicate_id}"
                         for item in observations if item.state is EvidenceState.FAIL)
     if context.scaffold:

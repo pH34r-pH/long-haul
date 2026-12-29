@@ -135,6 +135,7 @@ def test_repair_only_for_own_failed_revision(
         include_check_details=False,
     )
     assert len(seen) == 2 and result["disposition"] == "REJECTED"
+    assert not seen[0].repairing and seen[1].repairing is expected
     assert ("observed value" in seen[1].specification) is expected
     assert "private detail" not in repr(seen[1]) and "sensitive logs" not in repr(
         seen[1]

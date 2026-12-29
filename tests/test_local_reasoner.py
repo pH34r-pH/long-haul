@@ -203,7 +203,7 @@ def test_malformed_response_preserves_usage_without_raw_answer(tmp_path):
     assert '"generated_tokens": 3' in audit
 
 
-def test_clarification_requests_do_not_suggest_a_literal_placeholder():
+def test_counterexample_clarification_avoids_placeholder_without_changing_first_drafts():
     from long_haul.work.local_reasoner import SessionReasoner
 
     def ask(phase, messages, budget, schema):
@@ -213,7 +213,18 @@ def test_clarification_requests_do_not_suggest_a_literal_placeholder():
         assert schema["oneOf"][-1] == Abstain.model_json_schema()
         return '{"abstain":"Should blank fields be kept?"}'
 
-    result = SessionReasoner(ask, "Implement the function.", 256).propose(
+    result = SessionReasoner(ask, "Implement the function.", 256, repairing=True).propose(
         Request("split fields", FunctionAnswer.model_json_schema(), True, clarify=True)
     )
     assert result == Abstain(abstain="Should blank fields be kept?")
+
+    def initial(phase, messages, budget, schema):
+        assert messages[0]["content"] == (
+            'Implement the function. If blocked, ask for clarification with {"abstain":"question"}.'
+        )
+        return '{"function":"def f(x): return x"}'
+
+    first = SessionReasoner(initial, "Implement the function.", 256).propose(
+        Request("identity", FunctionAnswer.model_json_schema(), True, clarify=True)
+    )
+    assert first.function == "def f(x): return x"

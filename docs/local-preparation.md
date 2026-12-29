@@ -604,7 +604,8 @@ attempt's repair.json. A null example means replay provided no usable hint.
 
 The next prompt uses the original specification and one public input,
 expected value and observed literal or exception class. The observation
-is untrusted. Scaffold retries retain the rejected choices. If replay is
+is untrusted. When clarification is available, the repair prompt asks for
+a specific missing requirement. Initial prompts stay unchanged. Scaffold retries retain the rejected choices. If replay is
 unavailable or ambiguous the supervisor falls back to failed case IDs
 and the previous edit. No private checks, traceback or exception messages
 feed this probe. Reviewer answers and deterministic solutions still run

@@ -47,6 +47,7 @@ class SessionReasoner:
     ask: Callable
     system: str
     bounded: int
+    repairing: bool = False
 
     def propose(self, request: Request) -> Read | Choice | FunctionAnswer | Abstain:
         from .local_context import _chat, proposal
@@ -61,11 +62,14 @@ class SessionReasoner:
             system += ' You may request a listed reference, e.g. {"read":"1"}.'
         if request.clarify:
             options.append(Abstain.model_json_schema())
-            system += (
-                " Implement when the requirements determine the behavior. Only if an essential "
-                'requirement is missing, return a single field "abstain" containing a specific question '
-                "about that requirement."
-            )
+            if self.repairing:
+                system += (
+                    " Implement when the requirements determine the behavior. Only if an essential "
+                    'requirement is missing, return a single field "abstain" containing a specific question '
+                    "about that requirement."
+                )
+            else:
+                system += ' If blocked, ask for clarification with {"abstain":"question"}.'
         if len(options) > 1:
             schema = {"oneOf": options}
         raw = self.ask(
