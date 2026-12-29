@@ -40,6 +40,11 @@ _BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
            ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod}
 
 
+def _extremum(node):
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id in ("min", "max") and len(node.args) == 2 and not node.keywords)
+
+
 def _value(node: ast.expr, admitted: set[str]) -> int:
     if isinstance(node, ast.Constant) and type(node.value) is int and str(node.value) in admitted:
         result = node.value
@@ -50,8 +55,7 @@ def _value(node: ast.expr, admitted: set[str]) -> int:
         if not right and isinstance(node.op, (ast.FloorDiv, ast.Mod)):
             raise ValueError("division by zero")
         result = _BINARY[type(node.op)](left, right)
-    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-          and node.func.id in ("min", "max") and len(node.args) == 2 and not node.keywords):
+    elif _extremum(node):
         function = min if node.func.id == "min" else max
         result = function(_value(arg, admitted) for arg in node.args)
     else:

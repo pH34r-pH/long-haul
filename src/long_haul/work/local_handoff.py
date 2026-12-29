@@ -103,7 +103,7 @@ class Review(_Record):
     request_id: str = ""
 
     @classmethod
-    def issue(cls, binding, validators, audience, key, summary, answers, result):
+    def issue(cls, binding, validators, key, summary, answers, result):
         attempts = result.get("attempts", [])
         evidence = attempts[-1]["evidence"] if attempts else []
         reason = result.get(
@@ -111,7 +111,7 @@ class Review(_Record):
         )
         request = cls(
             run=uuid.uuid4().hex,
-            audience=audience,
+            audience=summary["audience"],
             admission=digest(binding.model_dump(mode="json")),
             validators=digest(validators),
             task=key,

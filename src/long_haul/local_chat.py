@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from .work.local_executor import LocalTask, run_task
@@ -92,18 +93,18 @@ def _task(git, revision, message, checker):
     )
 
 
+@dataclass(frozen=True)
+class _ChatOptions:
+    binding: Admission | Project | None = None
+    kit: Path | None = None
+    checker: str | None = None
+    resume: Path | None = None
+
+
 class Conversation:
-    def __init__(
-        self,
-        git: LocalGit,
-        out: Path,
-        session,
-        *,
-        binding: Admission | Project | None = None,
-        kit=None,
-        checker=None,
-        resume=None,
-    ):
+    def __init__(self, git: LocalGit, out: Path, session, **options):
+        config = _ChatOptions(**options)
+        binding, kit, checker, resume = config.binding, config.kit, config.checker, config.resume
         self.git, self.out, self.session = git, out, session
         self.binding, self.kit, self.checker = binding, kit, checker
         if bool(binding) != bool(kit) or (resume and not binding) or (checker and binding):
@@ -263,6 +264,14 @@ class Conversation:
             raise ValueError("Describe one change in up to 1024 characters.")
         command = _command(message)
         intent = command.casefold()
+        response = self._command_response(command, intent)
+        if response is not None:
+            return response
+        if self.binding:
+            return self._plan(command if not self.pending else message)
+        return self._edit(message) if self.retry or _change(message) else self._ask(message)
+
+    def _command_response(self, command, intent):
         if intent in ("help", "what can you do"):
             return HELP
         if intent in ("status", "what's next", "how is it going", "what is the status"):
@@ -292,9 +301,7 @@ class Conversation:
         if intent == "cancel" and self.retry:
             self.retry = None
             return self.status()
-        if self.binding:
-            return self._plan(command if not self.pending else message)
-        return self._edit(message) if self.retry or _change(message) else self._ask(message)
+        return None
 
 
 def chat(args, out, session):

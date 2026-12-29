@@ -124,12 +124,14 @@ def _plan(args, out, session):
 def _inspect(args, out):
     from .local_job import wait
     from .work.local_git import LocalGit
-    from .work.local_review import prepare
+    from .work.local_review import Preparation, prepare
 
     if args.action == "prepare":
-        report = prepare(LocalGit(args.repo), args.admission, args.kit, out, args.clarifications, args.design,
-                         measured(args.worker) if args.worker else args.worker_profile,
-                         suggest_boundaries=args.suggest_boundaries, boundary_answers=args.boundary_answers)
+        options = Preparation(
+            args.clarifications, args.design, measured(args.worker) if args.worker else args.worker_profile,
+            args.suggest_boundaries, args.boundary_answers,
+        )
+        report = prepare(LocalGit(args.repo), args.admission, args.kit, out, options)
         print(json.dumps(report, ensure_ascii=True))
         return int(bool(report["findings"]))
     code, job = wait(out, args.timeout)

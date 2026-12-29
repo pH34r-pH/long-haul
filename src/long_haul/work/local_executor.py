@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -171,13 +171,18 @@ def _evaluate(git, commit, contract, out, deadline, scripts=None):
     return evidence
 
 
-def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
-    contract = task.contract
+def _sources(git, task, entries):
     excluded = {windows_path(path) for path in task.superseded_evidence}
     if excluded - {_path(item) for item in task.evidence} or excluded & {_path(item) for item in task.core}:
         raise ValueError("superseded evidence must name supporting paths outside the required source")
     core = [_source(git, entries, item) for item in task.core]
     evidence = [_source(git, entries, item) for item in task.evidence if _path(item) not in excluded]
+    return core, evidence
+
+
+def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
+    contract = task.contract
+    core, evidence = _sources(git, task, entries)
     specification = (contract.objective + "\n" + contract.context +
                      "\nAllowed paths: " + ", ".join(contract.allowed_paths) +
                      "\nAcceptance: " + "\n".join(item.description for item in contract.success_predicates))
@@ -199,9 +204,18 @@ def _task_context(git: LocalGit, task: LocalTask, entries) -> TaskContext:
                        task._function_signatures, task._stages, optional_signatures=task._optional_signatures)
 
 
-def _request(context, mode, task, session_factory, attempt, deadline, supplied, origin):
-    if supplied is not None:
-        return supplied_edit(context, supplied, origin)
+@dataclass(frozen=True)
+class _AttemptPolicy:
+    include_check_details: bool = True
+    supplied: dict | None = None
+    origin: str = "reviewer"
+    stop_on_repeat: bool = False
+    review_malformed: bool = False
+
+
+def _request(context, mode, task, session_factory, attempt, deadline, policy):
+    if policy.supplied is not None:
+        return supplied_edit(context, policy.supplied, policy.origin)
     with session_factory(attempt, deadline) as session:
         if task._worker:
             task._worker.verify(getattr(getattr(session, "adapter", None), "binding", None))
@@ -218,10 +232,16 @@ def _duplicate(rejected, replacements):
     return False
 
 
-def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory,
-             include_check_details: bool = True, supplied: dict | None = None,
-             origin: str = "reviewer", stop_on_repeat: bool = False,
-             review_malformed: bool = False) -> dict:
+def _feedback(context, initial_context, proposal, observations, mode, policy):
+    details = "\n".join(item.detail if policy.include_check_details else f"Failed case {item.predicate_id}"
+                        for item in observations if item.state is EvidenceState.FAIL)
+    context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
+                      core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
+                      research=initial_context.research if mode in ("guided", "structured", "compute", "targeted") else [])
+    return context
+
+
+def _admit_task(git, task):
     if os.name != "nt":
         raise NotImplementedError("native local evaluation currently requires Windows")
     base = git.require_commit(task.revision)
@@ -230,6 +250,26 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         raise ValueError("use a local work contract with locally defined checks")
     entries = {path: (permissions, oid) for path, permissions, oid in git.entries(base)}
     _validate_checks(contract, entries, task._scripts)
+    return base, contract, entries
+
+
+def _check_edit(git, task, attempt, replacements, deadline):
+    base, contract = task.revision, task.contract
+    commit = git.commit(base, replacements, attempt / "candidate.index")
+    if git.changed(base, commit) != replacements.keys():
+        raise ValueError("actual Git commit fails the edit scope check")
+    (attempt / "candidate.patch").write_bytes(git.run("diff", "--binary", "--no-ext-diff", "--no-textconv", base, commit))
+    observations = _evaluate(git, commit, contract, attempt, deadline, **({"scripts": task._scripts} if task._scripts else {}))
+    result = evaluate_work(contract, observations)
+    receipt = {"commit": commit, "evaluation": result.model_dump(mode="json"),
+               "evidence": [item.model_dump(mode="json") for item in observations]}
+    return commit, observations, result, receipt
+
+
+def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory,
+             **options) -> dict:
+    policy = _AttemptPolicy(**options)
+    base, contract, entries = _admit_task(git, task)
     initial_context = context = _task_context(git, task, entries)
     mode = resolve_mode(mode, context.slot)
     out.mkdir(parents=True, exist_ok=True)
@@ -246,9 +286,9 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         attempt = out / f"attempt-{index}"
         attempt.mkdir()
         try:
-            proposal, route = _request(context, mode, task, session_factory, attempt, deadline, supplied, origin)
+            proposal, route = _request(context, mode, task, session_factory, attempt, deadline, policy)
         except FunctionShapeError as exc:
-            if not review_malformed or summary["disposition"] != WorkDisposition.REJECTED.value:
+            if not policy.review_malformed or summary["disposition"] != WorkDisposition.REJECTED.value:
                 raise
             # Keep the actual checked candidate and its failed predicates for review.
             summary.update(stop_reason="malformed_retry", error=str(exc))
@@ -256,17 +296,11 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
         _json(attempt / "proposal.json", proposal)
         _json(attempt / "route.json", route)
         replacements = _replacements(git, contract, entries, proposal)
-        if stop_on_repeat and _duplicate(rejected, replacements):
+        if policy.stop_on_repeat and _duplicate(rejected, replacements):
             summary.update(stop_reason="repeated_edit", repeated_attempt=index)
             break
-        commit = git.commit(base, replacements, attempt / "candidate.index")
-        if git.changed(base, commit) != replacements.keys():
-            raise ValueError("actual Git commit fails the edit scope check")
-        (attempt / "candidate.patch").write_bytes(git.run("diff", "--binary", "--no-ext-diff", "--no-textconv", base, commit))
-        observations = _evaluate(git, commit, contract, attempt, deadline, **({"scripts": task._scripts} if task._scripts else {}))
-        result = evaluate_work(contract, observations)
-        receipt = {"commit": commit, "route": route, "evaluation": result.model_dump(mode="json"),
-                   "evidence": [item.model_dump(mode="json") for item in observations]}
+        commit, observations, result, receipt = _check_edit(git, task, attempt, replacements, deadline)
+        receipt["route"] = route
         attempts.append(receipt)
         summary.update(disposition=result.disposition.value, candidate_commit=commit)
         _json(out / "result.json", summary)
@@ -275,13 +309,9 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
             git.review_worktree(commit, worktree)
             summary["worktree"] = str(worktree)
             break
-        if supplied is not None or not any(item.state is EvidenceState.FAIL for item in observations):
+        if policy.supplied is not None or not any(item.state is EvidenceState.FAIL for item in observations):
             break
-        details = "\n".join(item.detail if include_check_details else f"Failed case {item.predicate_id}"
-                            for item in observations if item.state is EvidenceState.FAIL)
-        context = replace(context, specification=context.specification + "\n\nReview of a failed candidate:\n" + details,
-                          core=[*initial_context.core, Source("previous candidate edit", json.dumps(proposal, ensure_ascii=False))],
-                          research=initial_context.research if mode in ("guided", "structured", "compute", "targeted") else [])
+        context = _feedback(context, initial_context, proposal, observations, mode, policy)
         if mode not in ("inspect", "guided", "structured", "compute", "targeted"):
             mode = "auto"
     _json(out / "result.json", summary)

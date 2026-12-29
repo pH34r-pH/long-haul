@@ -59,3 +59,29 @@ fi
 """, encoding="utf-8")
     binary.chmod(0o700)
     return binary
+
+@pytest.fixture
+def scripted_session():
+    """Return a deterministic local completion session and its recorded prompts."""
+    import json
+    from contextlib import nullcontext
+
+    def create(replies):
+        prompts = []
+
+        class Session:
+            def prepare(self, messages):
+                prompts.append(json.dumps(messages))
+                return "prompt", 90
+
+            def complete(self, *args, **kwargs):
+                reply = next(replies)
+                assert reply is not None
+                return json.dumps({"replacement": reply}), {"generated_tokens": 12}
+
+        def session(*args, **kwargs):
+            return nullcontext(Session())
+
+        return session, prompts
+
+    return create

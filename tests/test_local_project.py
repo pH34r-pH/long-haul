@@ -148,7 +148,7 @@ SOLUTIONS = [
     not KIT or os.name != "nt" or not shutil.which("git"),
     reason="Needs Windows, Git and trusted kit",
 )
-def test_integration_catches_unit_passing_bug_and_rewinds(project, tmp_path):
+def test_integration_catches_unit_passing_bug_and_rewinds(project, tmp_path, scripted_session):
     root = tmp_path / "repo"
     shutil.copytree(FIXTURES / "project", root)
     git = LocalGit(root)
@@ -160,19 +160,7 @@ def test_integration_catches_unit_passing_bug_and_rewinds(project, tmp_path):
     broken = SOLUTIONS.copy()
     broken[4] = "if limit == 0: limit = 1\n" + broken[4]
     replies = iter(broken + SOLUTIONS[4:])
-    prompts = []
-
-    class Session:
-        def prepare(self, messages):
-            prompts.append(json.dumps(messages))
-            return "prompt", 90
-
-        def complete(self, *args, **kwargs):
-            return json.dumps({"replacement": next(replies)}), {"generated_tokens": 12}
-
-    @contextmanager
-    def session(*args):
-        yield Session()
+    session, prompts = scripted_session(replies)
 
     def run(name, **kwargs):
         dest = tmp_path / name
@@ -224,6 +212,10 @@ def test_integration_catches_unit_passing_bug_and_rewinds(project, tmp_path):
     assert evidence["results"]["cases"] == dict.fromkeys(project.checks, "pass")
     assert git.run("rev-parse", "HEAD").decode().strip() == project.revision
 
+    _check_project_receipt(tmp_path, result, evidence, final)
+
+
+def _check_project_receipt(tmp_path, result, evidence, final):
     job = tmp_path / "receipt"
     job.mkdir()
     run_dir = job / "run"
@@ -304,7 +296,7 @@ def test_project_lease_lazy_shared_and_released(tmp_path):
 
 
 @pytest.mark.skipif(not KIT or os.name != "nt", reason="Needs Windows and trusted kit")
-def test_independent_gate_rewinds_then_rechecks_and_binds_receipt(project, tmp_path):
+def test_independent_gate_rewinds_then_rechecks_and_binds_receipt(project, tmp_path, scripted_session):
     from long_haul.work.local_handoff import load_record
     from long_haul.work.local_supervision import _review
 
@@ -334,19 +326,7 @@ def test_independent_gate_rewinds_then_rechecks_and_binds_receipt(project, tmp_p
     incorrect = SOLUTIONS.copy()
     incorrect[3] = "if keys == ['SENT' + 'INEL']: return []\n" + SOLUTIONS[3]
     replies = iter(incorrect + SOLUTIONS[3:])
-    prompts = []
-
-    class Session:
-        def prepare(self, messages):
-            prompts.append(json.dumps(messages))
-            return "prompt", 90
-
-        def complete(self, *args, **kwargs):
-            return json.dumps({"replacement": next(replies)}), {"generated_tokens": 12}
-
-    @contextmanager
-    def session(*args):
-        yield Session()
+    session, prompts = scripted_session(replies)
 
     def run(folder, **kwargs):
         folder.mkdir()

@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import tempfile
+from dataclasses import dataclass
 from graphlib import TopologicalSorter
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -258,8 +259,8 @@ def _observations(trace, hashes, result):
     }
 
 
-def _escalate(out, summary, binding, validators, audience, key, answers, result):
-    request = Review.issue(binding, validators, audience, key, summary, answers, result)
+def _escalate(out, summary, binding, validators, key, answers, result):
+    request = Review.issue(binding, validators, key, summary, answers, result)
     _json(out / "accepted-answers.json", answers)
     _json(out / "escalation.json", request.model_dump())
     summary.update(last_task=key, escalation=request.model_dump())
@@ -309,7 +310,8 @@ def _reject_final(out, summary, binding, validators, audience, answers, results)
         "attempts": [{"evidence": observations}],
     }
     retained = {key: answers[key] for key in order[:start]}
-    return _escalate(out, summary, binding, validators, audience, blocked[0], retained, failure)
+    summary["audience"] = audience
+    return _escalate(out, summary, binding, validators, blocked[0], retained, failure)
 
 
 def _finish(out, binding, summary):
@@ -322,18 +324,15 @@ def _finish(out, binding, summary):
     _json(out / "plan-result.json", summary)
 
 
-def run_plan(
-    git: LocalGit,
-    binding: Admission | Project,
-    out: Path,
-    *,
-    kit: Path,
-    session_factory,
-    audience: Audience = "human",
-    resume: Path | None = None,
-    reply: Reply | None = None,
-    record_review_inputs: bool = False,
-) -> dict:
+@dataclass(frozen=True)
+class _PlanOptions:
+    audience: Audience = "human"
+    resume: Path | None = None
+    reply: Reply | None = None
+    record_review_inputs: bool = False
+
+
+def _begin(git, binding, kit, out, resume, reply):
     if (resume is None) != (reply is None):
         raise ValueError("continuation requires both the prior run and a reply")
     base = git.require_commit(binding.revision)
@@ -350,6 +349,48 @@ def run_plan(
     _json(out / "validators.json", validators)
     _json(out / "admission.json", binding.model_dump(mode="json"))
     _json(out / "plan-result.json", summary)
+    return base, summary, validators
+
+
+def _complete(git, binding, out, summary, validators, answers, final_checks):
+    base, audience = summary["candidate_commit"], summary["audience"]
+    if final_checks and not summary["gaps"]:
+        from .local_adversarial import evaluate
+
+        try:
+            results = evaluate(git, base, final_checks)
+        except (OSError, RuntimeError, ValueError):
+            results = dict.fromkeys(final_checks, "UNKNOWN")
+        _json(out / "adversarial.json", {
+            "revision": base, "admission": summary["admission"], "results": results,
+        })
+        if any(state != "PASS" for state in results.values()):
+            return _reject_final(out, summary, binding, validators, audience, answers, results)
+    _finish(out, binding, summary)
+    return summary
+
+
+def _run_current(git, current, dest, session_factory, record_review_inputs, supplied, revalidated):
+    result = run_task(
+        git,
+        current,
+        dest,
+        mode="targeted",
+        session_factory=session_factory,
+        include_check_details=False,
+        stop_on_repeat=True,
+        review_malformed=record_review_inputs,
+        supplied=supplied,
+        origin="revalidated" if revalidated else "reviewer",
+    )
+    return result
+
+
+def run_plan(git: LocalGit, binding: Admission | Project, out: Path, *, kit: Path, session_factory, **options) -> dict:
+    settings = _PlanOptions(**options)
+    resume, reply, audience = settings.resume, settings.reply, settings.audience
+    record_review_inputs = settings.record_review_inputs
+    base, summary, validators = _begin(git, binding, kit, out, resume, reply)
     with tempfile.TemporaryDirectory(prefix="long-haul-spec-") as tmp:
         root = Path(tmp)
         git.materialize(base, root)
@@ -375,22 +416,12 @@ def run_plan(
             try:
                 current = _bound_task(git, task, base, slots[key])
                 current, supplied = _direct(current, reply, key, target, retained)
-                result = run_task(
-                    git,
-                    current,
-                    dest,
-                    mode="targeted",
-                    session_factory=session_factory,
-                    include_check_details=False,
-                    stop_on_repeat=True,
-                    review_malformed=record_review_inputs,
-                    supplied=supplied,
-                    origin="revalidated" if key in retained else "reviewer",
-                )
+                result = _run_current(git, current, dest, session_factory, record_review_inputs,
+                                      supplied, key in retained)
             except (ValueError, RuntimeError, OSError) as exc:
                 summary.update(last_task=key, error=str(exc))
                 return _escalate(
-                    out, summary, binding, validators, audience, key, answers, {"stop_reason": "execution_error"}
+                    out, summary, binding, validators, key, answers, {"stop_reason": "execution_error"}
                 )
             evidence = _observations(trace, hashes, result)
             report = gaps.build_report(root, evidence, previous)
@@ -404,7 +435,7 @@ def run_plan(
                 failed = [k for k, v in (evidence["results"] or {}).get("cases", {}).items() if v == "fail"]
                 summary["localization"] = localize(trace, failed, [*answers, key])
 
-                return _escalate(out, summary, binding, validators, audience, key, answers, result)
+                return _escalate(out, summary, binding, validators, key, answers, result)
             answers[key] = result["attempts"][-1]["route"]["answer"]
             _advance(git, binding, slots, key, base, result["candidate_commit"], summary["pending"])
             base = result["candidate_commit"]
@@ -412,17 +443,4 @@ def run_plan(
             summary["pending"].remove(key)
             summary.update(candidate_commit=base, disposition="INCOMPLETE", worktree=result["worktree"])
             _json(out / "plan-result.json", summary)
-        if final_checks and not summary["gaps"]:
-            from .local_adversarial import evaluate
-
-            try:
-                results = evaluate(git, base, final_checks)
-            except (OSError, RuntimeError, ValueError):
-                results = dict.fromkeys(final_checks, "UNKNOWN")
-            _json(out / "adversarial.json", {
-                "revision": base, "admission": summary["admission"], "results": results,
-            })
-            if any(state != "PASS" for state in results.values()):
-                return _reject_final(out, summary, binding, validators, audience, answers, results)
-        _finish(out, binding, summary)
-    return summary
+        return _complete(git, binding, out, summary, validators, answers, final_checks)

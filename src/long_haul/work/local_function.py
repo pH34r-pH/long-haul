@@ -45,6 +45,26 @@ def represents_function(source: str, expected: str) -> bool:
     )
 
 
+def _extract_body(source, node):
+    first = node.body[0]
+    line = min(
+        [first.lineno] + [d.lineno for d in getattr(first, "decorator_list", [])]
+    )
+    lines = source.splitlines(keepends=True)
+    # A whitespace-only line inside a docstring is data. Encode its
+    # literal before dedent normalizes blank lines, then check the full AST.
+    doc = ast.get_docstring(node, clean=False)
+    if doc is not None and first.end_lineno > first.lineno:
+        start = lines[first.lineno - 1].encode()[: first.col_offset].decode()
+        end = lines[first.end_lineno - 1].encode()[first.end_col_offset :].decode()
+        lines[first.lineno - 1 : first.end_lineno] = [start + repr(doc) + end]
+    block = "".join(lines[line - 1 :])
+    if first.lineno == line and block[: first.col_offset].strip():
+        block = block.encode()[first.col_offset :].decode()
+    body = textwrap.dedent(block).strip("\n")
+    return body
+
+
 def body_only(source: str, expected: str, typed: str, *, indent: str = "    ") -> str:
     """Accept a single definition and compare its body after reindentation."""
     if not isinstance(source, str) or len(source) > 65536:
@@ -57,22 +77,7 @@ def body_only(source: str, expected: str, typed: str, *, indent: str = "    ") -
         approved = [_parse(f"def {x}:\n    pass") for x in [expected, typed]]
         if _interface(node) not in [_interface(x) for x in approved]:
             raise ValueError("function signature differs from both approved forms")
-        first = node.body[0]
-        line = min(
-            [first.lineno] + [d.lineno for d in getattr(first, "decorator_list", [])]
-        )
-        lines = source.splitlines(keepends=True)
-        # A whitespace-only line inside a docstring is data. Encode its
-        # literal before dedent normalizes blank lines, then check the full AST.
-        doc = ast.get_docstring(node, clean=False)
-        if doc is not None and first.end_lineno > first.lineno:
-            start = lines[first.lineno - 1].encode()[: first.col_offset].decode()
-            end = lines[first.end_lineno - 1].encode()[first.end_col_offset :].decode()
-            lines[first.lineno - 1 : first.end_lineno] = [start + repr(doc) + end]
-        block = "".join(lines[line - 1 :])
-        if first.lineno == line and block[: first.col_offset].strip():
-            block = block.encode()[first.col_offset :].decode()
-        body = textwrap.dedent(block).strip("\n")
+        body = _extract_body(source, node)
         restored = _parse("def " + expected + ":\n" + textwrap.indent(body, indent))
         if [ast.dump(x) for x in node.body] != [ast.dump(x) for x in restored.body]:
             raise ValueError("body changed during extraction")

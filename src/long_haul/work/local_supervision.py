@@ -14,6 +14,24 @@ MAX_REVIEWS = 3
 POLICIES = ("guided", "neutral", "guided-then-neutral", "neutral-then-guided")
 
 
+def _public_failures(last, key, inputs):
+    failures = []
+    for item in last["evidence"]:
+        if (
+            item["state"] not in ("PASS", "FAIL")
+            or item["artifact_fingerprint"] != "git:" + last["commit"]
+        ):
+            return None
+        if item["state"] == "FAIL":
+            case = item["predicate_id"]
+            if case != "@public/" + key and case not in inputs["cases"]:
+                return None
+            failures.append(case)
+    if not failures:
+        return None
+    return failures
+
+
 def packet(task, result, key, inputs):
     """Whitelist public context and a committed rejection. Never include check logs."""
     contract = task["contract"]
@@ -27,18 +45,7 @@ def packet(task, result, key, inputs):
     source = last["route"].get("function")
     if not source or len(source) > 16000:
         return None
-    failures = []
-    for item in last["evidence"]:
-        if (
-            item["state"] not in ("PASS", "FAIL")
-            or item["artifact_fingerprint"] != "git:" + last["commit"]
-        ):
-            return None
-        if item["state"] == "FAIL":
-            case = item["predicate_id"]
-            if case != "@public/" + key and case not in inputs["cases"]:
-                return None
-            failures.append(case)
+    failures = _public_failures(last, key, inputs)
     if not failures:
         return None
     helpers = [_signature(signature).name for signature in inputs["helpers"]]
@@ -69,17 +76,8 @@ def _selection(result, element):
     return result is not None and ast.dump(result) == ast.dump(element)
 
 
-def guidance(data, note, plan):
-    """Point to observable mismatches without inventing new requirements."""
-    contract = data["public_contract"]
-    target = _signature(note.signature)
+def _selection_hints(data, plan, target, operation):
     hints = []
-    operation = getattr(plan, "operation", None)
-    if operation:
-        hints.append(operation.instructions())
-        for name in data.get("required", []):
-            hints.append(f"Call the existing {name} helper and use its result.")
-        hints.extend(f"Check {e.given} => {e.expected}." for e in operation.boundaries)
     for signature in data["helpers"]:
         helper = _signature(signature)
         returns = helper.returns
@@ -97,13 +95,29 @@ def guidance(data, note, plan):
                 f"Each item of {label} already has the requested type {ast.unparse(returns.slice)}. "
                 "For selection, try returning one element unchanged. Check singleton and empty cases before combining elements."
             )
-    if not operation and data["uncalled"]:
-        hints.append(
-            "No direct call to these available helpers was found. Reuse those required "
-            "by the plan instead of duplicating them: "
-            + ", ".join(data["uncalled"])
-            + "."
-        )
+    return hints
+
+
+def _string_hints(data, target):
+    hints = []
+    if isinstance(target.returns, ast.Name) and target.returns.id == "str":
+        examples = []
+        for example in data["examples"]:
+            literal = ast.literal_eval(example["expected"])
+            if isinstance(literal, str) and len(literal) <= 100:
+                examples.append(repr(literal))
+        if examples:
+            hints.append(
+                "Return a string in every branch. Match the public outputs exactly, including "
+                "empty-case text, separator counts and grouping: "
+                + " and ".join(examples[:3])
+                + "."
+            )
+    return hints
+
+
+def _order_hints(data, contract, operation):
+    hints = []
     nodes = list(ast.walk(ast.parse(data["rejected_function"])))
     if not operation and re.search(
         r"\b(in order|original order|input order|preserv\w* (?:the )?order)\b",
@@ -122,19 +136,30 @@ def guidance(data, note, plan):
         hints.append(
             "Check the sort in the rejected edit. Keep the required input order when filtering."
         )
-    if isinstance(target.returns, ast.Name) and target.returns.id == "str":
-        examples = []
-        for example in data["examples"]:
-            literal = ast.literal_eval(example["expected"])
-            if isinstance(literal, str) and len(literal) <= 100:
-                examples.append(repr(literal))
-        if examples:
-            hints.append(
-                "Return a string in every branch. Match the public outputs exactly, including "
-                "empty-case text, separator counts and grouping: "
-                + " and ".join(examples[:3])
-                + "."
-            )
+    return hints
+
+
+def guidance(data, note, plan):
+    """Point to observable mismatches without inventing new requirements."""
+    contract = data["public_contract"]
+    target = _signature(note.signature)
+    hints = []
+    operation = getattr(plan, "operation", None)
+    if operation:
+        hints.append(operation.instructions())
+        for name in data.get("required", []):
+            hints.append(f"Call the existing {name} helper and use its result.")
+        hints.extend(f"Check {e.given} => {e.expected}." for e in operation.boundaries)
+    hints.extend(_selection_hints(data, plan, target, operation))
+    if not operation and data["uncalled"]:
+        hints.append(
+            "No direct call to these available helpers was found. Reuse those required "
+            "by the plan instead of duplicating them: "
+            + ", ".join(data["uncalled"])
+            + "."
+        )
+    hints.extend(_order_hints(data, contract, operation))
+    hints.extend(_string_hints(data, target))
     if not hints:
         return None
     hints.extend([*plan.steps, plan.invariant])
@@ -185,9 +210,10 @@ def _review(folder, summary, binding, styles=("guided",)):
 
 
 def supervise(
-    git, binding, out, *, limit, session_factory, policy="guided", resume=None, reply=None, **options
+    git, binding, out, *, limit, session_factory, policy="guided", **options
 ):
     """Each continuation keeps the original admission, budget per run and independent checks."""
+    resume, reply = options.pop("resume", None), options.pop("reply", None)
     design = getattr(binding, "design", None)
     if not design or design.mode != "focused" or not design.worker:
         raise ValueError(

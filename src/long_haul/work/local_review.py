@@ -6,6 +6,7 @@ import ast
 import re
 import tempfile
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import Field
@@ -96,15 +97,7 @@ def _vague(annotation):
     return any(_vague(child) for child in ast.iter_child_nodes(annotation))
 
 
-def _shape(source, text):
-    fn = _declared(text)
-    if not fn or not fn.returns:
-        return "supply a typed signature including the return shape"
-    args = [node for node in ast.walk(fn.args) if isinstance(node, ast.arg)]
-    if any(not arg.annotation for arg in args):
-        return "annotate every input shape"
-    if any(_vague(node) for node in [fn.returns, *(arg.annotation for arg in args)]):
-        return "specify concrete types and the element shapes of containers"
+def _annotation_conflict(source, fn, args):
     actual = {
         n.arg: ast.unparse(n.annotation)
         for n in ast.walk(source.args)
@@ -117,6 +110,19 @@ def _shape(source, text):
         return "input annotations conflict with the pinned function"
     if source.returns and ast.unparse(source.returns) != ast.unparse(fn.returns):
         return "return annotation conflicts with the pinned function"
+
+
+def _shape(source, text):
+    fn = _declared(text)
+    if not fn or not fn.returns:
+        return "supply a typed signature including the return shape"
+    args = [node for node in ast.walk(fn.args) if isinstance(node, ast.arg)]
+    if any(not arg.annotation for arg in args):
+        return "annotate every input shape"
+    if any(_vague(node) for node in [fn.returns, *(arg.annotation for arg in args)]):
+        return "specify concrete types and the element shapes of containers"
+    if issue := _annotation_conflict(source, fn, args):
+        return issue
     if not _same_function(source, fn):
         return "signature disagrees with the pinned function"
     return None
@@ -154,10 +160,7 @@ _BOUNDARIES = (
 )
 
 
-def _issues(fn, leaf, task, note):
-    if not fn:
-        yield "preparation needs one top-level Python function body per slot"
-        return
+def _public_issues(fn, leaf, note):
     if leaf.behavior and (public := _declared(leaf.behavior.interface)):
         if not _same_function(fn, public):
             yield "public interface disagrees with the pinned function"
@@ -173,6 +176,13 @@ def _issues(fn, leaf, task, note):
             and (issue := _shape(public, note.signature))
         ):
             yield "public interface: " + issue
+
+
+def _issues(fn, leaf, task, note):
+    if not fn:
+        yield "preparation needs one top-level Python function body per slot"
+        return
+    yield from _public_issues(fn, leaf, note)
     if note:
         yield from filter(
             None, (_shape(fn, note.signature), _check_examples(leaf, note))
@@ -248,9 +258,8 @@ def enrich(project, queue, leaves):
         task.contract.context += "\n" + "\n".join(lines)
 
 
-def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | None, design: Path | None = None,
-            worker_profile: Path | WorkerProfile | None = None, *, suggest_boundaries=None, boundary_answers=None):
-    from .local_project import Project, compile_project
+def _review_input(admission, clarifications, design, worker_profile, boundary_answers):
+    from .local_project import Project
 
     raw = load_record(admission)
     if clarifications:
@@ -269,6 +278,24 @@ def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | N
         from .local_boundaries import approve
 
         project = approve(project, load_record(boundary_answers))
+    return raw, project
+
+
+@dataclass(frozen=True)
+class Preparation:
+    clarifications: Path | None = None
+    design: Path | None = None
+    worker_profile: Path | WorkerProfile | None = None
+    suggest_boundaries: int | None = None
+    boundary_answers: Path | None = None
+
+
+def prepare(git, admission: Path, kit: Path, out: Path, options: Preparation):
+    from .local_project import compile_project
+
+    raw, project = _review_input(
+        admission, options.clarifications, options.design, options.worker_profile, options.boundary_answers
+    )
     git.require_commit(project.revision)
     if kit.resolve().is_relative_to(git.repo):
         raise ValueError("trusted kit must be outside the project")
@@ -280,7 +307,7 @@ def prepare(git, admission: Path, kit: Path, out: Path, clarifications: Path | N
         root = Path(tmp)
         git.materialize(project.revision, root)
         _, queue, _, _ = compile_project(
-            root, project, kit, report=report, suggest_boundaries=suggest_boundaries
+            root, project, kit, report=report, suggest_boundaries=options.suggest_boundaries
         )
         _validate(git, project, queue)
     if project.design and project.design.worker:

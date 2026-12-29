@@ -156,9 +156,7 @@ def _module(path):
     return path[:-3].replace("/", ".")
 
 
-def public_check(path, name, examples, signature=None, *, required=(), source=None, independent=False):
-    """Compile literal checks and optionally observe required helper calls."""
-    module = _module(path)
+def _literal_cases(examples, signature, name):
     cases = []
     outcomes = {}
     params = _definition(signature).args if signature else None
@@ -186,6 +184,13 @@ def public_check(path, name, examples, signature=None, *, required=(), source=No
         ast.literal_eval(repr(cases))
     except (ValueError, RecursionError, SyntaxError) as exc:
         raise ValueError("example values must round-trip as finite literals") from exc
+    return cases
+
+
+def public_check(path, name, examples, signature=None, *, required=(), source=None, independent=False):
+    """Compile literal checks and optionally observe required helper calls."""
+    module = _module(path)
+    cases = _literal_cases(examples, signature, name)
     script = f"""from importlib import import_module
 from ast import literal_eval
 function = getattr(import_module({module!r}), {name!r})
@@ -303,6 +308,54 @@ def _use_function(root, task, signature, *, optional=False):
         )
 
 
+def _apply_plan(project, key, task, root):
+    task._plan_first = project.design.mode == "plan-first"
+    plan = project.design.tasks[key]
+    task._worker = project.design.worker
+    if task._worker and task._worker.staged and len(plan.steps) > 1:
+        width = (len(plan.steps) + 2) // 3
+        task._stages = tuple(
+            " ".join(plan.steps[i : i + width]) for i in range(0, len(plan.steps), width)
+        )
+    if plan.output != "body":
+        _use_function(root, task, project.clarifications[key].signature,
+                      optional=plan.output == "body-or-function")
+    task.contract.context += "\n" + "\n".join(
+        [
+            "State: " + plan.state,
+            *[f"{i}. {s}" for i, s in enumerate(plan.steps, 1)],
+            "Invariant: " + plan.invariant,
+        ]
+    )
+    return plan
+
+
+def _apply_operation(project, key, task, leaf, functions, examples):
+    required = []
+    if operation := project.design.tasks[key].operation:
+        if set(operation.requires) - (functions.keys() - {key}):
+            raise ValueError("required helper must be a direct prerequisite")
+        if {e.case for e in operation.boundaries} - set(leaf.tests):
+            raise ValueError("boundary case is not owned by its task")
+        required = [functions[k] for k in operation.requires]
+        lines = operation.describe(project.clarifications[key].signature, project.clarifications)
+        lines.append(operation.instructions())
+        lines.extend(f"Call {symbol} from {path}." for path, symbol in required)
+        lines.extend(f"Boundary {e.case}: {e.given} => {e.expected}" for e in operation.boundaries)
+        task.contract.context += "\n" + "\n".join(lines)
+        examples.extend(operation.boundaries)
+    return required
+
+
+def _visible_functions(project, key, name, queue, leaves, parents):
+    direct = {name + "/" + k for k in leaves[key].parents}
+    visible = [key] + [
+        k for k in queue if k in direct or k.partition("/")[0] in parents[name]
+    ]
+    functions = {k: _function(project, k) for k in visible}
+    return visible, functions
+
+
 def attach(project, queue, leaves, cases, traces, root):
     if project.design.tasks.keys() != queue.keys():
         raise ValueError("design must cover the exact admitted tasks")
@@ -311,46 +364,14 @@ def attach(project, queue, leaves, cases, traces, root):
     public = []
     for key, task in queue.items():
         name = task.contract.mission_id
-        direct = {name + "/" + k for k in leaves[key].parents}
-        visible = [key] + [
-            k for k in queue if k in direct or k.partition("/")[0] in parents[name]
-        ]
-        functions = {k: _function(project, k) for k in visible}
+        visible, functions = _visible_functions(project, key, name, queue, leaves, parents)
         task._functions = list(functions.values())
-        task._plan_first = project.design.mode == "plan-first"
-        plan = project.design.tasks[key]
-        task._worker = project.design.worker
-        if task._worker and task._worker.staged and len(plan.steps) > 1:
-            width = (len(plan.steps) + 2) // 3
-            task._stages = tuple(
-                " ".join(plan.steps[i : i + width]) for i in range(0, len(plan.steps), width)
-            )
-        if plan.output != "body":
-            _use_function(root, task, project.clarifications[key].signature,
-                          optional=plan.output == "body-or-function")
-        task.contract.context += "\n" + "\n".join(
-            [
-                "State: " + plan.state,
-                *[f"{i}. {s}" for i, s in enumerate(plan.steps, 1)],
-                "Invariant: " + plan.invariant,
-            ]
-        )
+        plan = _apply_plan(project, key, task, root)
         examples = list(project.clarifications[key].examples)
         if leaves[key].behavior:
             examples.extend(leaves[key].behavior.examples)
-        required = []
-        if operation := plan.operation:
-            if set(operation.requires) - set(visible[1:]):
-                raise ValueError("required helper must be a direct prerequisite")
-            if {e.case for e in operation.boundaries} - set(leaves[key].tests):
-                raise ValueError("boundary case is not owned by its task")
-            required = [functions[k] for k in operation.requires]
-            lines = operation.describe(project.clarifications[key].signature, project.clarifications)
-            lines.append(operation.instructions())
-            lines.extend(f"Call {symbol} from {path}." for path, symbol in required)
-            lines.extend(f"Boundary {e.case}: {e.given} => {e.expected}" for e in operation.boundaries)
-            task.contract.context += "\n" + "\n".join(lines)
-            examples.extend(operation.boundaries)
+        operation = plan.operation
+        required = _apply_operation(project, key, task, leaves[key], functions, examples)
         task._review_inputs = {
             "helpers": [project.clarifications[k].signature for k in visible[1:]],
             "examples": [example.model_dump() for example in examples],

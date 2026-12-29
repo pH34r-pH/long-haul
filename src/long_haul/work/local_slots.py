@@ -98,7 +98,7 @@ class BoundSlot:
         return CandidateEdits(edits=[edit]).model_dump()
 
 
-def resolve_slot(spec: Slot, core: list[Source]) -> BoundSlot:
+def _slot_source(spec, core):
     sources = [s.text for s in core if s.label == spec.path]
     if len(sources) != 1:
         raise ValueError("slot requires one complete file in core")
@@ -108,6 +108,11 @@ def resolve_slot(spec: Slot, core: list[Source]) -> BoundSlot:
     lines = text.replace("\r\n", "\n").split("\n")
     if lines[-1] == "":
         lines.pop()
+    return text, lines
+
+
+def resolve_slot(spec: Slot, core: list[Source]) -> BoundSlot:
+    text, lines = _slot_source(spec, core)
     if isinstance(spec, IntegerSlot):
         if not spec.path.casefold().endswith(".py"):
             raise ValueError("integer slots require Python source")

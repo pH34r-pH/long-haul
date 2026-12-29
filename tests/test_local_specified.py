@@ -3,7 +3,6 @@
 import json
 import os
 import shutil
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -140,7 +139,7 @@ def test_stale_span_and_checker_overlap_are_rejected(sample, tmp_path):
         ("return (grams + 249) // 250", "return min(180, 40 + 17 * units(grams)) if grams else 0", 2),
     ],
 )
-def test_pinned_kit_chain_and_evidence(sample, tmp_path, first, second, completed):
+def test_pinned_kit_chain_and_evidence(sample, tmp_path, first, second, completed, scripted_session):
     root, binding = sample
     regression = completed == -1
     if regression:
@@ -151,21 +150,8 @@ def test_pinned_kit_chain_and_evidence(sample, tmp_path, first, second, complete
     git = pin(root, binding)
     (root / "check1.py").write_text("raise AssertionError('dirty source')")
     replies = iter([first, second])
-    prompts = []
 
-    class Session:
-        def prepare(self, messages):
-            prompts.append(json.dumps(messages))
-            return "prompt", 90
-
-        def complete(self, *args, **kwargs):
-            reply = next(replies)
-            assert reply is not None
-            return json.dumps({"replacement": reply}), {"generated_tokens": 12}
-
-    @contextmanager
-    def session(*args):
-        yield Session()
+    session, prompts = scripted_session(replies)
 
     out = tmp_path / "output"
     out.mkdir()
@@ -189,7 +175,7 @@ def test_pinned_kit_chain_and_evidence(sample, tmp_path, first, second, complete
 @pytest.mark.skipif(
     not KIT or os.name != "nt" or not shutil.which("git"), reason="Needs Windows, Git and trusted kit"
 )
-def test_cli_repairs_with_case_id_only(sample, tmp_path, monkeypatch):
+def test_cli_repairs_with_case_id_only(sample, tmp_path, monkeypatch, scripted_session):
     import argparse
 
     from long_haul import local_cli
@@ -203,19 +189,8 @@ def test_cli_repairs_with_case_id_only(sample, tmp_path, monkeypatch):
     replies = iter(
         ["return 0", "return (grams + 249) // 250", "return min(180, 40 + 17 * units(grams)) if grams else 0"]
     )
-    prompts = []
 
-    class Session:
-        def prepare(self, messages):
-            prompts.append(json.dumps(messages))
-            return "prompt", 90
-
-        def complete(self, *args, **kwargs):
-            return json.dumps({"replacement": next(replies)}), {"generated_tokens": 12}
-
-    @contextmanager
-    def session(**kwargs):
-        yield Session()
+    session, prompts = scripted_session(replies)
 
     monkeypatch.setattr(local_llama, "local_completion", session)
     parser = argparse.ArgumentParser()
@@ -303,11 +278,10 @@ def test_answer_or_guidance_required():
 @pytest.mark.skipif(
     not KIT or os.name != "nt" or not shutil.which("git"), reason="Needs Windows, Git and trusted kit"
 )
-def test_duplicate_escalation_and_rechecked_continuation(sample, tmp_path):
+def test_duplicate_escalation_and_rechecked_continuation(sample, tmp_path, scripted_session):
     root, binding = sample
     git = pin(root, binding)
     binding.budget.max_attempts = 3
-    prompts = []
     replies = iter(
         [
             "return (grams+249)//250",
@@ -317,17 +291,7 @@ def test_duplicate_escalation_and_rechecked_continuation(sample, tmp_path):
         ]
     )
 
-    class Session:
-        def prepare(self, messages):
-            prompts.append(json.dumps(messages))
-            return "prompt", 90
-
-        def complete(self, *args, **kwargs):
-            return json.dumps({"replacement": next(replies)}), {"generated_tokens": 12}
-
-    @contextmanager
-    def session(*args):
-        yield Session()
+    session, prompts = scripted_session(replies)
 
     def run(name, audience="agent", **kwargs):
         dest = tmp_path / name

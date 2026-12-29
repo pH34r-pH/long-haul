@@ -164,7 +164,6 @@ def test_guidance_only_continuation_bounds_and_receipts(
 ):
 
     from long_haul.work import local_supervision as review
-    from long_haul.work.local_handoff import digest
 
     def binding_note():
         return SimpleNamespace(signature="pick(xs: list[str]) -> str")
@@ -230,6 +229,12 @@ def test_guidance_only_continuation_bounds_and_receipts(
     assert len(seen) == rounds + 1
     assert result["review_round"] == rounds
     assert "PRIVATE" not in (seen[0] / "review.json").read_text()
+    _check_wait_receipt(tmp_path, seen, result)
+
+
+def _check_wait_receipt(tmp_path, seen, result):
+    from long_haul.work.local_handoff import digest
+
     local_job._publish(tmp_path / "job.json", {"job_id": "j"})
     code = int(result["disposition"] != "ACCEPTED")
     local_job._publish(

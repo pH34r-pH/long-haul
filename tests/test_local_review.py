@@ -91,6 +91,60 @@ def test_shared_file_rejects_overlapping_ranges(raw):
         Project.model_validate(raw)
 
 
+def _check_boundary_review(run, tmp_path, raw, capsys):
+    assert (
+        run(
+            "ideas",
+            "--clarifications",
+            str(ROOT / "project-clarifications.json"),
+            "--suggest-boundaries",
+            "3",
+        )
+        == 0
+    )
+    ideas = tmp_path / "ideas"
+    draft = load_record(ideas / "boundary-review.json")
+    assert draft["revision"] == raw["revision"]
+    assert (
+        draft["admission_sha256"]
+        == load_record(ideas / "review.json")["admission_sha256"]
+    )
+    assert 0 < len(draft["tasks"]["capture/T002"]) <= 3
+    assert (ideas / "prepared.json").read_bytes() == (
+        tmp_path / "ready/prepared.json"
+    ).read_bytes()
+    design = load_record(ROOT / "project-design.json")
+    design["tasks"]["capture/T001"]["operation"] = {
+        "kind": "format",
+        "order": "irrelevant",
+        "boundaries": [{"case": "CASE-001", "given": "'  '", "expected": "''"}],
+    }
+    file = tmp_path / "design.json"
+    file.write_text(json.dumps(design))
+    args = [
+        "--clarifications",
+        str(ROOT / "project-clarifications.json"),
+        "--design",
+        str(file),
+    ]
+    assert run("draft", *args, "--suggest-boundaries", "3") == 0
+    answer = tmp_path / "draft/boundary-review.json"
+    sheet = load_record(answer)
+    assert run("unanswered", *args, "--boundary-answers", str(answer)) == 2
+    assert "no approved" in capsys.readouterr().err
+    case = sheet["tasks"]["capture/T001"][0]
+    case["expected"] = repr(" ".join(ast.literal_eval(case["given"])[0].split()))
+    answer.write_text(json.dumps(sheet))
+    assert run("approved", *args, "--boundary-answers", str(answer)) == 0
+    ready = load_record(tmp_path / "approved/prepared.json")
+    checked = ready["design"]["tasks"]["capture/T001"]["operation"]["boundaries"]
+    assert checked[-1] == {k: case[k] for k in ("given", "case", "expected")}
+    sheet["admission_sha256"] = "wrong"
+    answer.write_text(json.dumps(sheet))
+    assert run("stale", *args, "--boundary-answers", str(answer)) == 2
+    assert "admission" in capsys.readouterr().err
+
+
 @pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 @pytest.mark.parametrize("newline", ["\r\n", "\n"])
 def test_shift_is_bounded_by_original_receipt(tmp_path, newline):
@@ -197,57 +251,7 @@ def test_text_only_cli_and_prepared_execution_checks(tmp_path, raw, capsys):
     assert not (tmp_path / "ready/boundary-review.json").exists()
     p = read_admission(tmp_path / "ready/prepared.json")
     if importlib.util.find_spec("hypothesis"):
-        assert (
-            run(
-                "ideas",
-                "--clarifications",
-                str(ROOT / "project-clarifications.json"),
-                "--suggest-boundaries",
-                "3",
-            )
-            == 0
-        )
-        ideas = tmp_path / "ideas"
-        draft = load_record(ideas / "boundary-review.json")
-        assert draft["revision"] == raw["revision"]
-        assert (
-            draft["admission_sha256"]
-            == load_record(ideas / "review.json")["admission_sha256"]
-        )
-        assert 0 < len(draft["tasks"]["capture/T002"]) <= 3
-        assert (ideas / "prepared.json").read_bytes() == (
-            tmp_path / "ready/prepared.json"
-        ).read_bytes()
-        design = load_record(ROOT / "project-design.json")
-        design["tasks"]["capture/T001"]["operation"] = {
-            "kind": "format",
-            "order": "irrelevant",
-            "boundaries": [{"case": "CASE-001", "given": "'  '", "expected": "''"}],
-        }
-        file = tmp_path / "design.json"
-        file.write_text(json.dumps(design))
-        args = [
-            "--clarifications",
-            str(ROOT / "project-clarifications.json"),
-            "--design",
-            str(file),
-        ]
-        assert run("draft", *args, "--suggest-boundaries", "3") == 0
-        answer = tmp_path / "draft/boundary-review.json"
-        sheet = load_record(answer)
-        assert run("unanswered", *args, "--boundary-answers", str(answer)) == 2
-        assert "no approved" in capsys.readouterr().err
-        case = sheet["tasks"]["capture/T001"][0]
-        case["expected"] = repr(" ".join(ast.literal_eval(case["given"])[0].split()))
-        answer.write_text(json.dumps(sheet))
-        assert run("approved", *args, "--boundary-answers", str(answer)) == 0
-        ready = load_record(tmp_path / "approved/prepared.json")
-        checked = ready["design"]["tasks"]["capture/T001"]["operation"]["boundaries"]
-        assert checked[-1] == {k: case[k] for k in ("given", "case", "expected")}
-        sheet["admission_sha256"] = "wrong"
-        answer.write_text(json.dumps(sheet))
-        assert run("stale", *args, "--boundary-answers", str(answer)) == 2
-        assert "admission" in capsys.readouterr().err
+        _check_boundary_review(run, tmp_path, raw, capsys)
     _, tasks, _, _ = compile_project(ROOT / "project", p, Path(KIT))
     text = tasks["agenda/T001"].contract.context
     assert "Available interface: collect(records:" in text and "Zero admits" in text

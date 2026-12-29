@@ -23,6 +23,13 @@ class DocumentationArtifactTests(unittest.TestCase):
         self.assertEqual([], check_paths(Path("."), [("A", "evidence/run/result.json")]))
         self.assertEqual([], check_paths(Path("."), [("A", "results/run/receipt.txt")]))
 
+    def test_specification_fixture_build_inputs_are_exact(self):
+        for allowed in ("project/build/capture/plan.md", "specified/build/execution-contract.yaml"):
+            self.assertEqual([], check_paths(Path("."), [("A", "tests/fixtures/" + allowed)]))
+        for denied in ("project/build/capture/cache.md", "other/build/capture/plan.md",
+                       "specified/build/freight/compiled.py", "project/build/other/tests.md"):
+            self.assertTrue(check_paths(Path("."), [("A", "tests/fixtures/" + denied)]))
+
     def test_allows_only_living_specification_files_under_build(self):
         for name in ("plan", "tests", "tasks"):
             self.assertEqual([], check_paths(Path("."), [("A", f"build/work-checkpoints/{name}.md")]))

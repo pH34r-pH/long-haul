@@ -141,6 +141,10 @@ def wait(folder: Path, timeout: int | None):
         exited = _wait_for_pid(job["pid"], job["created"], timeout)
         if not marker.exists():
             return (2, {**job, "state": "INTERRUPTED"}) if exited else (3, _running(folder, job))
+    return _finished(folder, job, marker)
+
+
+def _finished(folder, job, marker):
     final = load_record(marker)
     if final["job_id"] != job["job_id"]:
         raise ValueError("worker receipt belongs to another job")
