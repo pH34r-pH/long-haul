@@ -41,7 +41,9 @@ def test_distinguishing_examples_are_public_and_scoped():
             Path(os.environ["SPECIFIED_DEVELOPMENT_KIT"]),
         )[1][key]
 
+    plan["candidates"] = "adaptive"
     task = compile_now()
+    assert task._adaptive
     assert task._compare and sample in task._review_inputs["examples"]
     assert "extra input" in task._scripts["@public/" + key]
     assert "extra input" not in task.contract.context
@@ -81,9 +83,11 @@ def test_fresh_seed_is_scoped_to_request():
         (["fail", "fail", "unknown"], None),
     ],
 )
-def test_compare_candidates(tmp_path, monkeypatch, answers, winner):
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_compare_candidates(tmp_path, monkeypatch, answers, winner, adaptive):
     task = Record(
         _compare=True,
+        _adaptive=adaptive,
         _functions=[("x.py", "f")],
         _scripts={},
         model_dump=lambda **kw: {},
@@ -146,7 +150,11 @@ def test_compare_candidates(tmp_path, monkeypatch, answers, winner):
         stop_on_repeat=True,
         include_check_details=False,
     )
-    assert len(seen) == len(answers)
+    if adaptive and winner == 2:
+        assert len(seen) == 2 and not (tmp_path / "attempt-3").exists()
+        assert result["selection"]["independent_skipped"] == "repair_passed"
+    else:
+        assert len(seen) == len(answers)
     assert trees == ([f"c{winner}"] if winner else [])
     assert result["selection"]["winner"] == winner
     assert json.loads((tmp_path / "result.json").read_text()) == result

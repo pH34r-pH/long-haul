@@ -17,6 +17,10 @@ from .work.local_context import MODES
 def add_commands(parent) -> None:
     local = parent.add_parser("local", help="implement and evaluate a local task on Windows")
     sub = local.add_subparsers(dest="action", required=True)
+    usage = sub.add_parser("usage", help="read task or plan usage without launching a worker")
+    usage.add_argument("--run", type=Path, required=True)
+    usage.add_argument("--input-per-million", help="hypothetical USD per million local input tokens")
+    usage.add_argument("--output-per-million", help="hypothetical USD per million local output tokens")
     review = sub.add_parser("prepare", help="inspect a pinned project and prepare an owner-reviewable admission")
     boundaries = review.add_mutually_exclusive_group()
     boundaries.add_argument("--boundary-answers", type=Path,
@@ -140,6 +144,15 @@ def _inspect(args, out):
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.action == "usage":
+        from .work.local_usage import report
+
+        try:
+            print(json.dumps(report(args.run, args.input_per_million, args.output_per_million), indent=2))
+        except (OSError, ValueError) as error:
+            print(f"long-haul local usage: {error}", file=sys.stderr)
+            return 2
+        return 0
     if os.name != "nt" and args.action != "prepare":
         print("long-haul local currently requires native Windows", file=sys.stderr)
         return 2

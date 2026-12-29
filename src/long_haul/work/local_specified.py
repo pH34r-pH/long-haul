@@ -30,6 +30,7 @@ from .local_executor import (
 from .local_git import LocalGit, windows_path
 from .local_handoff import Audience, Behavior, Reply, Review, continuation, digest
 from .local_slots import Slot
+from .local_usage import measure
 
 TaskId = Annotated[str, Field(pattern=r"^T[0-9]{3}$")]
 
@@ -413,7 +414,7 @@ def run_plan(git: LocalGit, binding: Admission | Project, out: Path, *, kit: Pat
     resume, reply, audience = settings.resume, settings.reply, settings.audience
     record_review_inputs = settings.record_review_inputs
     base, summary, validators = _begin(git, binding, kit, out, resume, reply)
-    with tempfile.TemporaryDirectory(prefix="long-haul-spec-") as tmp:
+    with measure(out, "plan", summary), tempfile.TemporaryDirectory(prefix="long-haul-spec-") as tmp:
         root = Path(tmp)
         git.materialize(base, root)
         final_checks, task_checks = {}, {}

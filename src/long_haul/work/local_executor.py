@@ -27,6 +27,7 @@ from .local_repair import counterexample, fingerprint
 from .local_scaffold import Grouped
 from .local_slots import Slot, resolve_slot
 from .local_tools import CandidateEdits
+from .local_usage import measure
 from .local_worker import WorkerProfile
 
 
@@ -45,6 +46,7 @@ class LocalTask(BaseModel):
     _worker: WorkerProfile | None = PrivateAttr(None)
     _clarify: bool = PrivateAttr(False)
     _compare: bool = PrivateAttr(False)
+    _adaptive: bool = PrivateAttr(False)
     _solution: object | None = PrivateAttr(None)
     _references: tuple = PrivateAttr(())
     _scaffold: Grouped | None = PrivateAttr(None)
@@ -324,20 +326,31 @@ def selected_attempt(result):
 def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_factory,
              **options) -> dict:
     policy = _AttemptPolicy(**options)
-    base, contract, entries = _admit_task(git, task)
-    initial_context = context = _task_context(git, task, entries)
-    mode = resolve_mode(mode, context.slot)
+    admitted = _admit_task(git, task)
+    base, contract, entries = admitted
+    initial_context = _task_context(git, task, entries)
+    mode = resolve_mode(mode, initial_context.slot)
     out.mkdir(parents=True, exist_ok=True)
     _json(out / "task.json", task.model_dump(mode="json"))
     deadline = time.monotonic() + contract.budget.wall_seconds
-    attempts = []
-    rejected = set()
-    summary = {"contract": contract.contract_id, "base_commit": base, "attempts": attempts,
+    summary = {"contract": contract.contract_id, "base_commit": base, "attempts": [],
                "disposition": WorkDisposition.INCOMPLETE.value}
     _json(out / "result.json", summary)
+    with measure(out, "task", summary):
+        return _attempts(git, task, out, mode, session_factory, policy, initial_context, admitted, deadline, summary)
+
+
+def _attempts(git, task, out, mode, session_factory, policy, initial_context, admitted, deadline, summary):
+    _, contract, entries = admitted
+    context = initial_context
+    attempts = summary["attempts"]
+    rejected = set()
     compare = getattr(task, "_compare", False) and policy.supplied is None
+    adaptive = compare and getattr(task, "_adaptive", False)
     if compare:
         summary["selection"] = {"winner": None, "candidates": []}
+        if adaptive:
+            summary["selection"]["policy"] = "adaptive"
     limit = min(3, contract.budget.max_attempts) if compare else contract.budget.max_attempts
     for index in range(1, limit + 1):
         if time.monotonic() >= deadline:
@@ -397,6 +410,9 @@ def run_task(git: LocalGit, task: LocalTask, out: Path, *, mode: str, session_fa
                 summary["selection"]["winner"] = index
         summary.update(disposition=result.disposition.value, candidate_commit=commit)
         _json(out / "result.json", summary)
+        if adaptive and index == 2 and accepted:
+            summary["selection"]["independent_skipped"] = "repair_passed"
+            break
         if compare and index > 1:
             continue
         if accepted:

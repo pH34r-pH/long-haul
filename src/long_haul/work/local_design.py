@@ -140,7 +140,7 @@ class Reference(_Record):
 
 
 class Algorithm(_Record):
-    candidates: Literal["serial", "compare"] = "serial"
+    candidates: Literal["serial", "compare", "adaptive"] = "serial"
     selection_examples: list[Example] = Field(default_factory=list, max_length=16)
     rules: OutputRules | None = None
     references: list[Reference] = Field(default_factory=list, max_length=8)
@@ -459,7 +459,8 @@ def attach(project, queue, leaves, cases, traces, root):
             examples.extend(leaves[key].behavior.examples)
         operation = plan.operation
         required = _apply_operation(project, key, task, leaves[key], functions, examples)
-        task._compare = plan.candidates == "compare"
+        task._compare = plan.candidates in ("compare", "adaptive")
+        task._adaptive = plan.candidates == "adaptive"
         if task._compare and task.contract.budget.max_attempts < 3:
             raise ValueError("candidate comparison requires a budget of at least three attempts")
         if {e.case for e in plan.selection_examples} - set(leaves[key].tests):

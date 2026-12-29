@@ -19,6 +19,7 @@ from .local_retrieval import Source, excerpt, select_passages
 from .local_scaffold import Grouped
 from .local_slots import BoundSlot, IntegerAnswer, Replacement
 from .local_tools import Calculation, CandidateEdits, calculate, edit_schema
+from .local_usage import complete
 
 if TYPE_CHECKING:
     from .local_scaffold_review import Solution
@@ -125,7 +126,7 @@ def _budgeted_completion(session, max_tokens: int | None, calls: list[dict], aud
             if allowance <= 0:
                 raise ValueError("the attempt's generation budget is exhausted")
             options["max_output"] = allowance
-        reply, timing = session.complete(prompt, count, **options)
+        reply, timing = complete(session, prompt, count, **options)
         if max_tokens is not None:
             max_tokens -= timing["generated_tokens"]
         calls.append({"phase": phase, "input_budget": limit, "input_tokens": count, **timing})

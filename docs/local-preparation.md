@@ -618,7 +618,7 @@ to review.
 
 ## Compare candidates after a failed draft
 
-A reviewed Python task can set "candidates" to "compare" in its design plan.
+A reviewed Python task can set "candidates" to "adaptive" or "compare".
 Set the feature budget's max_attempts to at least three. The default remains
 "serial". A comparison uses at most three proposals within the same wall
 deadline and per-attempt token limit.
@@ -628,7 +628,11 @@ deadline and per-attempt token limit.
 2. After an observed failure, request a repair with the normal public feedback.
 3. Request an independent draft from the original context with seed 84 in
    place of the default 83. It sees neither rejected code nor repair feedback.
-   This comparison still runs if the repair passes and time remains.
+   Adaptive mode skips this call after a passing repair and records
+   independent_skipped as repair_passed. It still tries an independent
+   draft after a failed, malformed, duplicate or declined repair when time
+   remains. Compare mode samples the independent draft even after success
+   so a reviewer can inspect disagreement.
 
 All distinct proposals start at the same base revision. The first candidate
 to pass every required public check wins. A duplicate, malformed answer,
@@ -644,7 +648,7 @@ with the following fields added to the task plan.
 
 ~~~json
 {
-  "candidates": "compare",
+  "candidates": "adaptive",
   "selection_examples": [
     {"case": "CASE-001", "given": "' a    b '", "expected": "'a b'"}
   ]
@@ -661,3 +665,42 @@ The task's result.json retains chronological attempts and a selection record
 with candidate statuses and the winning attempt number, or null if none
 passed. Use candidate_commit and the selected receipt for downstream evidence.
 The final attempt can disagree with the winner.
+
+## Measure local work and model an API price
+
+Local tasks and plans write usage.json in their output folders. Read one
+record offline with the following command. The two example rates are
+illustrative USD amounts per million tokens. Omit both to see raw counts.
+
+~~~console
+long-haul local usage --run RUN_DIRECTORY --input-per-million 2 --output-per-million 10
+~~~
+
+The plan includes its tasks. Sum distinct plan invocations across reviews
+and resumptions, never the plan and its children together. A task verdict
+covers public evaluation. Use the plan verdict and verification receipt
+for end-to-end success, including private checks. The counters are local
+observations and have no role in acceptance.
+
+- Calls count completion requests including retries, discarded drafts and
+  failed calls. Input tokens cover rendered local prompts. Generated tokens
+  count reported output. A missing output count increments unmetered_calls
+  and leaves same_token_api_usd null. A deterministic answer needs no call.
+- Completion seconds cover the completion calls. Wall seconds cover execution
+  after admission, including checks and any worker startup inside that span.
+  A shared worker may load only on the first run. These times overlap.
+- The report contains aggregate counters, without prompts or generated code.
+  The price scenario multiplies local counts by the supplied input and output
+  rates. It assumes no cache discount, extra reasoning tokens or tool charges.
+  Different tokenizers and different implementation strategies can materially
+  change API consumption.
+
+For an actual savings study, freeze identical starting revisions, task
+definitions, budgets and checks for both systems. Retain the provider model,
+dated price schedule, actual billed token classes and tool charges. Measure
+idle-adjusted energy over each local run and multiply kWh by the local
+tariff. Report hardware amortization, operator time and paid escalations
+separately. Include failures and retries in total cost. Divide by verified
+project completions and report completion rate and latency alongside it.
+Only compare savings at comparable delivered quality. With no verified
+completion the cost per success is undefined.
