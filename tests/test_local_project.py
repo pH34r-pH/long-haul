@@ -356,6 +356,7 @@ def test_independent_gate_rewinds_then_rechecks_and_binds_receipt(project, tmp_p
     with pytest.raises(FileNotFoundError):
         local_job.wait(tmp_path, 0)
 
+
 def _check_private_evidence(tmp_path, folder, result):
     from long_haul.work.local_handoff import load_record
 

@@ -391,14 +391,13 @@ def _record_public(root, gaps, trace, hashes, result, previous, dest):
     report = gaps.build_report(root, evidence, previous)
     _json(dest / "evidence.json", evidence)
     _json(dest / "gaps.json", report)
-    return report
+    return report, evidence
 
 
-def _localize(summary, trace, result, order):
+def _localize(summary, trace, evidence, order):
     from .local_design import localize
 
-    observations = result["attempts"][-1]["evidence"] if result["attempts"] else []
-    failed = [item["predicate_id"] for item in observations if item["state"] == "FAIL"]
+    failed = [k for k, v in (evidence["results"] or {}).get("cases", {}).items() if v == "fail"]
     summary["localization"] = localize(trace, failed, order)
 
 
@@ -439,10 +438,10 @@ def run_plan(git: LocalGit, binding: Admission | Project, out: Path, *, kit: Pat
                 return _escalate(
                     out, summary, binding, validators, key, answers, {"stop_reason": "execution_error"}
                 )
-            previous = _record_public(root, gaps, trace, hashes, result, previous, dest)
+            previous, evidence = _record_public(root, gaps, trace, hashes, result, previous, dest)
             summary.update(disposition=result["disposition"], last_task=key, gaps=previous["gaps"])
             if result["disposition"] != "ACCEPTED":
-                _localize(summary, trace, result, [*answers, key])
+                _localize(summary, trace, evidence, [*answers, key])
                 return _escalate(out, summary, binding, validators, key, answers, result)
             if key in task_checks:
                 from .local_adversarial import check_task

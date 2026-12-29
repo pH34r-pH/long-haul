@@ -95,11 +95,15 @@ def test_unobserved_or_unrelated_results_are_not_positive_evidence(sample):
         "commit": "abc",
         "evidence": [
             {"predicate_id": "CASE-001", "state": "PASS", "artifact_fingerprint": "git:other"},
+            {"predicate_id": "CASE-002", "state": "FAIL", "artifact_fingerprint": "git:other"},
             {"predicate_id": "CASE-002", "state": "UNKNOWN", "artifact_fingerprint": "git:abc"},
         ],
     }
     evidence = sd._evidence(binding, graph, {}, TRACES, {"attempts": [attempt]})
     assert evidence["results"]["cases"] == {}
+    summary = {}
+    sd._localize(summary, evidence, evidence, list(evidence["tasks"]))
+    assert summary["localization"]["retry_from"] is None
 
 
 def pin(root, binding):
