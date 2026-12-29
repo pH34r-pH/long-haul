@@ -201,3 +201,19 @@ def test_malformed_response_preserves_usage_without_raw_answer(tmp_path):
     audit = (tmp_path / "generation-error.json").read_text()
     assert "secret" not in audit and hashlib.sha256(raw.encode()).hexdigest() in audit
     assert '"generated_tokens": 3' in audit
+
+
+def test_clarification_requests_do_not_suggest_a_literal_placeholder():
+    from long_haul.work.local_reasoner import SessionReasoner
+
+    def ask(phase, messages, budget, schema):
+        system = messages[0]["content"]
+        assert '"abstain":"question"' not in system
+        assert "specific question" in system
+        assert schema["oneOf"][-1] == Abstain.model_json_schema()
+        return '{"abstain":"Should blank fields be kept?"}'
+
+    result = SessionReasoner(ask, "Implement the function.", 256).propose(
+        Request("split fields", FunctionAnswer.model_json_schema(), True, clarify=True)
+    )
+    assert result == Abstain(abstain="Should blank fields be kept?")

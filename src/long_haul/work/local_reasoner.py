@@ -61,7 +61,11 @@ class SessionReasoner:
             system += ' You may request a listed reference, e.g. {"read":"1"}.'
         if request.clarify:
             options.append(Abstain.model_json_schema())
-            system += ' If blocked, ask for clarification with {"abstain":"question"}.'
+            system += (
+                " Implement when the requirements determine the behavior. Only if an essential "
+                'requirement is missing, return a single field "abstain" containing a specific question '
+                "about that requirement."
+            )
         if len(options) > 1:
             schema = {"oneOf": options}
         raw = self.ask(
